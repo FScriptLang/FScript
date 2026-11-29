@@ -20,6 +20,8 @@ This file defines contributor expectations for building, testing, regression saf
 
 ## Build, Test, and Non-Regression
 
+- Always use the latest stable Terrabuild release; keep the `WORKSPACE` selector at `latest`, never a numbered version.
+
 Use these commands before opening or updating a PR, and before pushing a release tag:
 
 - Build: `make build`

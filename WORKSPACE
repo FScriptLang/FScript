@@ -14,7 +14,7 @@ locals {
     versions = {
         dotnet_sdk: "11.0.100"
         node: "22"
-        terrabuild: "v0.210.0"
+        terrabuild: "latest"
     }
 }
 
