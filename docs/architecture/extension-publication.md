@@ -1,68 +1,36 @@
-# VS Code extension publication
+# Editor and language-server publication
+
+[FScriptLang/LanguageServer](https://github.com/FScriptLang/LanguageServer)
+owns the language-server implementation, its CSharpInterop analysis library,
+server tests, LSP specifications, and portable GitHub Release assets. It consumes
+released Language and Runtime NuGet packages. Its release version is independent
+of both the language and the VS Code extension. See its
+[architecture](https://github.com/FScriptLang/LanguageServer/blob/main/docs/architecture/README.md)
+and [distribution specification](https://github.com/FScriptLang/LanguageServer/blob/main/docs/specs/language-server-distribution.md).
 
 [FScriptLang/vscode-extension](https://github.com/FScriptLang/vscode-extension)
-owns the VS Code client, grammar, client tests, real editor smoke test, VSIX
-packaging, and marketplace publication. The publisher and extension identifier
-remain `MagnusOpera.fscript`. FScript owns the language server, its tests, the
-CLI/debug adapter, and their implementation. No source moves between repos.
+owns the VS Code client, grammar, editor smoke test, VSIX, and marketplaces. The
+identity remains MagnusOpera.fscript. Its VSIX declares a minimum LSP version,
+without an upper bound, and downloads verified releases from LanguageServer.
+Server updates do not require an extension release unless client behavior must
+change. Cached servers are isolated by source repository, and the selected
+server declares its required .NET runtime. Custom server paths remain available
+for local development.
 
-## Language-server distribution
+FScript owns Language, Runtime, compiler, CLI, debugger, and language changelog.
+Its tag workflow no longer builds or publishes the server. Existing server
+assets on historical FScript releases remain immutable for older clients. New
+LSP releases package exact, matching Language/Runtime NuGet versions and preserve
+their assembly identities; only server-owned assemblies use the LSP version.
 
-Ordinary FScript releases publish a portable framework-dependent .NET server
-archive, `fscript-lsp-X.Y.Z-dotnet.zip`, and a checksum/provenance manifest,
-`fscript-lsp-X.Y.Z.json`. Both use the language release's numeric version and
-canonical `vX.Y.Z` GitHub tag. The archive includes all managed dependencies and
-satellite resources; the client acquires .NET separately. `UseAppHost=false`
-avoids a platform-specific launcher. The release job verifies product and SDK
-assembly identities and runs the server suite against the staged distribution
-before archiving. Public assets still wait for the existing release CI and
-macOS signing/notarization gates. Managed LSP assemblies do not add a native
-macOS executable or unsigned CLI staging archive to the public release.
+When a language change needs editor support, publish the language packages,
+then an LSP release adopting them. Update the extension only when its client
+needs changes or a higher minimum server version. CLI installation and selection
+remain separate for script execution, tests, REPL, and debugging. LSP updates do
+not replace or upgrade the user's CLI. Website deployment remains independent
+and follows public npm availability for language releases.
 
-The manifest records the source commit, required runtime, schema version, and
-archive SHA-256. The archive embeds matching `server.json` provenance. The
-[distribution specification](../specs/language-server-distribution.md) defines
-the contract. An LSP fix produces an ordinary FScript release; publishing a new
-VSIX is necessary only when client behavior or compatibility changes.
-
-## Extension acquisition and updates
-
-The VSIX includes client code and a supported server version range/runtime in
-`language-server.json`. It contains no FScript binaries and never checks out or
-builds FScript during packaging. Runtime acquisition downloads official GitHub
-Release assets into versioned global extension storage on the extension host,
-including remote development hosts. Downloads verify SHA-256, provenance,
-required files, and runtime before an atomic directory rename. Previous versions
-are retained for offline use and rollback. An exact user-level version pin
-selects a supported release; `fscript.server.path` bypasses acquisition.
-
-Startup uses a healthy supported cached server immediately. Without one it
-installs the newest supported stable server. A background startup check offers
-newer compatible servers, or an extension update for a newer incompatible
-server. Existing installations are never upgraded without acceptance. Update
-failures log without interrupting cached language services; an explicit check
-reports errors. Successful updates offer a reload. The CLI remains separately
-selected for execution, tests, REPL, and debugging.
-
-There is no promise to maintain older protocol implementations. Publish breaking
-FScript assets first, then an extension declaring the new supported range.
-Older extensions remain on their supported servers. The first acquisition-based
-extension requires a FScript release containing these assets (initial minimum
-0.95.5); historical releases and tags are not rewritten.
-
-## Extension publication
-
-Extension main pushes and pull requests build a testable VSIX without needing
-FScript release assets, a .NET SDK, or cross-repository credentials. Canonical
-extension `vX.Y.Z` tags validate the committed version and extension changelog,
-then test, package, inspect, release, and publish the same VSIX to both registries.
-Marketplace uses GitHub OIDC Trusted Publishing bound to that repository's
-`release.yml` and restricted `release` environment, with job-scoped
-`id-token: write` and `vsce publish --oidc`. Only Open VSX needs its
-`OPEN_VSX_TOKEN` environment secret. FScript does not package a VSIX or receive
-marketplace secrets. Product versions, existing artifacts, and identities remain
-independent and immutable.
-
-For local development, point `fscript.server.path` and `fscript.cli.path` at
-FScript build outputs. Client development and smoke-test instructions live in
-the extension repository.
+The server repository uses credential-free build/test CI and a restricted
+GitHub Release publication job. Native CLI signing/notarization and NuGet/npm/
+Homebrew distribution remain here; VSIX and marketplace publication remain in
+the extension repository. No cross-repository publishing credentials are needed.

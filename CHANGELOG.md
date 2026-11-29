@@ -4,6 +4,8 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- The language server is now maintained and released independently in FScriptLang/LanguageServer.
+
 ## [0.96]
 
 ### [v0.96.1]

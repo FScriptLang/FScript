@@ -4,7 +4,8 @@ FScript repositories are hosted by FScriptLang under the Magnus Opera umbrella:
 
 | Repository | Ownership |
 | --- | --- |
-| [FScript](https://github.com/FScriptLang/FScript) | Language, runtime, CLI, server, debugger, and language changelog |
+| [FScript](https://github.com/FScriptLang/FScript) | Language, runtime, CLI, debugger, and language changelog |
+| [LanguageServer](https://github.com/FScriptLang/LanguageServer) | Independently versioned LSP, analysis/interop library, tests, and server releases |
 | [FScript.Extensibility](https://github.com/FScriptLang/FScript.Extensibility) | Independent extensibility SDK and NuGet releases |
 | [FScriptLang.github.io](https://github.com/FScriptLang/FScriptLang.github.io) | Website, Stable/Next documentation, and Pages deployment |
 | [vscode-extension](https://github.com/FScriptLang/vscode-extension) | VS Code client, grammar, VSIX, and marketplace releases |
@@ -28,10 +29,10 @@ migrated or deleted; new cache identities rebuild under the new namespace.
 Terrabuild workspace identity and cache credentials stay unchanged.
 
 The website reads the public `FScriptLang/FScript/main/CHANGELOG.md`. The editor
-extension fetches its exact existing server commit from FScriptLang/FScript;
-changing repository ownership does not advance that commit or its language
-version. Its ignored source cache updates its origin only when tracked source
-files are clean, preserving local edits.
+extension downloads verified server releases from FScriptLang/LanguageServer,
+which consumes the language and runtime as released NuGet packages. All three
+components have independent versions. Historical FScript server assets remain
+available to older extensions.
 
 NuGet Trusted Publishing must trust each new GitHub owner/repository pair with
 the existing `on-release-published.yml` filename. The NuGet policy creator's

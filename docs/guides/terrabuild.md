@@ -63,7 +63,7 @@ The GitHub-only `.build/ci-shards.json` lists a static matrix. Each shard lists 
 
 | Shard | Checks |
 | --- | --- |
-| core | Language, runtime, compiler, conformance, interpreter, language server, and managed FFI tests |
+| core | Language, runtime, compiler, conformance, interpreter, and managed FFI tests |
 | backend | .NET backend tests |
 | cli | CLI tests |
 | ffi-default | Native AOT teapot without size optimization |

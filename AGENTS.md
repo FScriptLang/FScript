@@ -4,13 +4,16 @@ This file defines contributor expectations for building, testing, regression saf
 
 ## Repository ownership and coordination
 
-- This repository owns the language, runtime, compiler, CLI, language server,
+- This repository owns the language, runtime, compiler, CLI,
   and debug adapter. Document their contracts in `docs/specs/` and their
   architecture in `docs/architecture/`.
 - Client commands, TextMate highlighting, VSIX packaging, and editor
   marketplaces belong to [vscode-extension](https://github.com/FScriptLang/vscode-extension).
   Keep changes and release notes for those features there. Change this repo
-  only when its own language-server, CLI, or debugger behavior also changes.
+  only when its own language, runtime, CLI, or debugger behavior also changes.
+- Language-server implementation, CSharpInterop, server tests, LSP specs, and
+  portable server releases belong to [LanguageServer](https://github.com/FScriptLang/LanguageServer).
+  It consumes released Language/Runtime NuGet packages and is versioned independently.
 - User manuals, playground, and Pages publication belong to the
   [website](https://github.com/FScriptLang/FScriptLang.github.io). This repo
   owns the language changelog the website consumes.
@@ -37,7 +40,7 @@ Targeted test suites (when working on specific areas):
 
 - Language: `dotnet test tests/FScript.Language.Tests/FScript.Language.Tests.fsproj -c Release`
 - Runtime: `dotnet test tests/FScript.Runtime.Tests/FScript.Runtime.Tests.fsproj -c Release`
-- Language Server / VS Code features: `dotnet test tests/FScript.LanguageServer.Tests/FScript.LanguageServer.Tests.fsproj -c Release`
+- LSP/editor behavior: run the server suite in FScriptLang/LanguageServer and client tests in FScriptLang/vscode-extension.
 
 ## Test Quality Policy
 
@@ -47,7 +50,7 @@ Targeted test suites (when working on specific areas):
 - Add tests in the suite matching the change surface:
   - Parser/type/eval semantics -> `tests/FScript.Language.Tests`
   - Runtime and host behavior -> `tests/FScript.Runtime.Tests`
-  - LSP/editor behavior -> `tests/FScript.LanguageServer.Tests`
+  - LSP/editor behavior -> the LanguageServer or vscode-extension repository
 - If language behavior, includes, or sample contracts change, run `make smoke-tests`.
 
 ## Release Notes (Unreleased)
@@ -93,8 +96,8 @@ Follow this exact sequence for every release:
    notarization, GitHub Release publication, and NuGet, npm, and Homebrew.
    Verify the requested version on each distribution channel.
 6. For a coordinated release, plan and validate the extension and website
-   in their repos. Publish the language and LSP assets first and have the
-   extension declare the supported released server version range and runtime.
+   in their repos. Publish language packages before an independent LSP release adopting them.
+   The extension declares a minimum released LSP version with no upper bound.
    Deploy the website last, after the requested version is available through npm's public `latest` tag.
 
 Rules:
@@ -117,7 +120,7 @@ Rules:
 
 ## Specification Maintenance (Mandatory)
 
-- Any behavioral change in language, runtime, hosting, sandbox, or LSP must update the corresponding spec in `docs/specs/`.
+- Any behavioral change in language, runtime, hosting, or sandbox must update the corresponding spec in `docs/specs/`.
 - Any architectural change must update `docs/architecture/`.
 - If docs are reorganized or files are moved, all internal links must be updated in the same PR.
 - Spec updates are required for feature PRs; they are not optional.

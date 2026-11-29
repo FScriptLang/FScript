@@ -127,31 +127,13 @@ Use this when:
 NuGet:
 - `MagnusOpera.FScript.Runtime`
 
-### `FScript.CSharpInterop`
-Role:
-- C#-friendly integration facade over language + runtime services.
+### Independently maintained language server
 
-Responsibilities:
-- Resolve runtime extern catalog from source path/root context.
-- Parse with include/import expansion through a stable interop entry point.
-- Run inference APIs through a single host-facing surface.
-- Expose stdlib virtual source loading for editor integrations.
-
-Use this when:
-- You integrate FScript from C# and want to avoid direct F# compiler/runtime internals.
-- You build tooling services (for example LSP hosts) with a stable boundary.
-
-### `FScript.LanguageServer`
-Role:
-- C# host executable for the Language Server process.
-
-Responsibilities:
-- Provide the production C# process host for LSP startup/dispatch.
-- Execute the full LSP method surface used by the VS Code extension.
-- Keep protocol behavior aligned with existing language/runtime analysis services.
-
-Use this when:
-- You want C# ownership of the server host process while reusing existing language services.
+`FScript.CSharpInterop` and `FScript.LanguageServer`, including their regression
+suite and release assets, live in
+[FScriptLang/LanguageServer](https://github.com/FScriptLang/LanguageServer).
+The server consumes released Language/Runtime NuGet packages. It has its own
+version; it does not require FScript source or an installed CLI to run.
 
 ## Typical composition
 
@@ -189,8 +171,8 @@ Use this when:
 - `FScript.Backend.CSharp` depends on `FScript.Compiler`; `FScript.Backend.DotNet` uses that emitter and Roslyn to produce PE assemblies.
 - `FScript.JavaScript` depends on `FScript.Language` and Fable packages.
 - `FScript.Runtime` depends on `FScript.Language` types.
-- `FScript.CSharpInterop` depends on both `FScript.Language` and `FScript.Runtime`.
-- `FScript.LanguageServer` depends on `FScript.CSharpInterop`.
+- The independent `FScript.CSharpInterop` consumes released `FScript.Language` and `FScript.Runtime` NuGet packages.
+- `FScript.LanguageServer` depends on `FScript.CSharpInterop` in the LanguageServer repository.
 - `FScript` depends on `FScript.Language`, `FScript.Runtime`, `FScript.Compiler`, `FScript.Interpreter.Lir`, `FScript.Backend.CSharp`, and `FScript.Backend.DotNet`.
 
 This keeps the language engine reusable while runtime capabilities remain host-configurable. The JavaScript facade is intentionally separate from `.NET` runtime externs: v1 exposes core language hosting, virtual imports, tagged values, and JS-provided externs, while filesystem, console, task, and other runtime modules stay in the .NET runtime layer.
@@ -239,7 +221,7 @@ Language owns `HostUnionDescriptor` and the registration’s `Unions` collection
 
 ## Release assembly identity
 
-The tag workflow publishes the VS Code language server with the release `Version`, matching Language and Runtime NuGet assembly identities. A staging regression check verifies every bundled FScript server assembly before VSIX packaging. A default `0.0.0.0` server assembly cannot satisfy providers referencing the versioned NuGet assembly.
+The independent LanguageServer tag workflow versions only server-owned assemblies with its LSP release version. Language and Runtime retain their matching released NuGet assembly identities, and Extensibility retains its SDK identity. The staged-server suite verifies these identities and actual provider loading before publishing portable server assets. FScript releases no longer package the LSP.
 
 ## Independent extension SDK
 
@@ -284,7 +266,7 @@ Language owns the permission enum, native descriptor requirements, registration 
 
 Tag pushes run the shared CI workflow on the tagged commit while a separate job builds the versioned release packages. The macOS ARM64 runner verifies the unsigned CLI archive directly from the packaging job. After both CI and macOS verification pass, the tag workflow extracts the tagged changelog section and creates the GitHub draft with the verified artifacts.
 
-GitHub PR and branch-push workflows use the shared `setup-tools` composite action for Terrabuild installation and workspace authentication, then call a shared workflow with a build job, seven parallel test shards, and a result join. The shared workflow holds a concurrency lock keyed by source repository and branch, with in-progress cancellation enabled, so a new push or PR run cancels the active run for the same branch while shards remain parallel. Shards directly select real test projects and targets with Terrabuild `--restore`, which materializes cached reports without dummy executing consumers or unnecessary build prerequisites. Core uses two explicit selections to isolate the special managed FFI target; the web shard selects only the JavaScript package tests. The standalone [VS Code extension repository](https://github.com/FScriptLang/vscode-extension) owns client/grammar tests, VSIX packaging, and marketplace publication; language-server and CLI/DAP tests remain here. The two Native AOT teapot variants use independent test targets and cache entries. CLI and FFI test targets directly consume referenced builds to restore the CLI on fresh runners. Website builds and tests run independently in [FScriptLang/FScriptLang.github.io](https://github.com/FScriptLang/FScriptLang.github.io). Release workflow regression tests use their own pinned npm dependencies under `.github/scripts`, installed explicitly before running those checks. Local `make test` uses the same cached test graph as `make tb-test`. Runs without cache credentials use local caching. The local `reports` target retains its existing behavior. GitHub uses explicit selected-output restoration for cached TRX and JUnit files, saves per-selection diagnostics, and runs every selection while preserving any failure status. Each selection declares its required report paths; CI clears stale copies and checks execution counters after producing or restoring those reports. Missing reports or reports with no executed tests fail the shard. CI integration and shard-coverage regressions run on demand when changing the build setup. An on-demand Docker regression is available to validate cached binaries and an empty NuGet package cache when changing build or toolchain behavior. The join retains shard report paths and fails unless the build and every shard succeed. The build and all shards pass the same repository/run-ID/run-attempt group to Terrabuild, so Insights correlates each workflow attempt as one build group and keeps reruns separate. The shared wrapper also adds `--retry` whenever `GITHUB_RUN_ATTEMPT` is greater than one, so rerun build jobs and test shards execute failed cache entries again even when workflow flags override Make defaults; existing explicit retry flags are preserved without duplication. CI logging flags also retain Make’s default `--retry` when no explicit cache flags are supplied. A shared `collect-build-results` action uploads test files and Terrabuild diagnostics and publishes .NET and Node test summaries even after failures.
+GitHub PR and branch-push workflows use the shared `setup-tools` composite action for Terrabuild installation and workspace authentication, then call a shared workflow with a build job, seven parallel test shards, and a result join. The shared workflow holds a concurrency lock keyed by source repository and branch, with in-progress cancellation enabled, so a new push or PR run cancels the active run for the same branch while shards remain parallel. Shards directly select real test projects and targets with Terrabuild `--restore`, which materializes cached reports without dummy executing consumers or unnecessary build prerequisites. Core uses two explicit selections to isolate the special managed FFI target; the web shard selects only the JavaScript package tests. The standalone [VS Code extension repository](https://github.com/FScriptLang/vscode-extension) owns client/grammar tests, VSIX packaging, and marketplace publication; the independent [LanguageServer repository](https://github.com/FScriptLang/LanguageServer) owns server tests and publication, while CLI/DAP tests remain here. The two Native AOT teapot variants use independent test targets and cache entries. CLI and FFI test targets directly consume referenced builds to restore the CLI on fresh runners. Website builds and tests run independently in [FScriptLang/FScriptLang.github.io](https://github.com/FScriptLang/FScriptLang.github.io). Release workflow regression tests use their own pinned npm dependencies under `.github/scripts`, installed explicitly before running those checks. Local `make test` uses the same cached test graph as `make tb-test`. Runs without cache credentials use local caching. The local `reports` target retains its existing behavior. GitHub uses explicit selected-output restoration for cached TRX and JUnit files, saves per-selection diagnostics, and runs every selection while preserving any failure status. Each selection declares its required report paths; CI clears stale copies and checks execution counters after producing or restoring those reports. Missing reports or reports with no executed tests fail the shard. CI integration and shard-coverage regressions run on demand when changing the build setup. An on-demand Docker regression is available to validate cached binaries and an empty NuGet package cache when changing build or toolchain behavior. The join retains shard report paths and fails unless the build and every shard succeed. The build and all shards pass the same repository/run-ID/run-attempt group to Terrabuild, so Insights correlates each workflow attempt as one build group and keeps reruns separate. The shared wrapper also adds `--retry` whenever `GITHUB_RUN_ATTEMPT` is greater than one, so rerun build jobs and test shards execute failed cache entries again even when workflow flags override Make defaults; existing explicit retry flags are preserved without duplication. CI logging flags also retain Make’s default `--retry` when no explicit cache flags are supplied. A shared `collect-build-results` action uploads test files and Terrabuild diagnostics and publishes .NET and Node test summaries even after failures.
 
 The root `WORKSPACE` and project-local `PROJECT` files define the Terrabuild build/test graph. Build targets use partitioned native batching: compatible dependency-connected .NET projects share a generated solution and one MSBuild invocation. Tests remain unbatched to preserve per-project TRX paths and shard selection. .NET builds use container-hosted `@dotnet`, JavaScript builds use container-hosted `@npm`, and repository checks use a container-hosted FScript extension. Build-tool versions live in `WORKSPACE` under `locals.versions`. A toolchain phase passes the SDK and Node versions to Docker to create the local image with Clang and zlib headers. The native `@docker build` extension handles image hashing and CI publishing under the `~external` artifact policy. Images use `ghcr.io/fscriptlang/fscript/<project>`, and extension containers consume `ghcr.io/fscriptlang/fscript/toolchain:<Terrabuild hash>`. The toolchain includes `WORKSPACE` as a source input so SDK and Node changes invalidate the image. GitHub Actions reads the same version literals through the shared `workspace-versions` action before installing tools. The Docker extension runs on the host during the toolchain phase. GitHub build jobs publish toolchain images to GHCR, and test shards reuse the external-artifact cache and pull images with read-only package access. Explicit Linux platform settings keep ARM64 and AMD64 build/test artifacts in different cache identities.
 

@@ -1,6 +1,6 @@
 # FScript Specifications
 
-Normative behavior for the language, runtime surface, hosting model, and editor/LSP semantics.
+Normative behavior for the language, runtime, and hosting. Editor/LSP specifications are maintained in [LanguageServer](https://github.com/FScriptLang/LanguageServer/tree/main/docs/specs).
 
 ## Language and type system
 

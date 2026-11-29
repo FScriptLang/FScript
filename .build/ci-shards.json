@@ -5,8 +5,8 @@
       "runs": [
         {
           "targets": ["test"],
-          "projects": ["fscript_language_tests", "fscript_runtime_tests", "fscript_compiler_tests", "fscript_conformance_tests", "fscript_interpreter_lir_tests", "fscript_languageserver_tests"],
-          "reports": ["tests/FScript.Language.Tests/TestResults/results.trx", "tests/FScript.Runtime.Tests/TestResults/results.trx", "tests/FScript.Compiler.Tests/TestResults/results.trx", "tests/FScript.Conformance.Tests/TestResults/results.trx", "tests/FScript.Interpreter.Lir.Tests/TestResults/results.trx", "tests/FScript.LanguageServer.Tests/TestResults/results.trx"]
+          "projects": ["fscript_language_tests", "fscript_runtime_tests", "fscript_compiler_tests", "fscript_conformance_tests", "fscript_interpreter_lir_tests"],
+          "reports": ["tests/FScript.Language.Tests/TestResults/results.trx", "tests/FScript.Runtime.Tests/TestResults/results.trx", "tests/FScript.Compiler.Tests/TestResults/results.trx", "tests/FScript.Conformance.Tests/TestResults/results.trx", "tests/FScript.Interpreter.Lir.Tests/TestResults/results.trx"]
         },
         {
           "targets": ["test_ffi_managed"],
