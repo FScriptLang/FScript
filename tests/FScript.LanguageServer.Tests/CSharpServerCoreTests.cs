@@ -467,6 +467,54 @@ public sealed class CSharpServerCoreTests
         }
     }
 
+    [TestCase(0, 6, "Outcome : Outcome<'value, 'error>")]
+    [TestCase(1, 7, "Found : 'value -> Outcome<'value, 'error>")]
+    [TestCase(2, 7, "Failed : 'error -> Outcome<'value, 'error>")]
+    [TestCase(3, 7, "Pending : Outcome<'value, 'error>")]
+    [TestCase(4, 18, "Outcome : Outcome<'value, 'error>")]
+    [TestCase(4, 43, "Found : 'value -> Outcome<'value, 'error>")]
+    [TestCase(5, 44, "Outcome.Failed : 'error -> Outcome<'value, 'error>")]
+    [TestCase(6, 44, "Pending : Outcome<'value, 'error>")]
+    [TestCase(7, 6, "Plain : Plain")]
+    [TestCase(8, 7, "Ready : Plain")]
+    public void CSharp_server_hover_preserves_union_type_parameters(int line, int character, string expected)
+    {
+        const string source = "type Outcome<'value, 'error> =\n    | Found of 'value\n    | Failed of 'error\n    | Pending\nlet success () : Outcome<int, string> = Found 42\nlet failure () : Outcome<int, string> = Outcome.Failed \"error\"\nlet pending () : Outcome<int, string> = Pending\ntype Plain =\n    | Ready\n";
+        var client = LspClient.StartCSharp();
+        try
+        {
+            LspTestFixture.InitializeWith(client, null);
+            var uri = "file:///tmp/csharp-generic-union-hover-test.fss";
+            LspClient.SendNotification(client, "textDocument/didOpen", new JsonObject
+            {
+                ["textDocument"] = new JsonObject
+                {
+                    ["uri"] = uri,
+                    ["languageId"] = "fscript",
+                    ["version"] = 1,
+                    ["text"] = source
+                }
+            });
+            var diagnostics = LspClient.ReadUntil(client, 10_000,
+                msg => msg["method"]?.GetValue<string>() == "textDocument/publishDiagnostics");
+            Assert.That((diagnostics["params"]?["diagnostics"] as JsonArray)?.Count, Is.EqualTo(0), diagnostics.ToJsonString());
+            LspClient.SendRequest(client, 145, "textDocument/hover", new JsonObject
+            {
+                ["textDocument"] = new JsonObject { ["uri"] = uri },
+                ["position"] = new JsonObject { ["line"] = line, ["character"] = character }
+            });
+            var response = LspClient.ReadUntil(client, 10_000,
+                msg => msg["id"] is JsonValue id && id.TryGetValue<int>(out var value) && value == 145);
+            var hoverText = response["result"]?["contents"]?["value"]?.GetValue<string>() ?? string.Empty;
+            Assert.That(hoverText, Does.Contain(expected));
+        }
+        finally
+        {
+            try { LspTestFixture.Shutdown(client); } catch { }
+            LspClient.Stop(client);
+        }
+    }
+
     [Test]
     public void CSharp_server_hover_shows_Console_writeLine_signature()
     {

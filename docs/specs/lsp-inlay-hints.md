@@ -47,6 +47,7 @@ match firstEven with
 
 Formatting follows LSP-friendly type rendering rules:
 - unresolved variables in complete inferred function signatures use stable names (`'a`, `'b`, etc.) assigned in first-occurrence order; repeated variables share the same name across parameters and the result. For example, `let apply f x = f x` preserves distinct argument and result variables.
+- union type hovers preserve all declared type parameters in declaration order, for example `Outcome : Outcome<'value, 'error>`; union constructor hovers retain the same generic result, including parameters absent from the payload, for example `Found : 'value -> Outcome<'value, 'error>`. Qualified constructors and cases without payloads follow the same rule. Script type and constructor symbols take precedence over host descriptors with the same name.
 - unresolved numeric variables: `numeric` in hover, signatures, and inlay hints; `let add x y = x + y` displays `add: (x: numeric) -> (y: numeric) -> numeric`, specializing to `int` or `float` when constrained.
 - unknown inferred variable outside a complete function signature: `unknown`
 - unresolved map key and value types remain distinct: `unknown map[unknown]` outside a function signature, or named variables such as `'a map['b]` within a signature

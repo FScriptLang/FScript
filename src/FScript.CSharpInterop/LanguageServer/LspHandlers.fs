@@ -641,6 +641,7 @@ module LspHandlers =
                         && Regex.IsMatch(lines.[line], @"\[<export\b")
                     if attributeHover then Some "`[<export>]` exports a top-level binding. `[<export(staticData)>]` attaches typed static metadata. Metadata permits literals, lists, tuples, records and union constructors; it cannot execute code. The embedding host validates its meaning."
                     elif tryGetRecordFieldAtPosition doc line character |> Option.isSome then None
+                    elif tryResolveSymbol doc line character |> Option.exists (fun symbol -> symbol.Kind = 5 || symbol.Kind = 22) then None
                     else
                         tryGetWordAtPosition doc.Text line character
                         |> Option.bind (fun word ->

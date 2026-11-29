@@ -797,6 +797,12 @@ let queryValues : string -> string -> string list option
         |> List.collect (fun stmt ->
             match stmt with
             | SType typeDef ->
+                let declaredType =
+                    match typeDef.TypeParameters with
+                    | [] -> typeDef.Name
+                    | parameters ->
+                        let arguments = parameters |> List.map (fun name -> "'" + name) |> String.concat ", "
+                        $"{typeDef.Name}<{arguments}>"
                 let typeText =
                     if typeDef.Cases.IsEmpty then
                         let fields =
@@ -805,7 +811,7 @@ let queryValues : string -> string -> string list option
                             |> String.concat "; "
                         Some $"{{ {fields} }}"
                     else
-                        Some typeDef.Name
+                        Some declaredType
 
                 let typeSymbol =
                     { Name = typeDef.Name
@@ -820,8 +826,8 @@ let queryValues : string -> string -> string list option
                         let caseSpan = tryFindUnionCaseSpan typeDef.Span caseName |> Option.defaultValue typeDef.Span
                         let caseType =
                             match payload with
-                            | Some payloadType -> Some (sprintf "%s -> %s" (typeRefToString payloadType) typeDef.Name)
-                            | None -> Some typeDef.Name
+                            | Some payloadType -> Some (sprintf "%s -> %s" (typeRefToString payloadType) declaredType)
+                            | None -> Some declaredType
 
                         [ { Name = caseName
                             Kind = 22
