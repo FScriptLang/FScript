@@ -4,13 +4,17 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+## [0.96]
+
+### [v0.96.1]
+
 - Always select the latest stable Terrabuild release for builds and CI.
 - Keep release validation aligned with the supported Terrabuild version.
 - Preserve generic union type parameters in language-server type and constructor hovers.
 - Show script type and constructor hovers when their names also occur in host unions.
 - Restore source builds with Terrabuild 0.210.0 by updating the build bootstrap protocol.
 
-## [0.96]
+**Full Changelog**: https://github.com/FScriptLang/FScript/compare/v0.96.0...v0.96.1
 
 ### [v0.96.0]
 
