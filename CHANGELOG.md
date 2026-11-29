@@ -4,6 +4,7 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Link agent development guidance to the organization Playbook.
 - The language server is now maintained and released independently in FScriptLang/LanguageServer.
 
 ## [0.96]

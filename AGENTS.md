@@ -1,5 +1,11 @@
 # AGENTS
 
+At task start, read the [FScriptLang Playbook](https://github.com/FScriptLang/Playbook/blob/main/AGENTS.md)
+for organization ownership, dependencies, change impact, and release prerequisites.
+Use the sibling `../Playbook/AGENTS.md` checkout when available, or the linked
+GitHub source otherwise. This file remains the authority for this repository's
+implementation and validation procedures.
+
 This file defines contributor expectations for building, testing, regression safety, and release-note hygiene.
 
 ## Repository ownership and coordination
