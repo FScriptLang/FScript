@@ -4,6 +4,8 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Restore source builds with Terrabuild 0.210.0 by updating the build bootstrap protocol.
+
 ## [0.96]
 
 ### [v0.96.0]
