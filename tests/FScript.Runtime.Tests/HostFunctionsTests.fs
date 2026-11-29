@@ -87,7 +87,7 @@ type HostFunctionsTests() =
         let read = HostFunctions.create types "Host.readNode" (fun (node: FunctionNode) ->
             Assert.That(node.Token, Is.EqualTo(token)); node.Value)
         Assert.That(make.Scheme, Is.EqualTo(Forall([], TFun(TInt, TNamed "FunctionNode"))))
-        let loaded = run types.Types [make; read] "export let node = Host.makeNode 42\nHost.readNode node"
+        let loaded = run types.Types [make; read] "[<export>] let node = Host.makeNode 42\nHost.readNode node"
         assertValue (VInt 42L) loaded.LastValue
         let node = ScriptHost.getValue loaded "node" |> HostTypes.unwrap<FunctionNode>
         Assert.That(node.Token, Is.EqualTo(token))

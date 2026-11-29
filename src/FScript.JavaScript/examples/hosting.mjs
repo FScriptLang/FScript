@@ -26,9 +26,9 @@ const apply = HostFunctions.create({
 });
 const environment = registration({types: [counterType, pointType], functions: [create, next, apply]});
 const script = load(`
-export let counter = Counter.create 40
-export let advance () = Counter.next counter
-export let point = { X = Host.apply (fun n -> n + 1) 41 }
+[<export>] let counter = Counter.create 40
+[<export>] let advance () = Counter.next counter
+[<export>] let point = { X = Host.apply (fun n -> n + 1) 41 }
 `, {registration: environment});
 console.log(invoke(script, 'advance', [null]).value.toString()); // 41
 console.log(invoke(script, 'advance', [null]).value.toString()); // 42

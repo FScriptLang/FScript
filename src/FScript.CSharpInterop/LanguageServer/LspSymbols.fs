@@ -11,6 +11,12 @@ open FScript.CSharpInterop
 module LspSymbols =
     open LspModel
 
+    let rec private withoutStatementAttributes = function
+        | SAttributed(_, statement, _) -> withoutStatementAttributes statement
+        | statement -> statement
+
+    let private withoutProgramAttributes program = List.map withoutStatementAttributes program
+
     let private stdlibVirtualUri (name: string) = $"fscript-stdlib:///{name}"
 
     let private normalizeStdlibUri (uri: string) =
@@ -639,6 +645,7 @@ let queryValues : string -> string -> string list option
         | PTypeRef _ -> []
 
     let buildSymbolsFromProgram (program: Program) (typed: TypeInfer.TypedProgram option) : TopLevelSymbol list =
+        let program = withoutProgramAttributes program
         let typedByName = Dictionary<string, TypeInfer.TypedStmt>(StringComparer.Ordinal)
         let recordTypeDefsBySignature = Dictionary<string, ResizeArray<string>>(StringComparer.Ordinal)
 
@@ -839,6 +846,7 @@ let queryValues : string -> string -> string list option
             | _ -> [])
 
     let private buildTopLevelTypeTargetFromProgram (program: Program) =
+        let program = withoutProgramAttributes program
         let recordTypeBySignature =
             program
             |> List.choose (function
@@ -881,6 +889,7 @@ let queryValues : string -> string -> string list option
         resolveTypeTarget
 
     let private inferBestEffort (registration: ExtensionRegistration) (program: Program) : Map<string, Type> * TypeInfer.LocalVariableTypeInfo list =
+        let program = withoutProgramAttributes program
         let rec collectPatternNames (pat: Pattern) : string list =
             match pat with
             | PVar (name, _) -> [ name ]
@@ -980,6 +989,12 @@ let queryValues : string -> string -> string list option
         topLevelTypes, (collected.Values |> Seq.toList)
 
     let collectVariableOccurrences (program: Program) : Map<string, Span list> =
+        let metadataReferences =
+            program |> List.collect (function
+                | SAttributed(attributes, _, _) -> attributes |> List.collect (fun attribute ->
+                    attribute.Metadata |> Option.map (Ast.staticDataReferences attribute.Span) |> Option.defaultValue [])
+                | _ -> [])
+        let program = withoutProgramAttributes program
         let addOccurrence name span (acc: Map<string, Span list>) =
             let existing = acc |> Map.tryFind name |> Option.defaultValue []
             acc |> Map.add name (span :: existing)
@@ -1093,10 +1108,12 @@ let queryValues : string -> string -> string list option
                     collectExpr state expr
                 | _ -> state) Map.empty
 
-        withDeclsAndExprs
+        let withMetadata = metadataReferences |> List.fold (fun state (name, span) -> addOccurrence name span state) withDeclsAndExprs
+        withMetadata
         |> Map.map (fun _ spans -> spans |> List.rev)
 
     let private buildResolvedLocalDefinitions (program: Program) : (Span * Span) list =
+        let program = withoutProgramAttributes program
         let addBinding (env: Map<string, Span>) (name: string) (span: Span) =
             if String.IsNullOrWhiteSpace(name) || name = "_" then env
             else env |> Map.add name span
@@ -1287,6 +1304,7 @@ let queryValues : string -> string -> string list option
             df, decl.Start.Line, decl.Start.Column, decl.End.Line, decl.End.Column)
 
     let private buildTypeParameterDefinitions (sourceName: string) (text: string) (program: Program) =
+        let program = withoutProgramAttributes program
         let contains (scope: Span) (span: Span) =
             scope.Start.File = span.Start.File
             && (scope.Start.Line, scope.Start.Column) <= (span.Start.Line, span.Start.Column)
@@ -1520,6 +1538,7 @@ let queryValues : string -> string -> string list option
                     None)
 
     let private buildRecordParameterFields (program: Program) =
+        let program = withoutProgramAttributes program
         let typeRecordFields =
             program
             |> List.choose (function
@@ -1559,6 +1578,7 @@ let queryValues : string -> string -> string list option
                 state) Map.empty
 
     let private buildParameterTypeTargets (program: Program) =
+        let program = withoutProgramAttributes program
         let namedRecordTypeBySignature =
             program
             |> List.choose (function
@@ -1605,6 +1625,7 @@ let queryValues : string -> string -> string list option
                 state) Map.empty
 
     let private buildFunctionParameters (program: Program) =
+        let program = withoutProgramAttributes program
         let addBinding name (args: Param list) (acc: Map<string, string list>) =
             let paramNames =
                 args
@@ -1624,6 +1645,7 @@ let queryValues : string -> string -> string list option
                 state) Map.empty
 
     let private buildFunctionAnnotationTypes (program: Program) =
+        let program = withoutProgramAttributes program
         let addBinding name (args: Param list) (acc: Map<string, string list>) =
             let hasAnnotation = args |> List.exists (fun p -> p.Annotation.IsSome)
             if not hasAnnotation then acc
@@ -1648,6 +1670,7 @@ let queryValues : string -> string -> string list option
                 state) Map.empty
 
     let private buildFunctionDeclaredReturnTargets (program: Program) =
+        let program = withoutProgramAttributes program
         let recordTypeByFieldNames =
             program
             |> List.choose (function
@@ -1704,6 +1727,7 @@ let queryValues : string -> string -> string list option
             | _ -> state) Map.empty
 
     let private buildRecordTypeFieldTypeMap (program: Program) =
+        let program = withoutProgramAttributes program
         program
         |> List.choose (function
             | SType typeDef when typeDef.Cases.IsEmpty ->
@@ -1860,6 +1884,7 @@ let queryValues : string -> string -> string list option
             name, span.Start.Line, span.Start.Column, span.End.Line, span.End.Column, file)
 
     let private buildLocalBindings (program: Program) =
+        let program = withoutProgramAttributes program
         let mkBinding (name: string) (declSpan: Span) (scopeSpan: Span) (bindingKind: LocalBindingKind) (annotation: string option) =
             { Name = name
               DeclSpan = declSpan
@@ -2006,6 +2031,7 @@ let queryValues : string -> string -> string list option
             | _ -> [])
 
     let private buildParameterTypeHints (program: Program) (typed: TypeInfer.TypedProgram option) =
+        let program = withoutProgramAttributes program
         let typedByName = Dictionary<string, Type>(StringComparer.Ordinal)
 
         match typed with
@@ -2069,6 +2095,7 @@ let queryValues : string -> string -> string list option
                 [])
 
     let private buildFunctionReturnTypeHints (program: Program) (typed: TypeInfer.TypedProgram option) =
+        let program = withoutProgramAttributes program
         let typedByName = Dictionary<string, Type>(StringComparer.Ordinal)
 
         match typed with
@@ -2138,6 +2165,7 @@ let queryValues : string -> string -> string list option
         fromLet @ fromLetRec
 
     let private collectPatternVariableSpans (program: Program) =
+        let program = withoutProgramAttributes program
         let rec collectPattern (acc: (string * Span) list) (pattern: Pattern) =
             match pattern with
             | PVar (name, span) ->
@@ -2257,6 +2285,7 @@ let queryValues : string -> string -> string list option
         |> List.rev
 
     let private buildPatternTypeHints (program: Program) (localTypes: TypeInfer.LocalVariableTypeInfo list) =
+        let program = withoutProgramAttributes program
         let localByNameAndSpan =
             localTypes
             |> List.map (fun entry ->
@@ -2273,6 +2302,7 @@ let queryValues : string -> string -> string list option
             |> Option.map (fun t -> span, $": {lspTypeToString t}"))
 
     let private buildCallArgumentHints (program: Program) (functionParameters: Map<string, string list>) =
+        let program = withoutProgramAttributes program
         let tryParameterNames (name: string) =
             match functionParameters |> Map.tryFind name with
             | Some names -> Some names
@@ -2574,6 +2604,13 @@ let queryValues : string -> string -> string list option
         with
         | ParseException err ->
             diagnostics.Add(diagnostic 1 "parse" err.Span err.Message)
+            // Preserve preceding constructor declarations while an export attribute is being edited.
+            let opening = text.LastIndexOf("[<export", StringComparison.Ordinal)
+            if opening >= 0 then
+                try
+                    let preceding = Parser.parseProgramWithSourceName (Some sourceName) (text.Substring(0, opening))
+                    symbols <- buildSymbolsFromProgram preceding None
+                with ParseException _ -> ()
 
         let displayTypeText (typeText: string) = mapTypeTextForDisplay importInternalToAlias typeText
 
@@ -3325,6 +3362,47 @@ let queryValues : string -> string -> string list option
                 | None ->
                     None
         | _ -> None
+
+    let isExportAttributeNamePosition (text: string) line character =
+        let lines = text.Split('\n')
+        line >= 0 && line < lines.Length
+        && Regex.IsMatch(lines.[line].Substring(0, min character lines.[line].Length), @"\[<(?:e(?:x(?:p(?:o(?:r(?:t)?)?)?)?)?)?$")
+
+    let makeExportAttributeCompletionItems () =
+        let item = JsonObject()
+        item["label"] <- JsonValue.Create("export")
+        item["kind"] <- JsonValue.Create(14)
+        item["detail"] <- JsonValue.Create("[<export>] or [<export(staticData)>]")
+        JsonArray([| item :> System.Text.Json.Nodes.JsonNode |])
+
+    let isExportMetadataPosition (text: string) line character =
+        let lines = text.Split('\n')
+        if line < 0 || line >= lines.Length then false
+        else
+            let prefix = String.concat "\n" (Array.append lines.[0..line - 1] [| lines.[line].Substring(0, min character lines.[line].Length) |])
+            let opening = prefix.LastIndexOf("[<export(", StringComparison.Ordinal)
+            opening >= 0 && prefix.IndexOf(">]", opening, StringComparison.Ordinal) < 0
+
+    let makeExportMetadataCompletionItems (doc: DocumentState) (prefix: string option) =
+        let items = JsonArray()
+        let cases =
+            doc.Symbols |> List.filter (fun symbol -> symbol.Kind = 22) |> List.map (fun symbol -> symbol.Name, symbol.TypeText)
+        let hostCases = LspRuntimeExterns.unions doc.SourcePath |> List.collect (fun descriptor ->
+            descriptor.Cases |> Map.toList |> List.collect (fun (name, payload) ->
+                let detail = payload |> Option.map (fun typ -> Types.typeToString typ + " -> " + descriptor.Name) |> Option.defaultValue descriptor.Name
+                [name, Some detail; descriptor.Name + "." + name, Some detail]))
+        let literals = ["true", None; "false", None; "None", None; "Some", None]
+        for name, detail in (cases @ hostCases @ literals) |> List.distinctBy fst do
+            if prefix |> Option.forall (fun prefix -> name.StartsWith(prefix, StringComparison.Ordinal)) then
+                let item = JsonObject()
+                item["label"] <- JsonValue.Create(name)
+                item["kind"] <- JsonValue.Create(20)
+                detail |> Option.iter (fun detail -> item["detail"] <- JsonValue.Create(detail))
+                match prefix with
+                | Some prefix when prefix.Contains('.') -> item["insertText"] <- JsonValue.Create(name.Substring(name.LastIndexOf('.') + 1))
+                | _ -> ()
+                items.Add(item)
+        items
 
     let makeCompletionItems (doc: DocumentState) (prefix: string option) =
         match tryMemberCompletionItems doc prefix with

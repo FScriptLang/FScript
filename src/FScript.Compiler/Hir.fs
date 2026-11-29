@@ -123,6 +123,7 @@ module Hir =
     and AttributeMetadata =
         { Name: string
           Arguments: string list
+          Metadata: StaticData option
           Span: Span }
 
     type ImportedRecord =

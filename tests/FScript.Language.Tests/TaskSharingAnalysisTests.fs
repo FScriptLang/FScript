@@ -87,7 +87,7 @@ type TaskSharingAnalysisTests() =
 
     [<Test>]
     member _.``Uncalled exported functions are analyzed`` () =
-        Assert.That(valueWarnings ("export let work () =\n" + (shared.Split('\n') |> Array.map (fun line -> "    " + line) |> String.concat "\n")), Is.Not.Empty)
+        Assert.That(valueWarnings ("[<export>] let work () =\n" + (shared.Split('\n') |> Array.map (fun line -> "    " + line) |> String.concat "\n")), Is.Not.Empty)
 
     [<Test>]
     member _.``Conditional await does not prove ordering on every path`` () =

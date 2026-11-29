@@ -130,8 +130,8 @@ type InlineTests() =
         Assert.That(assembly.GetReferencedAssemblies() |> Array.exists (fun name -> name.Name=typeof<InlineFixtures.Kernels>.Assembly.GetName().Name),Is.False)
         Assert.That(IlInspection.methods assembly |> Array.exists (fun method -> method.Name.StartsWith("FScriptInline_",StringComparison.Ordinal)),Is.False)
 
-    [<TestCase("Add", "export let exposed = Host.inline", 41L)>]
-    [<TestCase("Pair", "export let exposed = Host.inline 7", 35L)>]
+    [<TestCase("Add", "[<export>] let exposed = Host.inline", 41L)>]
+    [<TestCase("Pair", "[<export>] let exposed = Host.inline 7", 35L)>]
     member _.``Escaping and partially applied FFI functions expand inside generated closures`` (name:string,source:string,argument:int64) =
         let assembly=InlineHarness.compile source ["Host.inline",name,true] |> InlineHarness.generate |> InlineHarness.load
         let typ=assembly.GetType("Generated.Program") |> nonNull

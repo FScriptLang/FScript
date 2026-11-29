@@ -7,6 +7,8 @@ import {
   load,
   invoke,
   listFunctions,
+  listExports,
+  inspectExports,
   listValues,
   getValue,
   parse,
@@ -74,7 +76,7 @@ test("map keys round-trip through tagged JavaScript values", () => {
 });
 
 test("load and invoke exported functions repeatedly", () => {
-  const script = "export let add x y = x + y\nexport let answer = 42";
+  const script = "[<export>] let add x y = x + y\n[<export>] let answer = 42";
   const loaded = load(script);
   assert.deepEqual(listFunctions(loaded), ["add"]);
   assert.deepEqual(listValues(loaded), ["answer"]);
@@ -84,7 +86,7 @@ test("load and invoke exported functions repeatedly", () => {
 });
 
 test("virtual imports resolve from an in-memory source map", () => {
-  const loaded = load("import \"shared.fss\" as Shared\nexport let value = Shared.inc 41", {
+  const loaded = load("import \"shared.fss\" as Shared\n[<export>] let value = Shared.inc 41", {
     rootDirectory: "/",
     entryFile: "/main.fss",
     sources: {
@@ -169,24 +171,20 @@ test("postfix map annotations preserve numeric key inference", () => {
 });
 
 
-test("export is a contextual declaration prefix rather than a reserved identifier", () => {
-  const loaded = load("let export = 40\nexport let answer = export + 2\nexport let export export = export");
+test("export attributes preserve ordinary identifiers named export", () => {
+  const loaded = load("let export = 40\n[<export>] let answer = export + 2\n[<export>] let export export = export");
   assert.equal(getValue(loaded, "answer").value, 42n);
   assert.equal(invoke(loaded, "export", [7]).value, 7n);
-  assert.throws(() => run("[<export>] let answer = 42"), error => error.phase === "parse");
-  assert.throws(() => run("let outer =\n  export let answer = 42\n  answer\nouter"), error => error.phase === "parse");
+  assert.throws(() => run("let outer =\n  [<export>] let answer = 42\n  answer\nouter"), error => error.phase === "parse");
 });
 
-test("attribute forms cannot declare exports", () => {
-  for (const attribute of ["export", "Export"]) {
-    for (const source of [
-      `[<${attribute}>] let answer = 42`,
-      `[<${attribute}>] let echo value = value`,
-      `[<${attribute}("argument")>] let answer = 42`,
-      `[<${attribute}>] type Answer = { Value: int }`
-    ]) {
-      assert.throws(() => load(source), error => error.phase === "parse" && error.message === "Unexpected attribute");
-    }
+test("export attributes reject duplicate declarations and unsupported targets", () => {
+  for (const source of [
+    '[<export>] [<export>] let answer = 42',
+    '[<export>] type Answer = { Value: int }',
+    '[<export>] let (left, right) = (1, 2)'
+  ]) {
+    assert.throws(() => load(source), error => error.phase === "parse");
   }
 });
 
@@ -194,7 +192,7 @@ test("JavaScript ignores exit status and preserves the returned value", () => {
   assert.equal(run("Env.setExitCode 7\n42").value, 42n);
   assert.equal(run("Env.setExitCode 256\n42").value, 42n);
   assert.equal(run("Env.setExitCode (0-1)\n42").value, 42n);
-  const loaded = load("export let configure code =\n    Env.setExitCode code\n    code+1\n42");
+  const loaded = load("[<export>] let configure code =\n    Env.setExitCode code\n    code+1\n42");
   assert.equal(invoke(loaded, "configure", [7]).value, 8n);
 });
 
@@ -213,8 +211,8 @@ getOr 0 (Success (wrap<int> 42))`;
 
 test("virtual imports and host calls retain applied script types", () => {
   const loaded = load(`import "shared.fss" as Shared
-export let make () = Shared.wrap<int> 42
-export let unwrap (value: Shared.Box<int>) = value.Item`, {
+[<export>] let make () = Shared.wrap<int> 42
+[<export>] let unwrap (value: Shared.Box<int>) = value.Item`, {
     rootDirectory: "/",
     entryFile: "/main.fss",
     sources: {
@@ -226,4 +224,21 @@ export let unwrap (value: Shared.Box<int>) = value.Item`, {
   assert.throws(() => invoke(loaded, "unwrap", [{
     kind: "record", fields: { Item: { kind: "string", value: "wrong type" } },
   }]), /does not match/);
+});
+
+test("static export metadata can be inspected without executing the script", () => {
+  const source = `type Policy = Never | Remote
+ type Flag = Dispatch | Cache of Policy
+ [<export([Dispatch; Cache Never])>]
+ let dispatch context = context
+ raise "must not execute"`.replace(/^ /gm, "");
+  const exports = inspectExports(source);
+  assert.equal(exports.length, 1);
+  assert.equal(exports[0].name, "dispatch");
+  assert.deepEqual(exports[0].signature.parameterNames, ["context"]);
+  assert.equal(exports[0].metadataType, "Flag list");
+  assert.equal(exports[0].metadata.kind, "list");
+  const loaded = load('[<export("hello")>] let run x = x\n42');
+  assert.deepEqual(listExports(loaded)[0].metadata, {kind: "string", value: "hello"});
+  assert.throws(() => inspectExports('[<export(getFlags ())>] let run x = x'));
 });

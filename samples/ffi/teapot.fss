@@ -387,7 +387,7 @@ let generatePatch segments patchIndex patch =
                 [a; a + 1; b; a + 1; b + 1; b]))
     (vertices, indices)
 
-export let generate requestedSegments : Geometry =
+[<export>] let generate requestedSegments : Geometry =
     let segments = if requestedSegments < 2 then 2 else if requestedSegments > 32 then 32 else requestedSegments
     let (_, allVertices, allIndices) =
         patches |> List.fold (fun state patch ->

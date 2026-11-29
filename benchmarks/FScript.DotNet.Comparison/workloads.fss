@@ -12,7 +12,7 @@ let unused_helper value = { Label = "unreachable"; Value = value * value }
 
 let affine scale bias value = value * scale + bias
 
-export let numeric (seed: int) =
+[<export>] let numeric (seed: int) =
     let bias = seed % 97
     let step = affine 17 bias
     let rec loop remaining state total =
@@ -29,7 +29,7 @@ let make_event price seed index =
     let row = { Id = index; Amount = price ((index * 37 + seed) % 1009); Lane = (index + seed) % 7 }
     { row with Amount = row.Amount + 7 }
 
-export let pipeline (seed: int) =
+[<export>] let pipeline (seed: int) =
     let price = affine ((seed % 5) + 2) (seed % 17)
     let values = [1..5000] |> List.map (make_event price seed)
     values
@@ -48,7 +48,7 @@ let decision_value decision =
     | Accept row -> row.Amount * (row.Lane + 1) + row.Id
     | Revise adjustment -> adjustment.Gross - adjustment.Credit
 
-export let routing (seed: int) =
+[<export>] let routing (seed: int) =
     [1..5000]
     |> List.map (classify seed)
     |> List.fold (fun total decision -> total + decision_value decision) 0
@@ -61,7 +61,7 @@ let rec quicksort values =
         let greater = rest |> List.filter (fun value -> value >= pivot)
         (quicksort smaller) @ [pivot] @ (quicksort greater)
 
-export let sorting (seed: int) =
+[<export>] let sorting (seed: int) =
     let values = [0..511] |> List.map (fun index -> (index * 7919 + seed * 17) % 10007)
     let sorted = quicksort values
     let (count, checksum) =
@@ -76,7 +76,7 @@ let make_event_nominal (price: int -> int) (seed: int) (index: int) : Event =
     let row = as_event { Id = index; Amount = price ((index * 37 + seed) % 1009); Lane = (index + seed) % 7 }
     { row with Amount = row.Amount + 7 }
 
-export let pipeline_nominal (seed: int) =
+[<export>] let pipeline_nominal (seed: int) =
     let price = affine ((seed % 5) + 2) (seed % 17)
     let values = [1..5000] |> List.map (make_event_nominal price seed)
     values

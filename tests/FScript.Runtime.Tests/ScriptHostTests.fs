@@ -15,7 +15,7 @@ type ScriptHostTests () =
     [<Test>]
     member _.``script_host lists and invokes exported function`` () =
         let externs = Registry.all { Permissions = FScript.Language.HostPermissions.All; RootDirectory = Directory.GetCurrentDirectory(); DeniedPathGlobs = [] }
-        let loaded = ScriptHost.loadSourceWithPermissions FScript.Language.HostPermissions.All externs "export let add x y = x + y\nlet value = 42"
+        let loaded = ScriptHost.loadSourceWithPermissions FScript.Language.HostPermissions.All externs "[<export>] let add x y = x + y\nlet value = 42"
         Assert.That(ScriptHost.listFunctions loaded, Does.Contain("add"))
 
         match ScriptHost.invoke loaded "add" [ VInt 1L; VInt 2L ] with
@@ -25,7 +25,7 @@ type ScriptHostTests () =
     [<Test>]
     member _.``script_host invokes exported closure function`` () =
         let externs = Registry.all { Permissions = FScript.Language.HostPermissions.All; RootDirectory = Directory.GetCurrentDirectory(); DeniedPathGlobs = [] }
-        let loaded = ScriptHost.loadSourceWithPermissions FScript.Language.HostPermissions.All externs "let makeAdder x = fun y -> x + y\nexport let add2 = makeAdder 2"
+        let loaded = ScriptHost.loadSourceWithPermissions FScript.Language.HostPermissions.All externs "let makeAdder x = fun y -> x + y\n[<export>] let add2 = makeAdder 2"
         match ScriptHost.invoke loaded "add2" [ VInt 5L ] with
         | VInt 7L -> ()
         | _ -> Assert.Fail("Expected closure invocation result 7")
@@ -33,7 +33,7 @@ type ScriptHostTests () =
     [<Test>]
     member _.``script_host exposes exported values separately from functions`` () =
         let externs = Registry.all { Permissions = FScript.Language.HostPermissions.All; RootDirectory = Directory.GetCurrentDirectory(); DeniedPathGlobs = [] }
-        let loaded = ScriptHost.loadSourceWithPermissions FScript.Language.HostPermissions.All externs "export let version = \"1.0\"\nexport let add x y = x + y"
+        let loaded = ScriptHost.loadSourceWithPermissions FScript.Language.HostPermissions.All externs "[<export>] let version = \"1.0\"\n[<export>] let add x y = x + y"
 
         Assert.That(ScriptHost.listFunctions loaded, Does.Contain("add"))
         Assert.That(ScriptHost.listValues loaded, Does.Contain("version"))
@@ -45,7 +45,7 @@ type ScriptHostTests () =
     [<Test>]
     member _.``script_host rejects invocation of exported value`` () =
         let externs = Registry.all { Permissions = FScript.Language.HostPermissions.All; RootDirectory = Directory.GetCurrentDirectory(); DeniedPathGlobs = [] }
-        let loaded = ScriptHost.loadSourceWithPermissions FScript.Language.HostPermissions.All externs "export let version = \"1.0\""
+        let loaded = ScriptHost.loadSourceWithPermissions FScript.Language.HostPermissions.All externs "[<export>] let version = \"1.0\""
         let act () = ScriptHost.invoke loaded "version" [ VUnit ] |> ignore
         Assert.Throws<EvalException>(System.Action act) |> ignore
 
@@ -61,7 +61,7 @@ type ScriptHostTests () =
     [<Test>]
     member _.``script_host exports recursive groups when marked exported`` () =
         let externs = Registry.all { Permissions = FScript.Language.HostPermissions.All; RootDirectory = Directory.GetCurrentDirectory(); DeniedPathGlobs = [] }
-        let source = "export let rec even n = if n = 0 then true else odd (n - 1)\nand odd n = if n = 0 then false else even (n - 1)"
+        let source = "[<export>] let rec even n = if n = 0 then true else odd (n - 1)\nand odd n = if n = 0 then false else even (n - 1)"
         let loaded = ScriptHost.loadSourceWithPermissions FScript.Language.HostPermissions.All externs source
         Assert.That(ScriptHost.listFunctions loaded, Does.Contain("even"))
         Assert.That(ScriptHost.listFunctions loaded, Does.Contain("odd"))
@@ -77,7 +77,7 @@ type ScriptHostTests () =
             let sharedPath = Path.Combine(tempDir, "shared.fss")
             let mainPath = Path.Combine(tempDir, "main.fss")
             File.WriteAllText(sharedPath, "let increment x = x + 1")
-            File.WriteAllText(mainPath, "import \"shared.fss\" as Shared\nexport let add2 x = Shared.increment (Shared.increment x)")
+            File.WriteAllText(mainPath, "import \"shared.fss\" as Shared\n[<export>] let add2 x = Shared.increment (Shared.increment x)")
             let externs = Registry.all { Permissions = FScript.Language.HostPermissions.All; RootDirectory = tempDir; DeniedPathGlobs = [] }
             let loaded = ScriptHost.loadFileWithPermissions FScript.Language.HostPermissions.All externs mainPath
             match ScriptHost.invoke loaded "add2" [ VInt 10L ] with
@@ -103,7 +103,7 @@ type ScriptHostTests () =
                 sharedFile, "let increment x = x + 1"
             ]
         let resolve path = sources |> Map.tryFind path
-        let source = "import \"shared.fss\" as Shared\nexport let add2 x = Shared.increment (Shared.increment x)"
+        let source = "import \"shared.fss\" as Shared\n[<export>] let add2 x = Shared.increment (Shared.increment x)"
         let externs = Registry.all { Permissions = FScript.Language.HostPermissions.All; RootDirectory = root; DeniedPathGlobs = [] }
         let loaded = ScriptHost.loadSourceWithIncludes externs root entryFile source resolve
 
@@ -116,7 +116,7 @@ type ScriptHostTests () =
         let root = Path.Combine(Path.GetTempPath(), $"fscript-runtime-resolver-nested-{System.Guid.NewGuid():N}")
         let entryFile = Path.Combine(root, "main.fss")
         let sharedFile = Path.GetFullPath(Path.Combine(root, "shared/validation.fss"))
-        let source = "import \"shared/validation.fss\" as Validation\nexport let run x = Validation.increment x"
+        let source = "import \"shared/validation.fss\" as Validation\n[<export>] let run x = Validation.increment x"
         let externs = Registry.all { Permissions = FScript.Language.HostPermissions.All; RootDirectory = root; DeniedPathGlobs = [] }
 
         let mutable resolvedPath : string option = None
@@ -141,7 +141,7 @@ type ScriptHostTests () =
     member _.``script_host loadSourceWithIncludes fails when resolver misses import`` () =
         let root = Path.Combine(Path.GetTempPath(), $"fscript-runtime-resolver-missing-{System.Guid.NewGuid():N}")
         let entryFile = Path.Combine(root, "main.fss")
-        let source = "import \"shared.fss\" as Shared\nexport let run x = Shared.increment x"
+        let source = "import \"shared.fss\" as Shared\n[<export>] let run x = Shared.increment x"
         let externs = Registry.all { Permissions = FScript.Language.HostPermissions.All; RootDirectory = root; DeniedPathGlobs = [] }
         let act () = ScriptHost.loadSourceWithIncludes externs root entryFile source (fun _ -> None) |> ignore
         Assert.Throws<ParseException>(System.Action act) |> ignore
@@ -149,14 +149,14 @@ type ScriptHostTests () =
 
     [<Test>]
     member _.``script_host contextual export remains usable as an identifier`` () =
-        let loaded = ScriptHost.loadSourceWithPermissions FScript.Language.HostPermissions.All [] "let export = 40\nexport let answer = export + 2\nexport let identity export = export"
+        let loaded = ScriptHost.loadSourceWithPermissions FScript.Language.HostPermissions.All [] "let export = 40\n[<export>] let answer = export + 2\n[<export>] let identity export = export"
         match ScriptHost.getValue loaded "answer", ScriptHost.invoke loaded "identity" [VInt 7L] with
         | VInt 42L, VInt 7L -> ()
         | _ -> Assert.Fail("Expected contextual export and ordinary identifier uses")
 
     [<Test>]
     member _.``script_host can invoke an exported function named export`` () =
-        let loaded = ScriptHost.loadSourceWithPermissions FScript.Language.HostPermissions.All [] "export let export export = export"
+        let loaded = ScriptHost.loadSourceWithPermissions FScript.Language.HostPermissions.All [] "[<export>] let export export = export"
         match ScriptHost.invoke loaded "export" [VString "value"] with
         | VString "value" -> ()
         | _ -> Assert.Fail("Expected exported function named export")
@@ -172,7 +172,7 @@ type ScriptHostTests () =
 
     [<Test>]
     member _.``Export invocations return their own exit code`` () =
-        let loaded=ScriptHost.loadSourceWithPermissions FScript.Language.HostPermissions.All [] "export let configure code = Env.setExitCode code\n42"
+        let loaded=ScriptHost.loadSourceWithPermissions FScript.Language.HostPermissions.All [] "[<export>] let configure code = Env.setExitCode code\n42"
         let result=ScriptHost.invokeWithExitCode loaded "configure" [VInt 7L]
         Assert.That(result.ExitCode,Is.EqualTo(7))
         Assert.That(Pretty.valueToString result.Value,Is.EqualTo("()"))
@@ -249,17 +249,17 @@ type ScriptHostTests () =
 
     [<Test>]
     member _.``exported invocation joins unobserved tasks`` () =
-        let loaded = ScriptHost.loadSourceWithPermissions FScript.Language.HostPermissions.All TaskFunctions.all "export let run () =\n  let pending = Task.delay 5\n  42"
+        let loaded = ScriptHost.loadSourceWithPermissions FScript.Language.HostPermissions.All TaskFunctions.all "[<export>] let run () =\n  let pending = Task.delay 5\n  42"
         Assert.That(ScriptHost.invoke loaded "run" [VUnit] |> Pretty.valueToString, Is.EqualTo("42"))
 
     [<Test>]
     member _.``exported invocation permits awaited tasks`` () =
-        let loaded = ScriptHost.loadSourceWithPermissions FScript.Language.HostPermissions.All TaskFunctions.all "export let run () = Task.await (Task.spawn (fun () -> 42))"
+        let loaded = ScriptHost.loadSourceWithPermissions FScript.Language.HostPermissions.All TaskFunctions.all "[<export>] let run () = Task.await (Task.spawn (fun () -> 42))"
         Assert.That(ScriptHost.invoke loaded "run" [VUnit] |> Pretty.valueToString, Is.EqualTo("42"))
 
     [<Test>]
     member _.``exported invocation fails for unobserved background failures`` () =
-        let loaded = ScriptHost.loadSourceWithPermissions FScript.Language.HostPermissions.All TaskFunctions.all "export let run () =\n  let pending = Task.spawn (fun () -> raise \"background failed\")\n  42"
+        let loaded = ScriptHost.loadSourceWithPermissions FScript.Language.HostPermissions.All TaskFunctions.all "[<export>] let run () =\n  let pending = Task.spawn (fun () -> raise \"background failed\")\n  42"
         let error = Assert.Throws<EvalException>(System.Action(fun () -> ScriptHost.invoke loaded "run" [VUnit] |> ignore)) |> nonNull
         Assert.That(error.Message, Does.Contain("background failed"))
 
@@ -268,6 +268,6 @@ type ScriptHostTests () =
         let setExit : ExternalFunction =
             { RequiredPermissions = FScript.Language.HostPermissions.None; Name = "Host.setExit"; Scheme = Forall([], TFun(TUnit,TUnit)); Arity = 1
               Impl = fun context _ -> context.SetExitCode 7; VUnit }
-        let loaded = ScriptHost.loadSourceWithPermissions FScript.Language.HostPermissions.All (setExit :: TaskFunctions.all) "export let run () =\n  let pending = Task.spawn (fun () ->\n    Task.await (Task.delay 5)\n    Host.setExit ())\n  42"
+        let loaded = ScriptHost.loadSourceWithPermissions FScript.Language.HostPermissions.All (setExit :: TaskFunctions.all) "[<export>] let run () =\n  let pending = Task.spawn (fun () ->\n    Task.await (Task.delay 5)\n    Host.setExit ())\n  42"
         let result = ScriptHost.invokeWithExitCode loaded "run" [VUnit]
         Assert.That(result.ExitCode, Is.EqualTo(7))

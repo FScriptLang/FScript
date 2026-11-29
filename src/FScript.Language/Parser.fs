@@ -797,8 +797,6 @@ module Parser =
             | InterpString raw ->
                 let t = stream.Next()
                 parseInterpolatedString raw t.Span
-            | Ident "export" when stream.PeekAt(1).Kind = Let ->
-                raise (ParseException { Message = "'export let' is only supported at top level"; Span = t.Span })
             | Ident name ->
                 let t = stream.Next()
                 match name with
@@ -1672,6 +1670,72 @@ module Parser =
                 | None ->
                     SLet(bindingName, args |> Seq.toList, returnAnnotation, value, false, isExported, mkSpanFrom letTok.Span (Ast.spanOfExpr value))
 
+        and parseStaticData () : StaticData =
+            let token = stream.Next()
+            let sequence closing separator =
+                let items = ResizeArray<StaticData>()
+                stream.SkipNewlines()
+                if not (stream.Match closing) then
+                    items.Add(parseStaticData())
+                    while stream.Match separator do
+                        stream.SkipNewlines()
+                        if stream.Peek().Kind <> closing then items.Add(parseStaticData())
+                    stream.SkipNewlines()
+                    stream.Expect(closing, "Expected end of static data") |> ignore
+                items |> Seq.toList
+            let data =
+                match token.Kind with
+                | IntLit n -> SDLiteral(LInt n)
+                | FloatLit n -> SDLiteral(LFloat n)
+                | StringLit s -> SDLiteral(LString s)
+                | BoolLit b -> SDLiteral(LBool b)
+                | Minus ->
+                    match stream.Next().Kind with
+                    | IntLit n -> SDLiteral(LInt(-n))
+                    | FloatLit n -> SDLiteral(LFloat(-n))
+                    | _ -> raise (ParseException { Message = "Expected numeric literal in static data"; Span = token.Span })
+                | LBracket -> SDList(sequence RBracket Semicolon)
+                | LParen ->
+                    match sequence RParen Comma with
+                    | [] -> SDUnit
+                    | [item] -> item
+                    | items -> SDTuple items
+                | LBrace ->
+                    let fields = ResizeArray<string * StaticData>()
+                    stream.SkipNewlines()
+                    while stream.Peek().Kind <> RBrace do
+                        let name = stream.ExpectIdent("Expected static record field")
+                        let name = match name.Kind with Ident name -> name | _ -> ""
+                        if fields |> Seq.exists (fun (existing, _) -> existing = name) then
+                            raise (ParseException { Message = "Duplicate static record field"; Span = token.Span })
+                        stream.Expect(Equals, "Expected '=' in static record") |> ignore
+                        fields.Add(name, parseStaticData())
+                        if stream.Peek().Kind <> RBrace then
+                            if not (stream.Match Semicolon) && stream.Peek().Kind <> Newline then
+                                stream.Expect(RBrace, "Expected ';' or '}' in static record") |> ignore
+                            stream.SkipNewlines()
+                    stream.Next() |> ignore
+                    SDRecord(fields |> Seq.toList)
+                | Ident first ->
+                    let names = ResizeArray<string>()
+                    names.Add first
+                    while stream.Match Dot do
+                        match stream.ExpectIdent("Expected constructor name").Kind with
+                        | Ident name -> names.Add name
+                        | _ -> ()
+                    let name = String.concat "." names
+                    let nameSpan = mkSpanFrom token.Span (stream.TokenAt(stream.Index - 1).Span)
+                    if not (isUpperIdent names.[names.Count - 1]) then
+                        raise (ParseException { Message = "Export metadata permits only static data and union constructors"; Span = token.Span })
+                    let payload =
+                        match stream.Peek().Kind with
+                        | IntLit _ | FloatLit _ | StringLit _ | BoolLit _ | Minus
+                        | Ident _ | LParen | LBrace | LBracket -> Some(parseStaticData())
+                        | _ -> None
+                    SDLocated(SDConstructor(name, payload), nameSpan)
+                | _ -> raise (ParseException { Message = "Export metadata permits only static data and union constructors"; Span = token.Span })
+            SDLocated(data, mkSpanFrom token.Span (stream.TokenAt(stream.Index - 1).Span))
+
         and parseAttribute () =
             stream.Expect(LBracket, "Expected '[' in attribute") |> ignore
             stream.Expect(Less, "Expected '<' in attribute") |> ignore
@@ -1681,7 +1745,11 @@ module Parser =
                 | Ident n -> n
                 | _ -> ""
             let arguments = ResizeArray<string>()
-            if stream.Match(LParen) then
+            let mutable metadata = None
+            if name = "export" && stream.Match(LParen) then
+                metadata <- Some(parseStaticData())
+                stream.Expect(RParen, "Expected ')' after static export metadata") |> ignore
+            elif stream.Match(LParen) then
                 let mutable doneArguments = false
                 while not doneArguments do
                     let argument = stream.Next()
@@ -1694,7 +1762,7 @@ module Parser =
                         doneArguments <- true
             stream.Expect(Greater, "Expected '>' in attribute") |> ignore
             stream.Expect(RBracket, "Expected ']' in attribute") |> ignore
-            { Name = name; Arguments = arguments |> Seq.toList; Span = nameTok.Span }
+            { Name = name; Arguments = arguments |> Seq.toList; Metadata = metadata; Span = nameTok.Span }
 
         and parseBackendImport (attribute: Attribute) =
             let letToken = stream.Expect(Let, "Expected 'let' after Import attribute")
@@ -1714,14 +1782,11 @@ module Parser =
         and parseStmt () : Stmt =
             stream.SkipNewlines()
 
-            if stream.Peek().Kind = Ident "export" && stream.PeekAt(1).Kind = Let then
-                stream.Next() |> ignore
-                parseLetStmt true
-            else
-                parseAttributedStmt ()
+            parseAttributedStmt ()
 
         and parseAttributedStmt () : Stmt =
 
+            let mutable exported = false
             let mutable hasAttributes = false
             let mutable backendImport: Attribute option = None
             let structuredAttributes = ResizeArray<Attribute>()
@@ -1731,8 +1796,11 @@ module Parser =
                     hasAttributes <- true
                     let attribute = parseAttribute()
                     match attribute.Name with
-                    | "export" | "Export" ->
-                        raise (ParseException { Message = "Unexpected attribute"; Span = attribute.Span })
+                    | "export" ->
+                        if exported then
+                            raise (ParseException { Message = "Duplicate export attribute"; Span = attribute.Span })
+                        exported <- true
+                        if attribute.Metadata.IsSome then structuredAttributes.Add(attribute)
                     | "Import" ->
                         if backendImport.IsSome then
                             raise (ParseException { Message = "Duplicate attribute 'Import'"; Span = attribute.Span })
@@ -1776,11 +1844,14 @@ module Parser =
                 | Module ->
                     raise (ParseException { Message = "'module' declarations are not supported in scripts"; Span = stream.Peek().Span })
                 | Type ->
+                    if exported then
+                        raise (ParseException { Message = "Export attributes require a let declaration"; Span = stream.Peek().Span })
                     parseTypeDecl backendImport
                 | Let ->
                     match backendImport with
+                    | Some attribute when exported -> raise (ParseException { Message = "Export cannot be combined with Import"; Span = attribute.Span })
                     | Some attribute -> parseBackendImport attribute
-                    | None -> parseLetStmt false
+                    | None -> parseLetStmt exported
                 | _ when hasAttributes ->
                     raise (ParseException { Message = "Attributes must be followed by a top-level declaration"; Span = stream.Peek().Span })
                 | _ ->

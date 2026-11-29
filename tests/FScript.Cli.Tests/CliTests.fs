@@ -90,7 +90,7 @@ type CliTests() =
     member _.``Test command discovers neighboring files and runs named cases independently``() =
         use project = new PermissionDirectory("fscript-test-")
         let folder = Directory.CreateDirectory(Path.Combine(project.FullName, "pricing")).FullName
-        File.WriteAllText(Path.Combine(folder, "pricing.fss"), "export let price = 2.5")
+        File.WriteAllText(Path.Combine(folder, "pricing.fss"), "[<export>] let price = 2.5")
         File.WriteAllLines(Path.Combine(folder, "pricing_test.fss"),
             [ "import \"pricing.fss\" as Pricing"
               ""
@@ -155,7 +155,7 @@ type CliTests() =
     member _.``Assertion failures include the exact call location including imported helpers``() =
         use project = new PermissionDirectory("fscript-test-location-")
         File.WriteAllLines(Path.Combine(project.FullName, "checks.fss"),
-            [ "export let check value ="
+            [ "[<export>] let check value ="
               "    Assert.equal 0 value" ])
         File.WriteAllLines(Path.Combine(project.FullName, "location_test.fss"),
             [ "import \"checks.fss\" as Checks"

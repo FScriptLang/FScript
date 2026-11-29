@@ -149,14 +149,14 @@ type ResolvedInferenceTests() =
 
     [<Test>]
     member _.``Resolved statements preserve structured export metadata`` () =
-        let resolved = Helpers.parse "export let answer = 42" |> TypeInfer.inferResolvedProgram
+        let resolved = Helpers.parse "[<export>] let answer = 42" |> TypeInfer.inferResolvedProgram
         match resolved.ResolvedStatements |> List.tryPick _.Export with
         | Some export ->
             Assert.That(export.Name, Is.EqualTo("answer"))
             Assert.That(export.Span.Start.Line, Is.EqualTo(1))
         | None -> Assert.Fail("Expected resolved export metadata")
         let attributes = resolved.ResolvedStatements |> List.collect _.Attributes
-        Assert.That(attributes |> List.map _.Name, Does.Contain("Export"))
+        Assert.That(attributes |> List.map _.Name, Does.Contain("export"))
 
     [<Test>]
     member _.``Resolved statements attach structured import attributes`` () =

@@ -216,7 +216,7 @@ The reflection attribute's `ScriptConstructible` option selects the existing ord
 
 ## Export declarations
 
-The lexer keeps `export` as an identifier. At a top-level statement boundary, the parser recognizes `Ident "export"` followed by `Let` and marks the existing `SLet`/`SLetRecGroup` export flag. Nested uses of that declaration prefix are rejected; ordinary identifiers named `export` remain valid. No attribute model or extra AST statement kind is introduced. TextMate and LSP semantic classification highlight only the contextual prefix. Export discovery and invocation continue to consume the existing flags.
+The parser recognizes `[<export>]` and `[<export(staticData)>]` at top-level let declarations and marks the existing visibility flag. Metadata uses the dedicated `StaticData` AST, which cannot represent executable expressions. Attributed declarations retain it through include rewriting and resolved inference. Type inference resolves union constructors and checks static payloads without the evaluator. `ExportSignatures.fromResolvedProgram` exposes names, optional function signatures, metadata values and types, and source spans. Runtime `ScriptHost.LoadedScript.Exports` carries the same information; inspection APIs return it without executing the program. Terrabuild-specific types and validation remain entirely in the host. HIR preserves source attribute metadata.
 
 
 ## Typed host function adapters
@@ -317,3 +317,5 @@ The CLI registers the test API in the interpreter's extension registration for e
 With `--profile`, the CLI records elapsed time around file initialization and case invocation, including exceptions. The timing data lives in the runner.
 
 Runtime shares test registration and assertions between the CLI and debugger. The debugger evaluates the original test file and calls the selected closure inside the existing debug session. The language server uses the same signatures for test-file inference, with executable handlers disabled.
+
+The repository's `.build/workflow.fss` is a build bootstrap script consumed by the released Terrabuild version pinned in `WORKSPACE`, rather than by the FScript source being built. It retains that host's export syntax and descriptor protocol until Terrabuild is upgraded. This does not add compatibility to FScript 0.96.0: language scripts use export attributes exclusively. Direct `dotnet build FScript.sln -c Release` and `dotnet test FScript.sln -c Release` remain available to bootstrap the language packages.

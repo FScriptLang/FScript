@@ -52,7 +52,7 @@ type HostPermissionsTests() =
         let names = (registration permissions).Functions |> List.map _.Name
         Assert.That(names, Does.Contain("Console.writeLine"))
         Assert.That(names, Does.Not.Contain("Console.readLine"))
-        let loaded = evaluate permissions "export let run () =\n  let pending = Task.delay 1 |> Task.continueWith (fun () -> 42)\n  7"
+        let loaded = evaluate permissions "[<export>] let run () =\n  let pending = Task.delay 1 |> Task.continueWith (fun () -> 42)\n  7"
         Assert.That(ScriptHost.invoke loaded "run" [VUnit] |> Pretty.valueToString, Is.EqualTo("7"))
 
     [<Test>]

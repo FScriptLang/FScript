@@ -31,18 +31,29 @@ type Param =
       Annotation: TypeRef option
       Span: Span }
 
-type Attribute =
-    { Name: string
-      Arguments: string list
-      Span: Span }
-
 type Literal =
     | LInt of int64
     | LFloat of float
     | LBool of bool
     | LString of string
 
-and Pattern =
+/// Data-only attribute syntax. This cannot contain executable expressions.
+type StaticData =
+    | SDLocated of StaticData * Span
+    | SDLiteral of Literal
+    | SDUnit
+    | SDList of StaticData list
+    | SDTuple of StaticData list
+    | SDRecord of (string * StaticData) list
+    | SDConstructor of string * StaticData option
+
+type Attribute =
+    { Name: string
+      Arguments: string list
+      Metadata: StaticData option
+      Span: Span }
+
+type Pattern =
     | PWildcard of Span
     | PVar of string * Span
     | PLiteral of Literal * Span
@@ -114,6 +125,16 @@ and Stmt =
 type Program = Stmt list
 
 module Ast =
+    /// Constructor references retain their own source locations for editor tooling.
+    let staticDataReferences fallback data =
+        let rec collect span = function
+            | SDLocated(data, location) -> collect location data
+            | SDConstructor(name, payload) -> (name, span) :: (payload |> Option.map (collect span) |> Option.defaultValue [])
+            | SDList items | SDTuple items -> items |> List.collect (collect span)
+            | SDRecord fields -> fields |> List.collect (snd >> collect span)
+            | SDLiteral _ | SDUnit -> []
+        collect fallback data
+
     let spanOfPattern pat =
         match pat with
         | PWildcard s -> s

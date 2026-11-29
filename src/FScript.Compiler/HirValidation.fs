@@ -42,7 +42,7 @@ module HirValidation =
               yield! program.Declarations |> List.collect _.Attributes ]
             |> List.exists (fun attribute -> System.String.IsNullOrWhiteSpace attribute.Name || not (validSpan attribute.Span))
             || program.Declarations |> List.exists (fun declaration ->
-                declaration.IsExported <> (declaration.Attributes |> List.exists (fun attribute -> attribute.Name = "Export")))
+                declaration.IsExported <> (declaration.Attributes |> List.exists (fun attribute -> attribute.Name = "export")))
         let invalidImports =
             program.ImportedRecords |> List.exists (fun record -> System.String.IsNullOrWhiteSpace(record.ModulePath) || System.String.IsNullOrWhiteSpace(record.MemberName))
             || (program.ImportedRecords |> List.map _.Name |> List.distinct |> List.length) <> program.ImportedRecords.Length

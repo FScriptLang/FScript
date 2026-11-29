@@ -8,7 +8,7 @@ You will learn:
 - how to model data with records/lists/maps/options/unions,
 - how to use pattern matching,
 - how to split scripts with `import`,
-- how to expose host-callable functions with `export let`.
+- how to expose host-callable functions with `[<export>] let`.
 
 ## Get FScript
 
@@ -433,12 +433,12 @@ Notes:
 FScript is designed to be embedded.
 At host boundary, scripts can expose explicit entry points while the host controls capabilities and security.
 
-Mark top-level bindings with `export let` when a host must discover them:
+Mark top-level bindings with `[<export>] let` when a host must discover them:
 
 ```fsharp
 type Command = { Command: string; Arguments: string; ErrorLevel: int }
 
-export let dispatch (command: string) =
+[<export>] let dispatch (command: string) =
   [{ Command = "echo"; Arguments = command; ErrorLevel = 0 }]
 
 let exportedName = nameof dispatch // "dispatch"

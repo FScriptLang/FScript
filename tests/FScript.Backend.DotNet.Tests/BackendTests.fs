@@ -581,7 +581,7 @@ let readString json : string option = Json.deserialize json
 
     [<Test>]
     member _.``A warmed fully static numeric program allocates no managed values`` () =
-        let assembly=IL.load "export let compute (value: int) =\n    let add x y=x+y\n    let increment=add 1\n    increment value"
+        let assembly=IL.load "[<export>] let compute (value: int) =\n    let add x y=x+y\n    let increment=add 1\n    increment value"
         let run=((assembly.GetType("Generated.Program") |> nonNull).GetProperty("v_compute") |> nonNull).GetValue(null) |> nonNull :?> Func<int64,int64>
         for input in 1..1000 do run.Invoke(int64 input) |> ignore
         let before=GC.GetAllocatedBytesForCurrentThread()
@@ -593,7 +593,7 @@ let readString json : string option = Json.deserialize json
 
     [<Test>]
     member _.``Redundant true checks disappear from IL while CSharp output retains its policy`` () =
-        let source="export let check value = value && true"
+        let source="[<export>] let check value = value && true"
         let program=Harness.compile source
         let files=match CSharpBackend.generate {Namespace="Generated";ClassName="Program";References=[]} program with Ok files -> files | Error errors -> failwith (String.concat "; " (errors |> List.map _.Message))
         Assert.That((files |> List.find (fun file -> file.RelativePath="Runtime.cs")).Content,Does.Contain("public readonly record struct Unit"))
@@ -608,7 +608,7 @@ let readString json : string option = Json.deserialize json
 
     [<Test>]
     member _.``Closed library exports remain roots without a program entry`` () =
-        let assembly=IL.load "export let answer=42\nexport let add (value: int)=value+1"
+        let assembly=IL.load "[<export>] let answer=42\n[<export>] let add (value: int)=value+1"
         let typ=assembly.GetType("Generated.Program") |> nonNull
         Assert.That((typ.GetProperty("v_answer") |> nonNull).GetValue(null),Is.EqualTo(box 42L))
         let add=((typ.GetProperty("v_add") |> nonNull).GetValue(null) |> nonNull) :?> Func<int64,int64>
@@ -616,7 +616,7 @@ let readString json : string option = Json.deserialize json
 
     [<Test>]
     member _.``Open polymorphic exports cannot silently disappear from native libraries`` () =
-        match DotNetBackend.generate Harness.options (Harness.compile "export let identity value=value") with
+        match DotNetBackend.generate Harness.options (Harness.compile "[<export>] let identity value=value") with
         | Error diagnostics -> Assert.That(diagnostics |> List.map _.Code,Does.Contain("FSC6009"))
         | Ok _ -> Assert.Fail("An exported open function needs a concrete native signature.")
 
@@ -719,7 +719,7 @@ let readString json : string option = Json.deserialize json
         Assert.That(Harness.execute program, Is.EqualTo("(5, \"hello\")"))
 
     [<TestCase("40+2")>]
-    [<TestCase("type Row={ A:int; B:int }\nexport let compute (n:int)=\n    let step x=x+n\n    let row={ A=step 1; B=n+1 }\n    let changed={ row with B=row.B+1 }\n    changed.A+changed.B")>]
+    [<TestCase("type Row={ A:int; B:int }\n[<export>] let compute (n:int)=\n    let step x=x+n\n    let row={ A=step 1; B=n+1 }\n    let changed={ row with B=row.B+1 }\n    changed.A+changed.B")>]
     member _.``Roslyn produces deterministic portable PE files`` (source: string) =
         let program=Harness.compile source
         let first=Harness.generate Harness.options program
@@ -840,7 +840,7 @@ let readString json : string option = Json.deserialize json
 
     [<Test>]
     member _.``Nonescaping record updates and width conversions allocate no containers`` () =
-        let source="type Row={ A:int; B:int }\nexport let compute (n:int)=\n    let row={ A=n; B=n+1 }\n    let changed={ row with B=row.B+1 }\n    let narrow (value: {| A:int |})=value\n    let small=narrow changed\n    small.A+changed.B"
+        let source="type Row={ A:int; B:int }\n[<export>] let compute (n:int)=\n    let row={ A=n; B=n+1 }\n    let changed={ row with B=row.B+1 }\n    let narrow (value: {| A:int |})=value\n    let small=narrow changed\n    small.A+changed.B"
         let assembly=IL.load source
         let run=((assembly.GetType("Generated.Program") |> nonNull).GetProperty("v_compute") |> nonNull).GetValue(null) |> nonNull :?> Func<int64,int64>
         for input in 1L..100L do Assert.That(run.Invoke input,Is.EqualTo(input*2L+2L))
@@ -953,7 +953,7 @@ let readString json : string option = Json.deserialize json
 
     [<Test>]
     member _.``Local tuple construction and projection leave no carrier type`` () =
-        let source="export let compute (n:int)=\n    let packed=(n,n+1)\n    let (a,b)=packed\n    a+b"
+        let source="[<export>] let compute (n:int)=\n    let packed=(n,n+1)\n    let (a,b)=packed\n    a+b"
         let assembly=IL.load source
         let run=((assembly.GetType("Generated.Program") |> nonNull).GetProperty("v_compute") |> nonNull).GetValue(null) |> nonNull :?> Func<int64,int64>
         Assert.That(run.Invoke 20L,Is.EqualTo(41L))
@@ -961,7 +961,7 @@ let readString json : string option = Json.deserialize json
 
     [<Test>]
     member _.``Tuple fold accumulators allocate no per-iteration objects`` () =
-        let source="export let compute (n:int)=\n    let (count,total)=[1..1000] |> List.map (fun x -> x+n) |> List.fold (fun state x ->\n        let (count,total)=state\n        (count+1,total+x)) (0,0)\n    count+total"
+        let source="[<export>] let compute (n:int)=\n    let (count,total)=[1..1000] |> List.map (fun x -> x+n) |> List.fold (fun state x ->\n        let (count,total)=state\n        (count+1,total+x)) (0,0)\n    count+total"
         let assembly=IL.load source
         let run=((assembly.GetType("Generated.Program") |> nonNull).GetProperty("v_compute") |> nonNull).GetValue(null) |> nonNull :?> Func<int64,int64>
         for _ in 1..10 do run.Invoke 20L |> ignore
@@ -992,7 +992,7 @@ let readString json : string option = Json.deserialize json
 
     [<Test>]
     member _.``Native tail-recursive list traversal allocates no suffix arrays`` () =
-        let source="let values=[1..1000]\nexport let compute (extra:int)=\n    let rec loop values total=\n        match values with\n        | [] -> total\n        | head::tail -> loop tail (total+head)\n    loop values extra"
+        let source="let values=[1..1000]\n[<export>] let compute (extra:int)=\n    let rec loop values total=\n        match values with\n        | [] -> total\n        | head::tail -> loop tail (total+head)\n    loop values extra"
         let assembly=IL.load source
         let run=((assembly.GetType("Generated.Program") |> nonNull).GetProperty("v_compute") |> nonNull).GetValue(null) |> nonNull :?> Func<int64,int64>
         for _ in 1..10 do run.Invoke 20L |> ignore
@@ -1013,7 +1013,7 @@ let readString json : string option = Json.deserialize json
 
     [<Test>]
     member _.``Native list exports and unknown callbacks retain array signatures`` () =
-        let source="export let tail (values:int list)=List.tail values\nexport let consume (fn:int list -> int)=fn (List.tail [1;2;3])"
+        let source="[<export>] let tail (values:int list)=List.tail values\n[<export>] let consume (fn:int list -> int)=fn (List.tail [1;2;3])"
         let assembly=IL.load source
         let typ=assembly.GetType("Generated.Program") |> nonNull
         let tail=((typ.GetProperty("v_tail") |> nonNull).GetValue(null) |> nonNull) :?> Func<int64 array,int64 array>
@@ -1053,7 +1053,7 @@ let readString json : string option = Json.deserialize json
 
     [<Test>]
     member _.``Captured collection bindings keep a consistent representation`` () =
-        let source="type Row={A:int;B:int}\nexport let compute (n:int)=\n    let values=[1..100] |> List.map (fun x -> {A=x+n;B=x})\n    values |> List.filter (fun (row:Row) -> List.length values>0 && row.A>0) |> List.fold (fun sum (row:Row) -> sum+row.A) 0"
+        let source="type Row={A:int;B:int}\n[<export>] let compute (n:int)=\n    let values=[1..100] |> List.map (fun x -> {A=x+n;B=x})\n    values |> List.filter (fun (row:Row) -> List.length values>0 && row.A>0) |> List.fold (fun sum (row:Row) -> sum+row.A) 0"
         let assembly=IL.load source
         let run=((assembly.GetType("Generated.Program") |> nonNull).GetProperty("v_compute") |> nonNull).GetValue(null) |> nonNull :?> Func<int64,int64>
         for _ in 1..10 do run.Invoke 10L |> ignore
@@ -1072,7 +1072,7 @@ let readString json : string option = Json.deserialize json
     [<TestCase(65)>]
     member _.``Mask filters preserve order and word boundaries for known and unknown callbacks`` (length: int) =
         let values=[for n in 1..length -> string n] |> String.concat ";"
-        let source = $"let make () : int list=[{values}]\nlet values=make ()\nexport let select (predicate:int -> bool)=List.filter predicate values\n(values |> List.filter (fun n -> n%%3=1),values |> List.filter (fun n -> true),values |> List.filter (fun n -> false))"
+        let source = $"let make () : int list=[{values}]\nlet values=make ()\n[<export>] let select (predicate:int -> bool)=List.filter predicate values\n(values |> List.filter (fun n -> n%%3=1),values |> List.filter (fun n -> true),values |> List.filter (fun n -> false))"
         Assert.That(Harness.execute (Harness.compile source),Is.EqualTo(Harness.legacy source))
         let assembly=IL.load source
         let typ=assembly.GetType("Generated.Program") |> nonNull
@@ -1084,7 +1084,7 @@ let readString json : string option = Json.deserialize json
 
     [<Test>]
     member _.``Mask filter stops at first failing predicate`` () =
-        let assembly=IL.load "export let select (predicate:int -> bool)=List.filter predicate [1..65]"
+        let assembly=IL.load "[<export>] let select (predicate:int -> bool)=List.filter predicate [1..65]"
         let typ=assembly.GetType("Generated.Program") |> nonNull
         let select=((typ.GetProperty("v_select") |> nonNull).GetValue(null) |> nonNull) :?> Func<Func<int64,bool>,int64 array>
         let visited=ResizeArray<int64>()
@@ -1109,7 +1109,7 @@ let readString json : string option = Json.deserialize json
 
     [<Test>]
     member _.``Materialized native filter allocates only mask and exact output`` () =
-        let assembly=IL.load "let values=[1..512]\nexport let select (seed:int)=List.filter (fun n -> n%2=seed) values"
+        let assembly=IL.load "let values=[1..512]\n[<export>] let select (seed:int)=List.filter (fun n -> n%2=seed) values"
         let typ=assembly.GetType("Generated.Program") |> nonNull
         let select=((typ.GetProperty("v_select") |> nonNull).GetValue(null) |> nonNull) :?> Func<int64,int64 array>
         for _ in 1..30 do select.Invoke 0L |> ignore

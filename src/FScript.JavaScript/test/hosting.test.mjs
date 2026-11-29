@@ -35,7 +35,7 @@ test('snapshots hide payloads and survive host/export/container round trips', ()
   assert.equal(Object.isFrozen(wrapped.fields), true);
   assert.equal(JSON.stringify(wrapped, (_, v) => typeof v === 'bigint' ? String(v) : v).includes('private'), false);
   assert.equal(HostTypes.unwrap(types, 'Node', toJs(fromJs(wrapped))), payload);
-  const loaded = load('export let round (n: Node) = Host.identity n\nexport let n = Host.node 7\nexport let nested n = ([n], (n, Some n), { ["n"] = n }, On n)', options);
+  const loaded = load('[<export>] let round (n: Node) = Host.identity n\n[<export>] let n = Host.node 7\n[<export>] let nested n = ([n], (n, Some n), { ["n"] = n }, On n)', options);
   assert.equal(HostTypes.unwrap(types, 'Node', getValue(loaded, 'n')), payload);
   assert.equal(HostTypes.unwrap(types, 'Node', invoke(loaded, 'round', [wrapped])), payload);
   const nested = invoke(loaded, 'nested', [wrapped]);
@@ -263,7 +263,7 @@ test('host permissions default to none and guard declared effects', () => {
   assert.equal(calls, 0);
   assert.equal(run('Host.effect ()', {externs: [effect], permissions: ['IO']}).value, 42n);
   assert.equal(calls, 1);
-  const loaded = load('export let perform () = Host.effect ()', {externs: [effect], permissions: ['IO']});
+  const loaded = load('[<export>] let perform () = Host.effect ()', {externs: [effect], permissions: ['IO']});
   assert.equal(invoke(loaded, 'perform', [{kind: 'unit'}]).value, 42n);
   assert.equal(calls, 2);
   assert.throws(() => run('42', {permissions: ['Unknown']}), /Unknown host permission/);

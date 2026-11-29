@@ -194,7 +194,7 @@ module HirLowering =
         let exportMetadata name span enabled = if enabled then Some({ Name = name; Span = span }: Hir.ExportMetadata) else None
         let attributesOf (statement: TypeInfer.ResolvedStatement) =
             statement.Attributes
-            |> List.map (fun attribute -> ({ Name = attribute.Name; Arguments = attribute.Arguments; Span = attribute.Span }: Hir.AttributeMetadata))
+            |> List.map (fun attribute -> ({ Name = attribute.Name; Arguments = attribute.Arguments; Metadata = attribute.Metadata; Span = attribute.Span }: Hir.AttributeMetadata))
         let nextSynthetic = resolved.Symbols |> List.map _.SymbolId |> function [] -> 0 | values -> List.max values + 1
         let state =
             { NextSymbol = nextSynthetic

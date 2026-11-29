@@ -97,8 +97,8 @@ type GraphicsTests() =
         Assert.That(backend.Rotations[0], Is.Not.EqualTo(backend.Rotations[2]))
 
     [<TestCase("let x = { Title = \"fake\" }\nGraphics.clear x { R = 0.0; G = 0.0; B = 0.0 }")>]
-    [<TestCase("export let inspect (w: Window) = w.Backend")>]
-    [<TestCase("export let inspect (w: Window) = { w with Title = \"changed\" }")>]
+    [<TestCase("[<export>] let inspect (w: Window) = w.Backend")>]
+    [<TestCase("[<export>] let inspect (w: Window) = { w with Title = \"changed\" }")>]
     member _.``opaque resources cannot be forged inspected or updated`` source =
         Assert.That(Action(fun () -> ScriptHost.loadSourceWithRegistration Graphics.registration source |> ignore), Throws.Exception)
 

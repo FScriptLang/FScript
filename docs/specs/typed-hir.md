@@ -56,7 +56,7 @@ A backend must not repeat FScript compatibility checking or infer structural con
 
 A value declaration contains its symbol ID, source name, normalized scheme, recursive/export flags, structured attributes, span, and value expression.
 
-`Export` metadata records the exported source name and attribute span. Other attributes retain their name, ordered string arguments, and span.
+Export metadata records the exported source name and declaration span. Structured `export` attributes also retain optional data-only `StaticData` metadata, including constructor source spans. Other attributes retain their name, ordered string arguments, and span.
 
 A type declaration contains its symbol ID, name, recursion flag, complete semantic definition, attributes, optional import metadata, and span. Imported records remain ordinary FScript record types; import metadata changes their backend representation, not their FScript typing rules.
 

@@ -14,12 +14,12 @@ let copper =
     { Color = { R = 0.78; G = 0.30; B = 0.12 }
       Shininess = 56.0 }
 
-export let initialize (window: Window) =
+[<export>] let initialize (window: Window) =
     // Generate and upload only once. The returned Mesh retains hidden GPU state.
     let geometry = Teapot.generate 8
     Graphics.uploadMesh window geometry
 
-export let render (window: Window) (mesh: Mesh) (seconds: float) =
+[<export>] let render (window: Window) (mesh: Mesh) (seconds: float) =
     Graphics.clear window background
     Graphics.setCamera window camera
     Graphics.setLight window light

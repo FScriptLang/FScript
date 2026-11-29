@@ -537,8 +537,31 @@ module IncludeResolver =
                     def.Cases
                     |> List.map (fun (name, payload) -> name, payload |> Option.map (rewriteTypeRef aliases selfPrefix topLevelTypeNames)) }
 
+        let localConstructors =
+            statements |> List.collect (unwrap >> function
+                | SType definition -> definition.Cases |> List.map (fun (caseName, _) -> caseName, definition.Name)
+                | _ -> [])
+        let rec rewriteStatic = function
+            | SDLocated(data, span) -> SDLocated(rewriteStatic data, span)
+            | SDConstructor(name, payload) ->
+                let rewritten =
+                    match List.rev (parseDotted name) with
+                    | caseName :: reversedQualifier when not reversedQualifier.IsEmpty ->
+                        let qualifier = reversedQualifier |> List.rev |> joinDotted
+                        rewriteTypeName aliases selfPrefix topLevelTypeNames qualifier + "." + caseName
+                    | [caseName] ->
+                        match localConstructors |> List.filter (fst >> (=) caseName) with
+                        | [_, typeName] -> rewriteTypeName aliases selfPrefix topLevelTypeNames typeName + "." + caseName
+                        | _ -> name
+                    | _ -> name
+                SDConstructor(rewritten, Option.map rewriteStatic payload)
+            | SDList items -> SDList(List.map rewriteStatic items)
+            | SDTuple items -> SDTuple(List.map rewriteStatic items)
+            | SDRecord fields -> SDRecord(fields |> List.map (fun (name, value) -> name, rewriteStatic value))
+            | item -> item
+
         let rec rewriteStatement = function
-            | SAttributed(attributes, statement, span) -> SAttributed(attributes, rewriteStatement statement, span)
+            | SAttributed(attributes, statement, span) -> SAttributed(attributes |> List.map (fun attribute -> { attribute with Metadata = Option.map rewriteStatic attribute.Metadata }), rewriteStatement statement, span)
             | SType def ->
                 SType (rewriteTypeDef def)
             | SLet(name, args, returnAnnotation, valueExpr, isRec, isExported, span) ->

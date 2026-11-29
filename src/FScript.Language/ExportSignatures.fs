@@ -50,3 +50,28 @@ module ExportSignatures =
                     |> Option.map (fun signature -> signature.Name, signature))
             | _ -> [])
         |> Map.ofList
+
+    type ExportInfo =
+        { Name: string
+          Signature: ExportedFunctionSignature option
+          Metadata: Value option
+          MetadataType: Type option
+          Span: Span }
+
+    /// Obtains declaration metadata from analysis alone; no script code is executed.
+    let fromResolvedProgram (program: TypeInfer.ResolvedProgram) : ExportInfo list =
+        let signatures = fromTypedProgram program.TypedProgram
+        program.ResolvedStatements
+        |> List.collect (fun statement ->
+            match statement.Export with
+            | None -> []
+            | Some export ->
+                let names =
+                    match statement.Node with
+                    | TypeInfer.ResolvedRecursiveDeclarations declarations -> declarations |> List.map (fun declaration -> declaration.Binding.Name)
+                    | _ -> [export.Name]
+                names |> List.map (fun name ->
+                    { Name = name; Signature = signatures.TryFind name
+                      Metadata = export.Metadata |> Option.map snd
+                      MetadataType = export.Metadata |> Option.map fst
+                      Span = export.Span }))

@@ -15,7 +15,7 @@ type LirInterpreterTests() =
 
     [<Test>]
     member _.``Loads a program and invokes an exported function repeatedly`` () =
-        let source = "export let add x y = x + y\n0"
+        let source = "[<export>] let add x y = x + y\n0"
         match Compiler.compile { Program = Parser.parseProgram source; Externs = [] } with
         | Error diagnostics -> Assert.Fail(errorText diagnostics)
         | Ok compiled ->
@@ -38,7 +38,7 @@ type LirInterpreterTests() =
               Invoke = function
                 | [ LirValue.VInt value ] -> Ok(LirValue.VInt(value + 1L))
                 | _ -> Error "expected one integer" }
-        let source = "export let bumpTwice value = Host.bump (Host.bump value)\n0"
+        let source = "[<export>] let bumpTwice value = Host.bump (Host.bump value)\n0"
         match Compiler.compile { Program = Parser.parseProgram source; Externs = [ external ] } with
         | Error diagnostics -> Assert.Fail(errorText diagnostics)
         | Ok compiled ->
@@ -64,7 +64,7 @@ type LirInterpreterTests() =
     [<Test>]
     member _.``Generic JSON wrappers specialize calls to the registered codec`` () =
         let source = """let decode<'a> json : 'a option = Json.deserialize<'a> json
-export let readInt json : int option = decode json
+[<export>] let readInt json : int option = decode json
 (readInt "42", decode<bool> "true")"""
         let codec =
             { Name = "Json.deserialize"

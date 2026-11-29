@@ -18,6 +18,7 @@ type TypedProgramHandle =
 
 type LoadedScriptHandle =
     { kind: string
+      exports: ExportSignatures.ExportInfo list
       typeDefs: Map<string, Type>
       env: Env
       exportedFunctionNames: string list
@@ -621,7 +622,7 @@ let private hasExpression statements =
         | SExpr _ -> true
         | _ -> false)
 
-let private loadTyped typed registration =
+let private loadTyped typed exports registration =
     let state = Eval.evalProgramWithRegistrationState registration typed
     let exportedNames = declaredExportedNames typed |> List.distinct |> List.sort
     let functionNames =
@@ -647,6 +648,7 @@ let private loadTyped typed registration =
         |> List.choose (fun name -> state.Env.TryFind name |> Option.map (fun value -> name, value))
         |> Map.ofList
     { kind = "loaded"
+      exports = exports
       typeDefs = state.TypeDefs
       env = state.Env
       exportedFunctionNames = functionNames
@@ -687,8 +689,8 @@ let load (source: string) (options: obj) : obj =
     withStructuredErrors (fun () ->
         let registration = registrationFromOptions options
         let parsed = parseSource source options registration
-        let typed = TypeInfer.inferProgramWithRegistration registration parsed.program
-        loadTyped typed registration |> box)
+        let resolved = TypeInfer.inferResolvedProgramWithRegistration registration parsed.program
+        loadTyped resolved.TypedProgram (ExportSignatures.fromResolvedProgram resolved) registration |> box)
 
 let run (source: string) (options: obj) : obj =
     withStructuredErrors (fun () ->
@@ -724,6 +726,31 @@ let submit (session: obj) (source: string) : obj =
               "value" ==> (if submittedHasExpression then valueToTagged state.LastValue else nullObj)
               "text" ==> (if submittedHasExpression then Pretty.valueToString state.LastValue else "")
               "retainedCount" ==> submission.RetainedCount ])
+
+let private exportToObj (exported: ExportSignatures.ExportInfo) =
+    let signature = exported.Signature |> Option.map (fun signature ->
+        createObj [ "parameterNames" ==> List.toArray signature.ParameterNames
+                    "parameterTypes" ==> (signature.ParameterTypes |> List.map Types.typeToString |> List.toArray)
+                    "returnType" ==> Types.typeToString signature.ReturnType ])
+    createObj [ "name" ==> exported.Name
+                "signature" ==> (signature |> Option.defaultValue nullObj)
+                "metadata" ==> (exported.Metadata |> Option.map valueToTagged |> Option.defaultValue nullObj)
+                "metadataType" ==> (exported.MetadataType |> Option.map (Types.typeToString >> box) |> Option.defaultValue nullObj)
+                "span" ==> spanToObj exported.Span ]
+
+/// Returns static export information without evaluating any script code.
+let inspectExports (source: string) (options: obj) : obj array =
+    withStructuredErrors (fun () ->
+        let registration = registrationFromOptions options
+        let parsed = parseSource source options registration
+        TypeInfer.inferResolvedProgramWithRegistration registration parsed.program
+        |> ExportSignatures.fromResolvedProgram
+        |> List.map exportToObj |> List.toArray)
+
+let listExports (loaded: obj) : obj array =
+    withStructuredErrors (fun () ->
+        let loaded = unbox<LoadedScriptHandle> loaded
+        loaded.exports |> List.map exportToObj |> List.toArray)
 
 let listFunctions (loaded: obj) : string array =
     withStructuredErrors (fun () ->

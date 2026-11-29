@@ -12,6 +12,7 @@ module ScriptHost =
 
     type LoadedScript =
         { Permissions: HostPermissions
+          Exports: ExportSignatures.ExportInfo list
           TypeDefs: Map<string, Type>
           Env: Env
           ExportedFunctionNames: string list
@@ -62,7 +63,7 @@ module ScriptHost =
                 Some (name, { Name = name; ParameterNames = names; ParameterTypes = parameters; ReturnType = result }))
         |> Map.ofList
 
-    let private loadTypedProgram (registration: ExtensionRegistration) (typed: TypeInfer.TypedProgram) : LoadedScript =
+    let private loadTypedProgram (registration: ExtensionRegistration) exports (typed: TypeInfer.TypedProgram) : LoadedScript =
         let state = Eval.evalProgramWithRegistrationState registration typed
         let exportedNames =
             declaredExportedNames typed
@@ -104,6 +105,7 @@ module ScriptHost =
             |> Map.ofList
 
         { Permissions = registration.Permissions
+          Exports = exports
           TypeDefs = state.TypeDefs
           Env = state.Env
           ExportedFunctionNames = functionNames
@@ -118,7 +120,8 @@ module ScriptHost =
 
     let private loadProgram registration program =
         let registration = HostInterop.permitted registration
-        loadTypedProgram registration (TypeInfer.inferProgramWithRegistration registration program)
+        let resolved = TypeInfer.inferResolvedProgramWithRegistration registration program
+        loadTypedProgram registration (ExportSignatures.fromResolvedProgram resolved) resolved.TypedProgram
 
     /// Runs analysis once before evaluation and reports warnings to the host.
     /// Existing load APIs never enter this path or construct analysis state.
@@ -127,7 +130,7 @@ module ScriptHost =
         let resolved = TypeInfer.inferResolvedProgramWithRegistrationAndPurity registration purity program
         let options = TaskSharingContracts.withRuntime registration options
         TaskSharingAnalysis.analyze registration options resolved |> List.iter report
-        loadTypedProgram registration resolved.TypedProgram
+        loadTypedProgram registration (ExportSignatures.fromResolvedProgram resolved) resolved.TypedProgram
 
     let loadSourceWithTaskSharingAnalysis registration purity options report source =
         let program = FScript.parse source
@@ -171,6 +174,15 @@ module ScriptHost =
                 entrySource
                 resolveImportedSource
         loadProgram registration program
+
+    /// Inspects exports without executing top-level bindings or expressions.
+    let inspectProgramWithRegistration registration program =
+        let registration = HostInterop.permitted registration
+        TypeInfer.inferResolvedProgramWithRegistration registration program
+        |> ExportSignatures.fromResolvedProgram
+
+    let inspectSourceWithRegistration registration source =
+        FScript.parse source |> inspectProgramWithRegistration registration
 
     let listFunctions (loaded: LoadedScript) : string list =
         loaded.ExportedFunctionNames

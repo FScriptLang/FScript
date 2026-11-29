@@ -1,5 +1,5 @@
 // Break inside transform to inspect a parameter, a local, and a captured value.
-export let run label values =
+[<export>] let run label values =
     let increment = 10
     let transform value =
         let adjusted = value + increment

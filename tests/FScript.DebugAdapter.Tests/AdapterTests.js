@@ -140,7 +140,7 @@ decode<int> "42"
 
 test('imported breakpoints and selected manifest failures use the real host', async t => {
   const { client,program,dir } = await fixture(t,'import "worker.fss" as Worker\nWorker.run 20\n');
-  const imported = path.join(dir,'worker.fss'); fs.writeFileSync(imported,'export let run x = x * 2\n');
+  const imported = path.join(dir,'worker.fss'); fs.writeFileSync(imported,'[<export>] let run x = x * 2\n');
   await client.launch(program);
   assert.equal((await client.request('setBreakpoints',{source:{path:imported},breakpoints:[{line:1,column:20}]})).body.breakpoints[0].verified,true);
   await client.request('configurationDone');
@@ -240,7 +240,7 @@ test('debugging one named data row stops in the imported code and reports the as
   const {client, dir} = await fixture(t, '()');
   const program = path.join(dir, 'worker_test.fss');
   const imported = path.join(dir, 'worker.fss');
-  fs.writeFileSync(imported, 'export let double value =\n    value * 2\n');
+  fs.writeFileSync(imported, '[<export>] let double value =\n    value * 2\n');
   fs.writeFileSync(program, `import "worker.fss" as Worker
 Test.case "unselected" (fun () -> raise "unexpected case")
 Test.each "rows" [("first", 3); ("second", 4)] (fun value ->

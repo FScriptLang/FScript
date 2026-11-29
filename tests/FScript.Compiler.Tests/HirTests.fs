@@ -52,7 +52,7 @@ type HirTests() =
 
     [<Test>]
     member _.``Compilation exposes exported function signatures from its frontend pass`` () =
-        let source = "export let pair (prefix: string) (count: int) = (prefix, count)"
+        let source = "[<export>] let pair (prefix: string) (count: int) = (prefix, count)"
         match Compiler.compile { Program = Parser.parseProgram source; Externs = [] } with
         | Error diagnostics -> Assert.Fail(System.String.Join("; ", diagnostics |> List.map _.Message))
         | Ok compiled ->
@@ -150,12 +150,12 @@ type HirTests() =
 
     [<Test>]
     member _.``HIR attaches structured export and import attributes`` () =
-        let source = "[<Import(\"example.com/model\", \"Person\")>] type Person = { Name: string }\nexport let answer = 42"
+        let source = "[<Import(\"example.com/model\", \"Person\")>] type Person = { Name: string }\n[<export>] let answer = 42"
         let compiled = match Compiler.compile { Program = Parser.parseProgram source; Externs = [] } with Ok value -> value | Error diagnostics -> failwith (System.String.Join("; ", diagnostics |> List.map _.Message))
         let personType = compiled.Hir.Types |> List.find (fun item -> item.Name = "Person")
         Assert.That((personType.Attributes |> List.map _.Name) = [ "Import" ], Is.True)
         let answer = compiled.Hir.Declarations |> List.find (fun declaration -> declaration.Name = "answer")
-        Assert.That((answer.Attributes |> List.map _.Name) = [ "Export" ], Is.True)
+        Assert.That((answer.Attributes |> List.map _.Name) = [ "export" ], Is.True)
 
     [<Test>]
     member _.``HIR retains custom attributes on ordinary declarations`` () =

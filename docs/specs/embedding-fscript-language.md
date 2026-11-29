@@ -107,7 +107,7 @@ const shout = extern({
 const value = run("Host.shout \"fable\"", { externs: [shout] });
 // value = { kind: "string", value: "fable!" }
 
-const loaded = load("export let add x y = x + y\nexport let answer = 42");
+const loaded = load("[<export>] let add x y = x + y\n[<export>] let answer = 42");
 const sum = invoke(loaded, "add", [1, 2]);
 const answer = getValue(loaded, "answer");
 ```
@@ -172,7 +172,7 @@ Sessions retain submitted declarations, inferred binding schemes, runtime values
 Fable builds do not use the .NET file-backed import resolver. A JavaScript host must supply imports through virtual paths:
 
 ```javascript
-const loaded = load("import \"shared.fss\" as Shared\nexport let value = Shared.inc 41", {
+const loaded = load("import \"shared.fss\" as Shared\n[<export>] let value = Shared.inc 41", {
   rootDirectory: "/",
   entryFile: "/main.fss",
   sources: {
@@ -193,7 +193,7 @@ open FScript.Language
 open FScript.Runtime
 
 let externs = Registry.all { Permissions = HostPermissions.IO; RootDirectory = "."; DeniedPathGlobs = [] }
-let loaded = ScriptHost.loadSourceWithPermissions HostPermissions.IO externs "export let add x y = x + y"
+let loaded = ScriptHost.loadSourceWithPermissions HostPermissions.IO externs "[<export>] let add x y = x + y"
 let result = ScriptHost.invoke loaded "add" [ VInt 1L; VInt 2L ]
 ```
 
@@ -359,7 +359,7 @@ open FScript.Runtime
 
 let root = "/virtual/workspace"
 let entryFile = Path.Combine(root, "main.fss")
-let entrySource = "import \"shared.fss\" as Shared\nexport let run x = Shared.add1 x"
+let entrySource = "import \"shared.fss\" as Shared\n[<export>] let run x = Shared.add1 x"
 
 let normalizeVirtualPath (path: string) =
     Path.GetFullPath(path)
@@ -411,7 +411,7 @@ After inference, get function descriptors to expose callable surface in hosts.
 ```fsharp
 open FScript.Language
 
-let typed = "export let run x = x" |> FScript.parse |> FScript.infer
+let typed = "[<export>] let run x = x" |> FScript.parse |> FScript.infer
 let descriptors = Descriptor.describeFunctions typed Map.empty
 ```
 
@@ -422,7 +422,7 @@ Use `FScript.Runtime.ExportSignatures.fromTypedProgram` when a host needs export
 open FScript.Language
 open FScript.Runtime
 
-let typed = "export let add (x: int) (y: int) = x + y" |> FScript.parse |> FScript.infer
+let typed = "[<export>] let add (x: int) (y: int) = x + y" |> FScript.parse |> FScript.infer
 let signatures = ExportSignatures.fromTypedProgram typed
 ```
 
@@ -489,3 +489,20 @@ See [sandbox permissions](./sandbox-and-security.md#hosted-interpreter-permissio
 `ScriptHost.loadSourceWithPermissions` and `loadFileWithPermissions` explicitly authorize extern-list hosts. Registration-based loading, includes, and task-sharing analysis use the registration's grants. `ScriptHost.LoadedScript.Permissions` survives exported invocation. Direct Language callers use `Eval.invokeValueWithPermissionsAndExitCode`; the shorter API grants none. REPL submissions retain the initial policy. `DebugLaunch.create` defaults to none; `createWithPermissions` accepts explicit grants, and the CLI/editor debugger selects manifest grants, defaulting to None. Interpreted CLI and analysis permissions are configurable through CLI flags and manifests. Compilation remains unrestricted.
 
 SDK declarations remain ABI-compatible. Provider-owned functions require `Native` after `ExtensionBridge.toLanguageRegistration`, which grants none by default; `toLanguageRegistrationWithPermissions` supplies the host policy. Copied default implementations retain their declared requirements through the bridge. `EnvironmentLoader.loadWithPermissions` and `loadWithInfoAndPermissions` require `Native` before executing configured providers.
+
+## Static metadata on exports
+
+Use `ScriptHost.inspectSourceWithRegistration registration source` or `inspectProgramWithRegistration registration program` to inspect exports without executing top-level code. Resolve imports with `FScript.parseFileWithIncludes` or `parseSourceWithIncludesResolver` before inspecting a program containing imports. Inspection performs ordinary type checking, so executable code must still be well typed.
+
+Each `ExportSignatures.ExportInfo` contains `Name`, optional `Signature` (absent for exported values), `Metadata`, `MetadataType`, and `Span`. Bare exports have no metadata; explicit empty lists remain distinguishable. The host validates the metadata's meaning after inspection. No expected attribute type registration is required. `loaded.Exports` provides the same records after loading. Metadata is attached to declarations, including every member of an exported recursive group; import resolution preserves constructor identities and source filenames. Names of imported declarations use the resolver's internal qualified identities.
+
+```fsharp
+let exports = ScriptHost.inspectSourceWithRegistration registration source
+for exported in exports do
+    match exported.Metadata with
+    | Some (VList flags) -> validateFlags exported.Name flags
+    | None -> ()
+    | Some _ -> rejectMetadata exported.Name exported.Span
+```
+
+JavaScript hosts use `inspectExports(source, options)` before execution or `listExports(loaded)` afterward. These return plain objects with `name`, optional `signature`, tagged `metadata`, formatted `metadataType`, and `span`. Missing metadata is `null`; an empty list is a tagged list.

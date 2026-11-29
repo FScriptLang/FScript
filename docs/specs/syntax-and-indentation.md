@@ -9,7 +9,7 @@ This document describes the concrete syntax accepted by the interpreter and the 
   - `import "relative/path/file.fss" as Alias` directives
   - `type` / `type rec` declarations
   - `let` / `let rec` bindings
-  - `export let` / `export let rec` bindings
+  - `[<export>] let` / `[<export>] let rec` bindings
   - expressions
 - Parsing is layout-aware: the lexer emits `Indent`/`Dedent` tokens from leading whitespace.
 - Comments use `//` line-comment syntax.
@@ -31,10 +31,10 @@ Backend `Import` requires exactly a target module path and member name, a comple
   - `let rec f x = ... and g y = ...`
   - nested via blocks
   - tuple destructuring is supported for non-`rec` `let` bindings only
-  - `export let` requires a single identifier binding (tuple patterns are rejected)
-  - `export let` is only valid on top-level `let` bindings
-  - `export` is a contextual, case-sensitive modifier recognized only immediately before top-level `let`; it remains a valid ordinary binding, parameter, and field name.
-  - Only the `export let` declaration prefix marks an export, including through the JavaScript facade. Other forms are ordinary syntax errors.
+  - `[<export>] let` requires a single identifier binding (tuple patterns are rejected)
+  - `[<export>] let` is only valid on top-level `let` bindings
+  - `[<export>]` is the case-sensitive export attribute; `export` remains a valid ordinary binding, parameter, and field name.
+  - Only `[<export>]` and `[<export(staticData)>]` mark an export, including through the JavaScript facade. A recursive group exports all its members with the same metadata.
 - Conditionals:
   - `if cond then a else b`
   - `elif` desugars to nested `if`
@@ -259,3 +259,20 @@ let ops =
 - `Import` takes exactly two non-empty arguments and is valid only on a top-level type declaration or bodyless typed `let`.
 - Imported record field spelling is preserved exactly for backend adapters. Target-specific restrictions are enforced by each backend.
 - Other top-level type and `let` attributes are retained as structured name, string/identifier arguments, and source span for compiler consumers. Unknown attributes do not change language semantics by themselves.
+
+## Static export metadata
+
+`[<export>]` carries no metadata. `[<export(staticData)>]` carries one optional data value. The attribute may precede `let` on the same line or its own line. Duplicate export attributes, destructuring exports, type exports, local exports, and combinations with backend `Import` are rejected.
+
+The data grammar permits primitive literals (including signed numeric literals), unit, homogeneous lists, tuples, records with unique fields, option constructors, and script/host union constructors with optional static payloads. Parentheses group data. Constructor names may be qualified. Union constructors are resolved against type declarations, never ordinary value bindings; ambiguous names require qualification. Lists and constructor payloads are checked with the normal type unifier. Empty lists require no host-supplied element type.
+
+Variable references, calls, operators, interpolation, lambdas, `nameof`, `typeof`, control flow, and record updates are outside this grammar. No expression evaluator or host callback participates in metadata construction. Hosts do not register an expected metadata type. They receive the inferred type and static value and validate their application protocol.
+
+```fsharp
+type Cacheability = Never | Remote
+type Flag = Dispatch | Cache of Cacheability
+[<export([Dispatch; Cache Never])>]
+let dispatch context = context
+```
+
+Export attributes support a newline before the declaration. Metadata nodes retain source spans. LSP completion inside metadata offers constructors and data literals rather than executable functions; incomplete attributes preserve preceding declarations for completion. Hover describes the export contract, and metadata constructor occurrences participate in navigation and references. Attributed function bodies retain ordinary symbol, parameter-hint, and navigation behavior.

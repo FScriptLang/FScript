@@ -36,6 +36,7 @@
     <Compile Include="JsonExternsTests.fs" />
     <Compile Include="XmlExternsTests.fs" />
     <Compile Include="ScriptHostTests.fs" />
+    <Compile Include="ExportMetadataTests.fs" />
     <Compile Include="HostManagedTests.fs" />
     <Compile Include="ExtensionBridgeTests.fs" />
     <Compile Include="SdkTestHost.fs" />

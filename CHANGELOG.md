@@ -4,6 +4,9 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Support export metadata completion, hover, constructor references, and multiline attribute declarations in the editor.
+- Replace export declarations with `[<export>]` attributes supporting typed static metadata and inspection without execution.
+
 ## [0.95]
 
 ### [v0.95.6]

@@ -54,7 +54,7 @@ type ScriptBackendTests() =
     [<TestCase(false)>]
     member _.``Script results arguments imports and exit codes match interpretation`` (assemblyTarget: bool) =
         withRoot (fun root ->
-            ScriptTestFiles.write root "lib.fss" "export let prefix = \"child:\""
+            ScriptTestFiles.write root "lib.fss" "[<export>] let prefix = \"child:\""
             ScriptTestFiles.write root "child.fss" "import \"lib.fss\" as Lib\nEnv.setExitCode 7\nString.concat \"\" [Lib.prefix; Env.Arguments |> List.tryHead |> Option.defaultValue \"\"]"
             let source = "let first = "+call root "child.fss" "[\"first\"]" (options root)+"\nlet second = "+call root "child.fss" "[\"second\"]" (options root)+"\n[first;second] |> Task.awaitAll"
             compare assemblyTarget source)

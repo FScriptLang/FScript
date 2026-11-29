@@ -453,6 +453,7 @@ module TypeInfer =
 
     and ResolvedExport =
         { Name: string
+          Metadata: (Type * Value) option
           Span: Span }
 
     type ResolvedProgram =
@@ -1754,8 +1755,75 @@ module TypeInfer =
             | SLetRecGroup(bindings, _, _) -> bindings |> List.map (fun (name, _, _, _, _) -> name)
             | _ -> [])
 
+    /// Checks and materializes data syntax without invoking the evaluator or any host function.
+    let resolveStaticMetadata (typeDefs: Map<string, Type>) span data : Type * Value =
+        let mutable currentSpan = span
+        let mutable substitution = emptySubst
+        let constrain left right =
+            substitution <- compose (unify typeDefs (applyType substitution left) (applyType substitution right) currentSpan) substitution
+        let fail message = raise (TypeException { Message = message; Span = currentSpan })
+        let rec resolve = function
+            | SDLocated(data, location) ->
+                let previous = currentSpan
+                currentSpan <- location
+                let result = resolve data
+                currentSpan <- previous
+                result
+            | SDLiteral(LInt n) -> TInt, VInt n
+            | SDLiteral(LFloat n) -> TFloat, VFloat n
+            | SDLiteral(LString s) -> TString, VString s
+            | SDLiteral(LBool b) -> TBool, VBool b
+            | SDUnit -> TUnit, VUnit
+            | SDList items ->
+                let elementType = Types.freshVar()
+                let values = items |> List.map (fun item ->
+                    let typ, value = resolve item
+                    constrain elementType typ
+                    value)
+                TList elementType, VList values
+            | SDTuple items ->
+                let types, values = items |> List.map resolve |> List.unzip
+                TTuple types, VTuple values
+            | SDRecord fields ->
+                let resolved = fields |> List.map (fun (name, item) -> name, resolve item)
+                TRecord(resolved |> List.map (fun (name, (typ, _)) -> name, typ) |> Map.ofList),
+                VRecord(resolved |> List.map (fun (name, (_, value)) -> name, value) |> Map.ofList)
+            | SDConstructor("None", None) -> TOption(Types.freshVar()), VOption None
+            | SDConstructor("Some", Some payload) ->
+                let typ, value = resolve payload
+                TOption typ, VOption(Some value)
+            | SDConstructor(name, payload) ->
+                let candidates =
+                    typeDefs |> Map.toList |> List.collect (fun (typeName, definition) ->
+                        match Types.definitionBody definition with
+                        | TUnion(_, cases) ->
+                            cases |> Map.toList |> List.choose (fun (caseName, casePayload) ->
+                                if name = caseName || name = typeName + "." + caseName then
+                                    Some(typeName, definition, caseName, casePayload)
+                                else None)
+                        | _ -> [])
+                match candidates with
+                | [typeName, definition, caseName, expected] ->
+                    let replacements, result =
+                        match definition with
+                        | TGenericDefinition(parameters, _) ->
+                            let arguments = parameters |> List.map (fun _ -> Types.freshVar())
+                            Map.ofList(List.zip parameters arguments), TApplied(typeName, arguments)
+                        | _ -> Map.empty, TNamed typeName
+                    match expected, payload with
+                    | None, None -> result, VUnionCase(typeName, caseName, None)
+                    | Some expected, Some payload ->
+                        let typ, value = resolve payload
+                        constrain typ (Types.substitute replacements expected)
+                        result, VUnionCase(typeName, caseName, Some value)
+                    | _ -> fail $"Invalid payload for metadata union case '{name}'"
+                | [] -> fail $"Export metadata constructor '{name}' is not a union case"
+                | _ -> fail $"Ambiguous metadata union case '{name}'; qualify it with its type name"
+        let typ, value = resolve data
+        applyType substitution typ, value
+
     let private inferProgramWithExternsRawAndLocals (captureTelemetry: bool) (registration: ExtensionRegistration) (program: Program) : TypedProgram * LocalVariableTypeInfo list * ResolvedExpressionType list =
-        let _, program = unwrapProgramAttributes program
+        let attributes, program = unwrapProgramAttributes program
         let externs = registration.Functions
         let hostDefinitions =
             try HostInterop.typeDefinitions registration (program |> List.choose (function SType d -> Some d.Name | _ -> None))
@@ -1767,6 +1835,9 @@ module TypeInfer =
         let scriptDefinitions = scriptTypeDefinitions hostDefinitions decls
         let typeDefs =
             Map.fold (fun acc name typ -> Map.add name typ acc) scriptDefinitions hostDefinitions
+
+        for attribute in List.concat attributes do
+            attribute.Metadata |> Option.iter (fun data -> resolveStaticMetadata typeDefs attribute.Span data |> ignore)
 
         let constructors =
             Map.toList hostDefinitions @ Map.toList scriptDefinitions
@@ -2579,21 +2650,25 @@ module TypeInfer =
                     | TSLetRecGroup(bindings, _, _) -> bindings |> List.map (fun (_, expression, _, _) -> expression)
                     | TSExpr expression -> [ expression.Expr ]
                     | TSBackendImport _ | TSType _ -> []
+                let metadata =
+                    declaredAttributes |> List.tryPick (fun attribute ->
+                        attribute.Metadata |> Option.map (resolveStaticMetadata resolvedTypeDefinitions attribute.Span))
                 let export =
                     match statement with
-                    | TSLet(name, _, _, _, true, span) -> Some { Name = name; Span = span }
-                    | TSLetPattern(_, _, _, true, span) -> Some { Name = "<pattern>"; Span = span }
-                    | TSLetRecGroup(bindings, true, span) -> Some { Name = bindings |> List.map (fun (name, _, _, _) -> name) |> String.concat ","; Span = span }
+                    | TSLet(name, _, _, _, true, span) -> Some { Name = name; Metadata = metadata; Span = span }
+                    | TSLetPattern(_, _, _, true, span) -> Some { Name = "<pattern>"; Metadata = metadata; Span = span }
+                    | TSLetRecGroup(bindings, true, span) -> Some { Name = bindings |> List.map (fun (name, _, _, _) -> name) |> String.concat ","; Metadata = metadata; Span = span }
                     | _ -> None
                 let attributes =
                     match statement with
                     | TSLet(_, _, _, _, true, span) | TSLetPattern(_, _, _, true, span) | TSLetRecGroup(_, true, span) ->
-                        [ { Name = "Export"; Arguments = []; Span = span } ]
+                        if declaredAttributes |> List.exists (fun attribute -> attribute.Name = "export") then []
+                        else [ { Name = "export"; Arguments = []; Metadata = None; Span = span } ]
                     | TSBackendImport(_, _, import, _) ->
-                        [ { Name = "Import"; Arguments = [ import.ModulePath; import.MemberName ]; Span = import.Span } ]
+                        [ { Name = "Import"; Arguments = [ import.ModulePath; import.MemberName ]; Metadata = None; Span = import.Span } ]
                     | TSType definition ->
                         definition.Import
-                        |> Option.map (fun import -> [ { Name = "Import"; Arguments = [ import.ModulePath; import.MemberName ]; Span = import.Span } ])
+                        |> Option.map (fun import -> [ { Name = "Import"; Arguments = [ import.ModulePath; import.MemberName ]; Metadata = None; Span = import.Span } ])
                         |> Option.defaultValue []
                     | _ -> []
                 let patterns =

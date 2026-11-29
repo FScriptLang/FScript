@@ -18,7 +18,7 @@ type ScriptTests() =
     [<Test>]
     member _.``Source and sibling imports need no IO and default root is inherited`` () =
         ScriptTestFiles.withRoot (fun root ->
-            ScriptTestFiles.write root "common.fss" "export let message = \"hello\""
+            ScriptTestFiles.write root "common.fss" "[<export>] let message = \"hello\""
             ScriptTestFiles.write root "jobs/child.fss" "import \"../common.fss\" as Common\nCommon.message"
             execute root grants [] "jobs/child.fss" "FScript.defaults" |> ScriptTestFiles.completed "hello" 0)
 
@@ -87,14 +87,14 @@ type ScriptTests() =
     [<Test>]
     member _.``Imports cannot escape a narrower root`` () =
         ScriptTestFiles.withRoot (fun root ->
-            ScriptTestFiles.write root "common.fss" "export let value = \"outside\""
+            ScriptTestFiles.write root "common.fss" "[<export>] let value = \"outside\""
             ScriptTestFiles.write root "jobs/child.fss" "import \"../common.fss\" as Common\nCommon.value"
             execute root grants [] "jobs/child.fss" "{ FScript.defaults with rootDirectory = Some \"jobs\" }" |> ScriptTestFiles.failure "PathDenied" |> ignore)
 
     [<Test>]
     member _.``Ancestor denials cover child roots entry and imported source`` () =
         ScriptTestFiles.withRoot (fun root ->
-            ScriptTestFiles.write root "jobs/blocked.fss" "export let value = \"blocked\""
+            ScriptTestFiles.write root "jobs/blocked.fss" "[<export>] let value = \"blocked\""
             ScriptTestFiles.write root "jobs/child.fss" "import \"blocked.fss\" as Blocked\nBlocked.value"
             let options = "{ FScript.defaults with rootDirectory = Some \"jobs\" }"
             for path,denied in ["jobs/blocked.fss",["jobs/blocked.fss"]; "jobs/child.fss",["jobs/blocked.fss"]; "jobs/child.fss",["jobs"]] do

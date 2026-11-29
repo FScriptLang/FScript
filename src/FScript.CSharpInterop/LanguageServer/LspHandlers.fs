@@ -128,11 +128,10 @@ module LspHandlers =
                 i <- i + 1
             i < line.Length && line[i] = '('
 
-        let isExportPrefix =
-            token = "export"
-            && Regex.IsMatch(line.Substring(startIndex + token.Length), @"^\s+let\b", RegexOptions.CultureInvariant)
+        let isExportAttribute =
+            token = "export" && startIndex >= 2 && line.Substring(startIndex - 2, 2) = "[<"
 
-        if isExportPrefix || keywordSet.Contains(token) then 0
+        if isExportAttribute || keywordSet.Contains(token) then 0
         elif token.StartsWith("'") then 6
         elif builtinTypeTokenSet.Contains(token) then 4
         elif token.Length > 1 && token.StartsWith("\"") && token.EndsWith("\"") then 1
@@ -635,7 +634,13 @@ module LspHandlers =
             | Some uri, Some (line, character) when documents.ContainsKey(uri) ->
                 let doc = documents[uri]
                 let hostDescription =
-                    if tryGetRecordFieldAtPosition doc line character |> Option.isSome then None
+                    let lines = doc.Text.Split('\n')
+                    let attributeHover =
+                        line >= 0 && line < lines.Length
+                        && tryGetWordAtPosition doc.Text line character = Some "export"
+                        && Regex.IsMatch(lines.[line], @"\[<export\b")
+                    if attributeHover then Some "`[<export>]` exports a top-level binding. `[<export(staticData)>]` attaches typed static metadata. Metadata permits literals, lists, tuples, records and union constructors; it cannot execute code. The embedding host validates its meaning."
+                    elif tryGetRecordFieldAtPosition doc line character |> Option.isSome then None
                     else
                         tryGetWordAtPosition doc.Text line character
                         |> Option.bind (fun word ->
@@ -1218,7 +1223,11 @@ module LspHandlers =
                 | Some (line, character) -> tryGetWordPrefixAtPosition doc.Text line character
                 | None -> None
 
-            let items = makeCompletionItems doc prefix
+            let items =
+                match tryGetPosition paramsObj with
+                | Some(line, character) when isExportAttributeNamePosition doc.Text line character -> makeExportAttributeCompletionItems ()
+                | Some(line, character) when isExportMetadataPosition doc.Text line character -> makeExportMetadataCompletionItems doc prefix
+                | _ -> makeCompletionItems doc prefix
             let result = JsonObject()
             result["isIncomplete"] <- JsonValue.Create(false)
             result["items"] <- items

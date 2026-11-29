@@ -32,7 +32,7 @@ type LexerTests () =
 
     [<Test>]
     member _.``Tokenizes export as identifier`` () =
-        let tokens = Lexer.tokenize "export let f x = x"
+        let tokens = Lexer.tokenize "[<export>] let f x = x"
         tokens |> List.exists (fun t -> t.Kind = Ident "export") |> should equal true
 
     [<Test>]

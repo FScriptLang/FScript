@@ -983,7 +983,7 @@ public sealed class CSharpServerCoreTests
         {
             LspTestFixture.Initialize(client);
             var uri = "file:///tmp/csharp-contextual-export.fss";
-            var source = "let export = 42\nexport let run export = export\nlet read (value: {| export: int |}) = value.export\nrun export";
+            var source = "let export = 42\n[<export>] let run export = export\nlet read (value: {| export: int |}) = value.export\nrun export";
             LspClient.SendNotification(client, "textDocument/didOpen", new JsonObject
             {
                 ["textDocument"] = new JsonObject
@@ -1004,7 +1004,7 @@ public sealed class CSharpServerCoreTests
             Assert.That(exportTokens.Count, Is.EqualTo(6));
             foreach (var token in exportTokens)
             {
-                Assert.That(token.tokenType, Is.EqualTo(token.line == 1 && token.start == 0 ? 0 : 5));
+                Assert.That(token.tokenType, Is.EqualTo(token.line == 1 && token.start == 2 ? 0 : 5));
             }
             var field = tokens.Single(token => lines[token.line].Substring(token.start, token.length) == "value.export");
             Assert.That(field.tokenType, Is.Not.EqualTo(0), "Field access must not become a keyword.");
@@ -1237,7 +1237,7 @@ let mapPreview =
         try
         {
             var scenePath = Path.Combine(directory, "scene.fss");
-            File.WriteAllText(scenePath, "export let render (window: int) (mesh: int) (seconds: float) = ()\nexport let answer = 42\n");
+            File.WriteAllText(scenePath, "[<export>] let render (window: int) (mesh: int) (seconds: float) = ()\n[<export>] let answer = 42\n");
             var source = $"import \"scene.fss\" as Scene\nScene.{member}\n";
             var mainPath = Path.Combine(directory, "main.fss");
             File.WriteAllText(mainPath, source);
@@ -1286,7 +1286,7 @@ let mapPreview =
             var source = """
 import "common.fss" as Common
 
-export let summary (project: Common.ProjectInfo) =
+[<export>] let summary (project: Common.ProjectInfo) =
     project.Name
 """;
             File.WriteAllText(mainPath, source);
@@ -1871,7 +1871,7 @@ first + second
 
             var mainPath = Path.Combine(tempDir, "main.fss");
             var source = """
-export let restore (context: Protocol.ActionContext) (locked: bool option) (evaluate: bool option) (args: string option) =
+[<export>] let restore (context: Protocol.ActionContext) (locked: bool option) (evaluate: bool option) (args: string option) =
   let locked = locked |> Helpers.map_true_default true "--locked-mode"
   let force_evaluate = evaluate |> Helpers.map_true "--force-evaluate"
   let args = args |> Helpers.with_args
@@ -2104,7 +2104,7 @@ let with_batch_projects context create_command =
   | Some _ -> [create_command ""]
   | _ -> [create_command ""]
 
-export let restore context =
+[<export>] let restore context =
   let create_command project_file =
     project_file
 
@@ -2182,7 +2182,7 @@ export let restore context =
 let with_batch_projects context create_command =
   [create_command ""]
 
-export let restore context (locked: bool option) (evaluate: bool option) (args: string option) =
+[<export>] let restore context (locked: bool option) (evaluate: bool option) (args: string option) =
   let locked = locked
   let force_evaluate = evaluate
   let args = args
@@ -2265,7 +2265,7 @@ export let restore context (locked: bool option) (evaluate: bool option) (args: 
 
             var mainPath = Path.Combine(tempDir, "main.fss");
             var source = """
-export let defaults (context: Protocol.ActionContext) =
+[<export>] let defaults (context: Protocol.ActionContext) =
   let dependencies =
     context.Directory
     |> first_project_file
