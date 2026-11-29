@@ -208,7 +208,7 @@ test('portable language server is tested before packaging and published with its
 test('trusted cache login uses only the CI token through stdin and fails on rejected credentials', () => {
   const setup = load(readFileSync(new URL('../actions/setup-tools/action.yml', import.meta.url), 'utf8'));
   assert.equal(setup.inputs.TERRABUILD_MASTER_KEY, undefined);
-  assert.match(readFileSync(new URL('../../WORKSPACE', import.meta.url), 'utf8'), /terrabuild: "v0\.209\.1"/);
+  assert.match(readFileSync(new URL('../../WORKSPACE', import.meta.url), 'utf8'), /terrabuild: "v0\.210\.0"/);
   for (const name of ['ci-main', 'ci-trusted', 'on-push-tag']) {
     assert.doesNotMatch(JSON.stringify(workflow(name)), /TERRABUILD_MASTER_KEY/);
   }
