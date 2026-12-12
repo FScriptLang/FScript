@@ -49,8 +49,10 @@ public static class Program
             |> Array.map (fun path -> MetadataReference.CreateFromFile(path) :> MetadataReference)
         let tree = CSharpSyntaxTree.ParseText(source)
         let options = CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, optimizationLevel=OptimizationLevel.Release)
-        let compilation = CSharpCompilation.Create("DeadCaptureTest", [tree], references, options)
+        let helper = CSharpSyntaxTree.ParseText("class Helper { private static int NativeFirst(int unused) => 0; }")
+        let compilation = CSharpCompilation.Create("DeadCaptureTest", [tree; helper], references, options)
         let optimized = DotNetDeadCaptures.optimize "Program" compilation
+        Assert.That(optimized.ContainsSyntaxTree(helper), Is.True)
         use output = new MemoryStream()
         let result = optimized.Emit(output)
         Assert.That(result.Success, Is.True, String.concat "\n" (result.Diagnostics |> Seq.map string))

@@ -54,9 +54,21 @@ module internal DotNetDeadCaptures =
         let rec iterate (compilation: CSharpCompilation) =
             let parameters = Dictionary<ISymbol,Set<int>>(SymbolEqualityComparer.Default)
             let dead = HashSet<ISymbol>(SymbolEqualityComparer.Default)
-            for tree in compilation.SyntaxTrees do
-                let model = compilation.GetSemanticModel(tree,false)
-                let root = tree.GetRoot()
+            // Only private members and locals in the generated program are
+            // candidates. Avoid binding the runtime helpers on every iteration.
+            let programs =
+                compilation.SyntaxTrees
+                |> Seq.choose (fun tree ->
+                    let nodes =
+                        tree.GetRoot().DescendantNodes()
+                        |> Seq.choose (function
+                            | :? ClassDeclarationSyntax as cls when cls.Identifier.ValueText = className -> Some cls
+                            | _ -> None)
+                        |> Seq.collect (fun cls -> cls.DescendantNodes())
+                        |> Seq.toArray
+                    if nodes.Length = 0 then None else Some(tree, (compilation.GetSemanticModel(tree, false), nodes)))
+                |> dict
+            for KeyValue(_, (model, nodes)) in programs do
                 // Lifted IIFEs can be closure factories. Discard their allocation only
                 // after proving their bodies and every supplied argument inert.
                 let factories = HashSet<ISymbol>(SymbolEqualityComparer.Default)
@@ -77,14 +89,14 @@ module internal DotNetDeadCaptures =
                 let mutable moreFactories = true
                 while moreFactories do
                     moreFactories <- false
-                    for node in root.DescendantNodes() do
+                    for node in nodes do
                         match node with
                         | :? MethodDeclarationSyntax as method when method.Identifier.ValueText.StartsWith("Native",System.StringComparison.Ordinal) && not (isNull method.Body) ->
                             let symbol = model.GetDeclaredSymbol(method) |> nonNull
                             if symbol.ContainingType.Name=className && symbol.DeclaredAccessibility=Accessibility.Private && inertStatement (nonNull method.Body) then
                                 if factories.Add symbol then moreFactories <- true
                         | _ -> ()
-                let identifiers = root.DescendantNodes() |> Seq.choose (function :? IdentifierNameSyntax as name -> Some name | _ -> None) |> Seq.toArray
+                let identifiers = nodes |> Seq.choose (function :? IdentifierNameSyntax as name -> Some name | _ -> None) |> Seq.toArray
                 let referencesBySymbol = Dictionary<ISymbol,ResizeArray<IdentifierNameSyntax>>(SymbolEqualityComparer.Default)
                 for name in identifiers do
                     let symbol = model.GetSymbolInfo(name).Symbol
@@ -100,7 +112,7 @@ module internal DotNetDeadCaptures =
                 // live if the corresponding callee parameter is live.
                 let owners = Dictionary<SyntaxNode,ISymbol>()
                 let parameterCandidates = ResizeArray<IParameterSymbol>()
-                for node in root.DescendantNodes() do
+                for node in nodes do
                     match node with
                     | :? MethodDeclarationSyntax as method when method.Identifier.ValueText.StartsWith("Native",System.StringComparison.Ordinal) ->
                         let symbol = model.GetDeclaredSymbol(method) |> nonNull
@@ -125,7 +137,7 @@ module internal DotNetDeadCaptures =
                 // Local closure cycles are not roots. Follow their capture dependencies
                 // from actual uses rather than counting self references as liveness.
                 let candidates = Dictionary<ISymbol,ResizeArray<ExpressionSyntax>>(SymbolEqualityComparer.Default)
-                for node in root.DescendantNodes() do
+                for node in nodes do
                     match node with
                     | :? LocalDeclarationStatementSyntax as statement when statement.Declaration.Variables.Count=1 ->
                         let variable = statement.Declaration.Variables.[0]
@@ -178,8 +190,12 @@ module internal DotNetDeadCaptures =
                         let removed = match parameters.TryGetValue method with true,indices -> indices | _ -> Set.empty
                         parameters.[method] <- removed.Add parameter.Ordinal
             if parameters.Count=0 && dead.Count=0 then compilation else
-                let trees = compilation.SyntaxTrees |> Seq.map (fun tree ->
-                    let root = Rewrite(compilation.GetSemanticModel(tree,false),parameters,dead).Visit(tree.GetRoot())
-                    CSharpSyntaxTree.Create(root :?> CSharpSyntaxNode,tree.Options :?> CSharpParseOptions,tree.FilePath,tree.Encoding)) |> Seq.toArray
-                iterate (compilation.RemoveAllSyntaxTrees().AddSyntaxTrees(trees))
+                let updated =
+                    (compilation, programs)
+                    ||> Seq.fold (fun (current: CSharpCompilation) (KeyValue(tree, (model, _))) ->
+                        let original = tree.GetRoot()
+                        let root = Rewrite(model, parameters, dead).Visit(original)
+                        if obj.ReferenceEquals(original, root) then current
+                        else current.ReplaceSyntaxTree(tree, tree.WithRootAndOptions(root, tree.Options)))
+                iterate updated
         iterate input
