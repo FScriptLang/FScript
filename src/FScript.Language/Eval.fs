@@ -35,6 +35,29 @@ module Eval =
 #endif
         }
 
+    // Keep short-lived bindings out of the persistent global map. Only escaping
+    // closures, recursive groups and observers need a materialized environment.
+    [<NoEquality; NoComparison>]
+    type private Scope =
+        | Global of Env
+        | Local of string * Value * Scope
+
+        member scope.Add(name, value) = Local(name, value, scope)
+
+        member scope.TryFind name =
+            let rec lookup = function
+                | Global env -> env.TryFind name
+                | Local(key, value, _) when key = name -> Some value
+                | Local(_, _, parent) -> lookup parent
+            lookup scope
+
+        member scope.ContainsKey name = scope.TryFind(name).IsSome
+
+        member scope.Snapshot =
+            match scope with
+            | Global env -> env
+            | Local(name, value, parent) -> parent.Snapshot.Add(name, value)
+
     let private unknownSpan = Span.mk (Span.pos 0 0) (Span.pos 0 0)
 
     let private evidencePrefix = "\000type:"
@@ -747,9 +770,9 @@ module Eval =
         checkRuntime runtime
         match fnValue with
         | VClosure(argName, annotatedBody, closureEnv) ->
-            let scope = closureEnv.Value.Add(argName, argValue)
+            let scope = Local(argName, argValue, Global closureEnv.Value)
             match closureBody annotatedBody with
-            | ELambda(parameter, body, _) -> return VClosure(parameter.Name, body, ref scope)
+            | ELambda(parameter, body, _) -> return VClosure(parameter.Name, body, ref scope.Snapshot)
             | body ->
 #if !FABLE_COMPILER
                 match runtime.Debug with
@@ -837,12 +860,12 @@ module Eval =
             return raise (EvalException { Message = message; Span = span })
     }
 
-    and private evalExpr (runtime: RuntimeState) (typeDefs: Map<string,Type>) (env: Env) (expr: Expr) : Execution<Value> =
+    and private evalExpr (runtime: RuntimeState) (typeDefs: Map<string,Type>) (env: Scope) (expr: Expr) : Execution<Value> =
         checkRuntime runtime
         let immediate value =
 #if !FABLE_COMPILER
             if runtime.Debug.IsSome then execution {
-                do! debugPoint runtime expr env "before"
+                do! debugPoint runtime expr env.Snapshot "before"
                 return value
             }
             else
@@ -851,7 +874,7 @@ module Eval =
         match expr with
         | EEvaluationType(inner, signature) -> execution {
             let! value = evalExpr runtime typeDefs env inner
-            return specializeFunction typeDefs env (Ast.spanOfExpr inner) signature value
+            return specializeFunction typeDefs env.Snapshot (Ast.spanOfExpr inner) signature value
           }
         | EUnit _ -> immediate VUnit
         | ELiteral(literal,_) -> immediate (literalToValue literal)
@@ -859,7 +882,7 @@ module Eval =
             match env.TryFind name with
             | Some value -> immediate value
             | None -> raise (EvalException { Message = $"Unbound variable '{name}'"; Span = span })
-        | ELambda(parameter,body,_) -> immediate (VClosure(parameter.Name,body,ref env))
+        | ELambda(parameter,body,_) -> immediate (VClosure(parameter.Name,body,ref env.Snapshot))
         | ENone _ -> immediate (VOption None)
         | ETypeOf(name,span) ->
             match typeDefs.TryFind name with Some t -> immediate (VTypeToken t) | None -> raise (EvalException { Message = $"Unknown type '{name}'"; Span = span })
@@ -868,12 +891,12 @@ module Eval =
             else raise (EvalException { Message = $"Unbound variable '{name}'"; Span = span })
         | _ -> evalCompound runtime typeDefs env expr
 
-    and private evalCompound (runtime: RuntimeState) (typeDefs: Map<string, Type>) (env: Env) (expr: Expr) : Execution<Value> = execution {
+    and private evalCompound (runtime: RuntimeState) (typeDefs: Map<string, Type>) (env: Scope) (expr: Expr) : Execution<Value> = execution {
 #if !FABLE_COMPILER
         if runtime.Debug.IsSome then
             match expr with
             | EApply _ | EBinOp("|>",_,_,_) -> ()
-            | _ -> do! debugPoint runtime expr env "before"
+            | _ -> do! debugPoint runtime expr env.Snapshot "before"
 #endif
         match expr with
         | EClosureSignature(inner, _) | EParen(inner,_) | ETypeApply(inner, _, _) -> return! evalExpr runtime typeDefs env inner
@@ -888,7 +911,7 @@ module Eval =
                  | VClosure(_, body, _) -> match closureBody body with ELambda _ -> true | _ -> false
                  | _ -> false)
             if not partial then
-                return! debugApplication runtime typeDefs span expr env f a
+                return! debugApplication runtime typeDefs span expr env.Snapshot f a
             else
                 return! applyFunctionValue runtime typeDefs span f a
 #else
@@ -918,10 +941,10 @@ module Eval =
             if isRec then
                 match value with
                 | ELambda(param, lambdaBody, _) ->
-                    let recEnv = ref env
+                    let recEnv = ref env.Snapshot
                     let self = VClosure(param.Name, lambdaBody, recEnv)
-                    recEnv.Value <- env.Add(name, self)
-                    return! evalExpr runtime typeDefs recEnv.Value body
+                    recEnv.Value <- recEnv.Value.Add(name, self)
+                    return! evalExpr runtime typeDefs (Global recEnv.Value) body
                 | _ -> return raise (EvalException { Message = "let rec requires a function binding"; Span = span })
             else
                 let! result = evalExpr runtime typeDefs env value
@@ -929,16 +952,16 @@ module Eval =
         | ELetPattern(pattern, value, body, span) ->
             let! result = evalExpr runtime typeDefs env value
             match patternMatch typeDefs pattern result with
-            | Some bindings -> return! evalExpr runtime typeDefs (Map.fold (fun state k v -> Map.add k v state) env bindings) body
+            | Some bindings -> return! evalExpr runtime typeDefs (Map.fold (fun (state: Scope) k v -> state.Add(k, v)) env bindings) body
             | None -> return raise (EvalException { Message = "Let pattern did not match value"; Span = span })
         | ELetRecGroup(bindings, body, span) ->
-            let recEnv = ref env
+            let recEnv = ref env.Snapshot
             let entries = bindings |> List.map (fun (name, args, _, value, bindingSpan) ->
                 match Seq.foldBack (fun arg acc -> ELambda(arg, acc, bindingSpan)) args value with
                 | ELambda(param, lambdaBody, _) -> name, VClosure(param.Name, lambdaBody, recEnv)
                 | _ -> raise (EvalException { Message = "let rec requires a function binding"; Span = span }))
-            recEnv.Value <- List.fold (fun state (name, value) -> Map.add name value state) env entries
-            return! evalExpr runtime typeDefs recEnv.Value body
+            recEnv.Value <- List.fold (fun state (name, value) -> Map.add name value state) recEnv.Value entries
+            return! evalExpr runtime typeDefs (Global recEnv.Value) body
         | EMatch(scrutinee, cases, span) ->
             let! value = evalExpr runtime typeDefs env scrutinee
             let rec tryCases cases = execution {
@@ -948,7 +971,7 @@ module Eval =
                     match patternMatch typeDefs pattern value with
                     | None -> return! tryCases rest
                     | Some bindings ->
-                        let scope = Map.fold (fun state k v -> Map.add k v state) env bindings
+                        let scope = Map.fold (fun (state: Scope) k v -> state.Add(k, v)) env bindings
                         let! accepted = match guard with Some g -> evalExpr runtime typeDefs scope g | None -> Execution.result(VBool true)
                         match accepted with
                         | VBool true -> return! evalExpr runtime typeDefs scope body
@@ -1047,7 +1070,7 @@ module Eval =
             if op = "|>" then
 #if !FABLE_COMPILER
                 if runtime.Debug.IsSome then
-                    return! debugApplication runtime typeDefs span expr env bv av
+                    return! debugApplication runtime typeDefs span expr env.Snapshot bv av
                 else
                     return! applyFunctionValue runtime typeDefs span bv av
 #else
@@ -1111,7 +1134,7 @@ module Eval =
                         envAcc, exprAcc, argsAcc
 
                 let boundEnv, boundBody, argsLeft = bindLambdaChain initialEnv body tailArgs
-                let evaluated = evalExpr runtime typeDefs boundEnv boundBody |> Execution.run
+                let evaluated = evalExpr runtime typeDefs (Global boundEnv) boundBody |> Execution.run
                 applyMany evaluated argsLeft
             | value, nextArg :: tailArgs ->
                 let next = applyFunctionValue runtime typeDefs unknownSpan value nextArg |> Execution.run
@@ -1176,10 +1199,10 @@ module Eval =
                     | _ ->
                         raise (EvalException { Message = "let rec requires a function binding"; Span = span })
                 else
-                    let v = evalExpr runtime typeDefs env expr |> Execution.run
+                    let v = evalExpr runtime typeDefs (Global env) expr |> Execution.run
                     env <- env |> Map.add name v
             | TypeInfer.TSLetPattern(pattern, expr, _, _, span) ->
-                let v = evalExpr runtime typeDefs env expr |> Execution.run
+                let v = evalExpr runtime typeDefs (Global env) expr |> Execution.run
                 match patternMatch typeDefs pattern v with
                 | Some bindings ->
                     env <- Map.fold (fun acc k value -> Map.add k value acc) env bindings
@@ -1200,7 +1223,7 @@ module Eval =
                     recEnv.Value <- finalEnv
                     env <- finalEnv
             | TypeInfer.TSExpr texpr ->
-                lastValue <- evalExpr runtime typeDefs env texpr.Expr |> Execution.run
+                lastValue <- evalExpr runtime typeDefs (Global env) texpr.Expr |> Execution.run
 
         { Permissions = runtime.Permissions
           TypeDefs = typeDefs

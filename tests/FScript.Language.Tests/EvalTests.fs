@@ -676,3 +676,7 @@ type EvalTests () =
         let failing () = Helpers.evalWithExterns [mark] "List.choose (fun x -> if Host.mark x = 3 then raise \"stop\" else Some x) [1; 2; 3; 4]" |> ignore
         Assert.Throws<EvalException>(System.Action failing) |> ignore
         Assert.That((List.ofSeq calls = [1L; 2L; 3L]), Is.True)
+
+    [<Test>]
+    member _.``Escaping closures retain distinct shadowed parameters`` () =
+        Helpers.eval "let x = 99\nlet make x =\n    let y = x + 1\n    fun x -> x + y\nlet a = make 1\nlet b = make 4\n[a 10; b 10; x]" |> assertListInt [12L; 15L; 99L]

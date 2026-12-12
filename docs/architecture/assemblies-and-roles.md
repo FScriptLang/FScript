@@ -301,3 +301,11 @@ With `--profile`, the CLI records elapsed time around file initialization and ca
 Runtime shares test registration and assertions between the CLI and debugger. The debugger evaluates the original test file and calls the selected closure inside the existing debug session. The language server uses the same signatures for test-file inference, with executable handlers disabled.
 
 The repository's `.build/workflow.fss` is a build bootstrap script consumed by the latest stable Terrabuild release, selected with `latest` in `WORKSPACE`, rather than by the FScript source being built. CI installs that latest stable release; local builds use the latest stable executable on `PATH`. Do not pin Terrabuild to a numbered release. The bootstrap uses export attributes with static cache metadata and must remain compatible with the latest release. Direct `dotnet build FScript.sln -c Release` and `dotnet test FScript.sln -c Release` remain available to bootstrap the language packages.
+
+## Evaluator scopes
+
+The AST evaluator keeps short-lived parameters, loop variables and local bindings in
+immutable frames above the global map. Lookup starts at the innermost frame. Closures
+capture a persistent map snapshot, so a later call or loop iteration cannot change
+an escaped value. Recursive groups share a reference to their completed map. Debugger
+observations and public program state retain the existing map representation.
