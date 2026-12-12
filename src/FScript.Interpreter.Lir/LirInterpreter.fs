@@ -195,7 +195,7 @@ module LirInterpreter =
         if index < 0L || index > int64 System.Int32.MaxValue then None
         else List.tryItem (int index) values
 
-    let private invokeIntrinsic apply span name arguments =
+    let private invokeIntrinsic apply preparePair span name arguments =
         let unsupported () = fail "FSI3020" span $"Intrinsic '{name}' is not yet executable in LIR."
         let expectBool = function Ok(VBool value) -> Ok value | Ok _ -> fail "FSI3022" span $"Intrinsic '{name}' callback must return bool." | Error errors -> Error errors
         let rec mapCallback callback acc = function
@@ -264,7 +264,14 @@ module LirInterpreter =
         | "List.rev", [ VList values ] -> Ok(VList(List.rev values))
         | "List.distinct", [ VList values ] -> values |> List.fold (fun acc value -> if List.exists (equal value) acc then acc else acc @ [ value ]) [] |> VList |> Ok
         | "List.fold", [ callback; state; VList values ] ->
-            values |> List.fold (fun result value -> result |> Result.bind (fun current -> apply callback current |> Result.bind (fun partial -> apply partial value))) (Ok state)
+            let step = preparePair callback
+            let rec loop acc = function
+                | [] -> Ok acc
+                | value :: rest ->
+                    match step acc value with
+                    | Ok next -> loop next rest
+                    | Error error -> Error error
+            loop state values
         | "List.filter", [ callback; VList values ] -> filterCallback callback [] values |> Result.map VList
         | "List.tryFind", [ callback; VList values ] ->
             let rec loop = function [] -> Ok(VOption None) | value :: rest -> apply callback value |> expectBool |> Result.bind (fun found -> if found then Ok(VOption(Some value)) else loop rest)
@@ -642,7 +649,7 @@ module LirInterpreter =
                     | Error errors -> Error errors
             build entries
         | Lir.Intrinsic name ->
-            if intrinsicArity name = 0 then invokeIntrinsic (applyValue expression.Span) expression.Span name []
+            if intrinsicArity name = 0 then invokeIntrinsic (applyValue expression.Span) (preparePair expression.Span) expression.Span name []
             else Ok(VIntrinsic(name, []))
         | Lir.HostExternal(name, 1) when name = JsonDeserialization.name && Map.containsKey name currentHostExternals.Value ->
             match expression.Type with
@@ -665,6 +672,19 @@ module LirInterpreter =
             | Error errors -> Error errors
         | Lir.TypeToken tokenType -> Ok(VTypeToken tokenType)
 
+    // Resolve a curried folder once. Only bypass the first application when
+    // its entire body constructs the second lambda, with no preceding effects.
+    and private preparePair span callback =
+        let fallback a b =
+            applyValue span callback a |> Result.bind (fun partial -> applyValue span partial b)
+        match callback with
+        | VClosure(first, _, { Node = Lir.MakeClosure(id, _) }, captured) ->
+            match currentFunctions.Value.TryFind id with
+            | Some inner ->
+                fun a b -> evaluate (Local(inner.Parameter, b, Argument(first, a, captured.Value))) inner.Body
+            | None -> fallback
+        | _ -> fallback
+
     and private applyValue span fn value =
         let rec loop currentFunction currentValue =
             match currentFunction with
@@ -677,7 +697,7 @@ module LirInterpreter =
                         match external.Invoke arguments with
                         | Ok result -> Ok result
                         | Error message -> fail "FSI3021" span $"Host external '{name}' failed: {message}"
-                    | None -> invokeIntrinsic (applyValue span) span name arguments
+                    | None -> invokeIntrinsic (applyValue span) (preparePair span) span name arguments
                 else Ok(VIntrinsic(name, arguments))
             | VExternal(name, arity, existing) ->
                 let arguments = existing @ [ currentValue ]

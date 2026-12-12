@@ -4,6 +4,7 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Avoid creating a partial function for every item in interpreted LIR list folds.
 - Reduce memory use in recursive LIR calls, local bindings and loops.
 - Reduce parsing allocations for keyword-heavy scripts.
 - Speed up complementary integer filters and avoid copying their concatenated results.

@@ -553,3 +553,13 @@ let b = make 20
             match LirInterpreter.execute { ScriptName = None; Arguments = [] } compiled.Lir with
             | Ok result -> Assert.That(result.Value, Is.EqualTo(LirValue.VTuple [LirValue.VInt 11L; LirValue.VInt 21L; LirValue.VInt 11L]))
             | Error diagnostics -> Assert.Fail(errorText diagnostics)
+
+    [<TestCase("let sum offset = List.fold (fun acc x -> acc + x + offset) 0 [1;2;3]\nsum 2", 12L)>]
+    [<TestCase("let step acc = if acc = 0 then (fun x -> x) else (fun x -> acc * x)\nList.fold step 0 [2;3;4]", 24L)>]
+    member _.``Folds preserve captured and computed second functions`` (source: string, expected: int64) =
+        match Compiler.compile { Program = Parser.parseProgram source; Externs = [] } with
+        | Error diagnostics -> Assert.Fail(errorText diagnostics)
+        | Ok compiled ->
+            match LirInterpreter.execute { ScriptName = None; Arguments = [] } compiled.Lir with
+            | Ok result -> Assert.That(result.Value, Is.EqualTo(LirValue.VInt expected))
+            | Error diagnostics -> Assert.Fail(errorText diagnostics)
