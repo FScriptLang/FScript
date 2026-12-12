@@ -407,15 +407,38 @@ module LirInterpreter =
                 currentPlan.Maps |> List.fold (fun state mapPlan -> state |> Option.bind (fun env -> runMap env mapPlan)) withBindings
         run plan value Map.empty
 
-    let rec private evaluate environment (expression: Lir.Expression) =
+    // A call starts from its captured map, never from the caller's locals.
+    // Tail calls therefore discard the entire previous frame.
+    [<NoEquality; NoComparison>]
+    type private Frame =
+        | Root of Map<Lir.SymbolId, LirValue>
+        | Argument of Lir.SymbolId * LirValue * Map<Lir.SymbolId, LirValue>
+        | Local of Lir.SymbolId * LirValue * Frame
+
+        member frame.Lookup id =
+            let rec loop = function
+                | Local(key, value, _) | Argument(key, value, _) when key = id -> ValueSome value
+                | Local(_, _, parent) -> loop parent
+                | Root bindings | Argument(_, _, bindings) ->
+                    match bindings.TryFind id with Some value -> ValueSome value | None -> ValueNone
+            loop frame
+
+        member frame.Snapshot =
+            match frame with
+            | Root bindings -> bindings
+            | Argument(key, value, bindings) -> bindings.Add(key, value)
+            | Local(key, value, parent) -> parent.Snapshot.Add(key, value)
+
+    let rec private evaluate (environment: Frame) (expression: Lir.Expression) =
         match expression.Node with
         | Lir.Constant value ->
             Ok(constantValue value)
         | Lir.Load id ->
-            environment |> Map.tryFind id |> Option.map Ok
-            |> Option.defaultWith (fun () -> fail "FSI3001" expression.Span (sprintf "Unknown LIR symbol %%%d." (Lir.symbolNumber id)))
+            match environment.Lookup id with
+            | ValueSome value -> Ok value
+            | ValueNone -> fail "FSI3001" expression.Span (sprintf "Unknown LIR symbol %%%d." (Lir.symbolNumber id))
         | Lir.MakeClosure(functionId, captures) ->
-            let captured = captures |> List.choose (fun symbol -> Map.tryFind symbol environment |> Option.map (fun value -> symbol, value)) |> Map.ofList
+            let captured = captures |> List.choose (fun symbol -> match environment.Lookup symbol with ValueSome value -> Some(symbol, value) | ValueNone -> None) |> Map.ofList
             currentFunctions.Value
             |> Map.tryFind functionId
             |> Option.map (fun fn -> Ok(VClosure(fn.Parameter, fn.Name, fn.Body, ref captured)))
@@ -514,13 +537,13 @@ module LirInterpreter =
             if recursive then
                 match evaluate environment binding with
                 | Ok(VClosure(_, _, _, captured) as closure) ->
-                    let next = environment |> Map.add id closure
+                    let next = environment.Snapshot |> Map.add id closure
                     captured.Value <- next
-                    evaluate next body
+                    evaluate (Root next) body
                 | Ok _ -> fail "FSI3010" expression.Span "Recursive local bindings must be functions."
                 | Error errors -> Error errors
             else
-                evaluate environment binding |> Result.bind (fun value -> evaluate (environment |> Map.add id value) body)
+                evaluate environment binding |> Result.bind (fun value -> evaluate (Local(id, value, environment)) body)
         | Lir.LetRecursiveGroup(bindings, body) ->
             let evaluated = bindings |> List.map (fun (id, _, _, binding) -> id, evaluate environment binding)
             let error = evaluated |> List.tryPick (fun (_, result) -> match result with Error value -> Some value | Ok _ -> None)
@@ -528,9 +551,9 @@ module LirInterpreter =
             elif evaluated |> List.exists (fun (_, result) -> match result with Ok(VClosure _) -> false | _ -> true) then
                 fail "FSI3010" expression.Span "Recursive local groups must contain only functions."
             else
-                let recursiveEnvironment = evaluated |> List.fold (fun env (id, result) -> match result with Ok value -> Map.add id value env | Error _ -> env) environment
+                let recursiveEnvironment = evaluated |> List.fold (fun env (id, result) -> match result with Ok value -> Map.add id value env | Error _ -> env) environment.Snapshot
                 evaluated |> List.iter (fun (_, result) -> match result with Ok(VClosure(_, _, _, captured)) -> captured.Value <- recursiveEnvironment | _ -> ())
-                evaluate recursiveEnvironment body
+                evaluate (Root recursiveEnvironment) body
         | Lir.Fail value ->
             match evaluate environment value with
             | Ok(VString message) -> fail "FSI3011" expression.Span message
@@ -545,7 +568,7 @@ module LirInterpreter =
                         match matchPlan case.Plan targetValue with
                         | None -> run rest
                         | Some bindings ->
-                            let caseEnvironment = Map.fold (fun env id value -> Map.add id value env) environment bindings
+                            let caseEnvironment = Map.fold (fun env id value -> Local(id, value, env)) environment bindings
                             match case.Guard with
                             | None -> evaluate caseEnvironment case.Body
                             | Some guard ->
@@ -636,7 +659,7 @@ module LirInterpreter =
                 let rec loop remaining =
                     match remaining with
                     | [] -> Ok VUnit
-                    | value :: tail -> evaluate (environment |> Map.add id value) body |> Result.bind (fun _ -> loop tail)
+                    | value :: tail -> evaluate (Local(id, value, environment)) body |> Result.bind (fun _ -> loop tail)
                 loop values
             | Ok _ -> fail "FSI3018" expression.Span "For-loop source must be a list."
             | Error errors -> Error errors
@@ -645,7 +668,7 @@ module LirInterpreter =
     and private applyValue span fn value =
         let rec loop currentFunction currentValue =
             match currentFunction with
-            | VClosure(parameter, _, body, captured) -> tailEvaluate (captured.Value |> Map.add parameter currentValue) body
+            | VClosure(parameter, _, body, captured) -> tailEvaluate (Argument(parameter, currentValue, captured.Value)) body
             | VIntrinsic(name, existing) ->
                 let arguments = existing @ [ currentValue ]
                 if arguments.Length = intrinsicArity name then
@@ -689,13 +712,13 @@ module LirInterpreter =
                 if recursive then
                     match evaluate environment binding with
                     | Ok(VClosure(_, _, _, captured) as closure) ->
-                        let next = Map.add id closure environment
+                        let next = Map.add id closure environment.Snapshot
                         captured.Value <- next
-                        tailEvaluate next body
+                        tailEvaluate (Root next) body
                     | Ok _ -> fail "FSI3010" expression.Span "Recursive local bindings must be functions."
                     | Error errors -> Error errors
                 else
-                    evaluate environment binding |> Result.bind (fun bound -> tailEvaluate (Map.add id bound environment) body)
+                    evaluate environment binding |> Result.bind (fun bound -> tailEvaluate (Local(id, bound, environment)) body)
             | Lir.LetRecursiveGroup(bindings, body) ->
                 let evaluated = bindings |> List.map (fun (id, _, _, binding) -> id, evaluate environment binding)
                 match evaluated |> List.tryPick (fun (_, result) -> match result with Error error -> Some error | Ok _ -> None) with
@@ -703,9 +726,9 @@ module LirInterpreter =
                 | None when evaluated |> List.exists (fun (_, result) -> match result with Ok(VClosure _) -> false | _ -> true) ->
                     fail "FSI3010" expression.Span "Recursive local groups must contain only functions."
                 | None ->
-                    let recursiveEnvironment = evaluated |> List.fold (fun env (id, result) -> match result with Ok bound -> Map.add id bound env | Error _ -> env) environment
+                    let recursiveEnvironment = evaluated |> List.fold (fun env (id, result) -> match result with Ok bound -> Map.add id bound env | Error _ -> env) environment.Snapshot
                     evaluated |> List.iter (fun (_, result) -> match result with Ok(VClosure(_, _, _, captured)) -> captured.Value <- recursiveEnvironment | _ -> ())
-                    tailEvaluate recursiveEnvironment body
+                    tailEvaluate (Root recursiveEnvironment) body
             | Lir.DecisionTree(target, cases) ->
                 evaluate environment target
                 |> Result.bind (fun targetValue ->
@@ -716,7 +739,7 @@ module LirInterpreter =
                             match matchPlan case.Plan targetValue with
                             | None -> select rest
                             | Some bindings ->
-                                let caseEnvironment = Map.fold (fun env id bound -> Map.add id bound env) environment bindings
+                                let caseEnvironment = Map.fold (fun env id bound -> Local(id, bound, env)) environment bindings
                                 match case.Guard with
                                 | None -> tailEvaluate caseEnvironment case.Body
                                 | Some guard ->
@@ -768,7 +791,7 @@ module LirInterpreter =
             match declarations with
             | [] -> ()
             | declaration :: rest when not declaration.IsRecursive ->
-                match evaluate environment.Value declaration.Value with
+                match evaluate (Root environment.Value) declaration.Value with
                 | Error errors -> failure <- Some errors
                 | Ok value ->
                     let initialized = match value with VRuntimeContext -> runtimeContext | _ -> value
@@ -777,7 +800,7 @@ module LirInterpreter =
             | _ ->
                 let group = declarations |> List.takeWhile _.IsRecursive
                 let remainder = declarations |> List.skip group.Length
-                let closures = group |> List.map (fun declaration -> declaration, evaluate environment.Value declaration.Value)
+                let closures = group |> List.map (fun declaration -> declaration, evaluate (Root environment.Value) declaration.Value)
                 let error = closures |> List.tryPick (fun (_, result) -> match result with Error value -> Some value | Ok _ -> None)
                 if error.IsSome then failure <- error
                 else
@@ -804,7 +827,7 @@ module LirInterpreter =
               ExitCode = currentExitCode.Value.Value }
         match failure, program.Entry with
         | Some errors, _ -> Error errors
-        | None, Some entry -> evaluate environment.Value entry |> Result.map finish
+        | None, Some entry -> evaluate (Root environment.Value) entry |> Result.map finish
         | None, None -> Ok(finish VUnit)
 
     let load

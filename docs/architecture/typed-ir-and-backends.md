@@ -277,3 +277,10 @@ when their callbacks compare the item against the same captured integer using
 of one exact-sized array in source order using the input view offset. An
 immediate append can use the entire array directly. Other predicates, including
 floating-point comparisons and effectful calls, retain independent filters.
+
+### Interpreter frames
+
+LIR calls begin with one argument above the closure's captured symbol map.
+Local bindings extend that frame. Closure creation copies only the requested
+symbols into a persistent map, while a recursive group materializes its shared
+environment before the body runs. Tail calls replace the current frame.

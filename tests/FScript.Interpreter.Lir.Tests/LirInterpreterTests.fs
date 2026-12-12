@@ -537,3 +537,19 @@ type LirInterpreterTests() =
         match LirInterpreter.execute {ScriptName=None;Arguments=[]} program with
         | Error error -> Assert.That(error.Code,Is.EqualTo("FSI3021"))
         | Ok _ -> Assert.Fail("Task execution requires a runtime adapter.")
+
+    [<Test>]
+    member _.``Escaped recursive functions preserve independent local frames`` () =
+        let source = """let make x =
+    let y = x + 1
+    let rec loop n = if n = 0 then y else loop (n - 1)
+    loop
+let a = make 10
+let b = make 20
+(a 2, b 3, a 0)"""
+        match Compiler.compile { Program = Parser.parseProgram source; Externs = [] } with
+        | Error diagnostics -> Assert.Fail(errorText diagnostics)
+        | Ok compiled ->
+            match LirInterpreter.execute { ScriptName = None; Arguments = [] } compiled.Lir with
+            | Ok result -> Assert.That(result.Value, Is.EqualTo(LirValue.VTuple [LirValue.VInt 11L; LirValue.VInt 21L; LirValue.VInt 11L]))
+            | Error diagnostics -> Assert.Fail(errorText diagnostics)
