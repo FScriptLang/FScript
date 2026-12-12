@@ -182,6 +182,15 @@ module LirInterpreter =
         | :? System.ArgumentException as error -> fail "FSI3022" span error.Message
         | :? System.OverflowException -> fail "FSI3022" span "Integer overflow."
 
+    // Keys are restricted to scalar values and payload-free cases. Preserve
+    // the interpreter's rendered-key traversal order, sorting only once.
+    let private finishMap (entries: System.Collections.Generic.Dictionary<LirValue, LirValue>) =
+        entries
+        |> Seq.map (fun entry -> entry.Key, entry.Value)
+        |> Seq.sortBy (fst >> formatValue)
+        |> Seq.toList
+        |> VMap
+
     let private tryItem index values =
         if index < 0L || index > int64 System.Int32.MaxValue then None
         else List.tryItem (int index) values
@@ -282,7 +291,14 @@ module LirInterpreter =
         | "Map.tryGet", [ key; VMap entries ] -> Ok(VOption(entries |> List.tryPick (fun (itemKey, value) -> if equal itemKey key then Some value else None)))
         | "Map.add", [ key; value; VMap entries ] -> Ok(VMap(mapSet key value entries))
         | "Map.ofList", [ VList pairs ] ->
-            pairs |> List.fold (fun state pair -> match state, pair with Ok entries, VTuple [ key; value ] -> Ok(mapSet key value entries) | Ok _, _ -> fail "FSI3022" span "Map.ofList expects key/value tuples." | Error errors, _ -> Error errors) (Ok []) |> Result.map VMap
+            let entries = System.Collections.Generic.Dictionary<LirValue, LirValue>()
+            let rec build = function
+                | [] -> Ok(finishMap entries)
+                | VTuple [key; value] :: rest ->
+                    entries[key] <- value
+                    build rest
+                | _ -> fail "FSI3022" span "Map.ofList expects key/value tuples."
+            build pairs
         | "Map.fold", [ callback; state; VMap entries ] ->
             entries |> List.fold (fun result (key, value) -> result |> Result.bind (fun current -> apply callback current |> Result.bind (fun withKey -> apply withKey key |> Result.bind (fun withValue -> apply withValue value)))) (Ok state)
         | "Map.filter", [ callback; VMap entries ] ->
@@ -576,26 +592,32 @@ module LirInterpreter =
         | Lir.UnionCase(typeName, caseName, payload) ->
             payload |> Option.map (fun value -> evaluate environment value |> Result.map Some) |> Option.defaultValue (Ok None)
             |> Result.map (fun value -> VUnion(typeName, caseName, value))
+        | Lir.Map [] -> Ok(VMap [])
+        | Lir.Map [Lir.KeyValue(key, item)] ->
+            match evaluate environment key with
+            | Error errors -> Error errors
+            | Ok keyValue -> evaluate environment item |> Result.map (fun value -> VMap [keyValue, value])
         | Lir.Map entries ->
-            let add key value values =
-                let without = values |> List.filter (fun (existing, _) -> not (equal existing key))
-                (key, value) :: without |> List.sortBy (fst >> formatValue)
-            let rec build values remaining =
-                match remaining with
-                | [] -> Ok(VMap values)
+            let values = System.Collections.Generic.Dictionary<LirValue, LirValue>()
+            let rec build = function
+                | [] -> Ok(finishMap values)
                 | Lir.KeyValue(key, item) :: rest ->
-                    evaluate environment key
-                    |> Result.bind (fun keyValue ->
-                        evaluate environment item
-                        |> Result.bind (fun itemValue -> build (add keyValue itemValue values) rest))
+                    match evaluate environment key with
+                    | Error errors -> Error errors
+                    | Ok keyValue ->
+                        match evaluate environment item with
+                        | Error errors -> Error errors
+                        | Ok value ->
+                            values[keyValue] <- value
+                            build rest
                 | Lir.Spread item :: rest ->
                     match evaluate environment item with
                     | Ok(VMap spread) ->
-                        let merged = spread |> List.fold (fun state (key, value) -> if state |> List.exists (fst >> equal key) then state else add key value state) values
-                        build merged rest
+                        for key, value in spread do values.TryAdd(key, value) |> ignore
+                        build rest
                     | Ok _ -> fail "FSI3017" expression.Span "Map spread requires a map."
                     | Error errors -> Error errors
-            build [] entries
+            build entries
         | Lir.Intrinsic name ->
             if intrinsicArity name = 0 then invokeIntrinsic (applyValue expression.Span) expression.Span name []
             else Ok(VIntrinsic(name, []))

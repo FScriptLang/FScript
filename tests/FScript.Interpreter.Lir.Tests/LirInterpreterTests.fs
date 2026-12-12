@@ -384,6 +384,8 @@ type LirInterpreterTests() =
               "List.tryGet (fun value -> value = 2) [1; 2; 3]", LirValue.VOption(Some(LirValue.VInt 1L))
               "Option.map (fun value -> value + 1) (Some 4)", LirValue.VOption(Some(LirValue.VInt 5L))
               "Option.defaultWith (fun _ -> 7) None", LirValue.VInt 7L
+              "Map.ofList [(2, 4); (10, 5); (2, 6)]", LirValue.VMap [ LirValue.VInt 10L, LirValue.VInt 5L; LirValue.VInt 2L, LirValue.VInt 6L ]
+              "let tail = { [2] = 4; [10] = 5 }\n{ [2] = 6; ..tail }", LirValue.VMap [ LirValue.VInt 10L, LirValue.VInt 5L; LirValue.VInt 2L, LirValue.VInt 6L ]
               "Map.map (fun value -> value + 1) (Map.filter (fun key value -> value > 1) (Map.ofList [(\"b\", 2); (\"a\", 1)]))", LirValue.VMap [ LirValue.VString "b", LirValue.VInt 3L ]
               "Map.fold (fun state key value -> state + value) 0 { [\"a\"] = 1; [\"b\"] = 2 }", LirValue.VInt 3L ]
         for source, expected in cases do
