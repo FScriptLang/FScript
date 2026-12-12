@@ -85,6 +85,22 @@ module Eval =
         | EClosureSignature(body, _) -> body
         | body -> body
 
+    let private tracing (runtime: RuntimeState) =
+#if FABLE_COMPILER
+        false
+#else
+        runtime.Debug.IsSome
+#endif
+
+    // Only a syntactic second lambda guarantees that applying the first
+    // argument has no effects before the second argument is evaluated.
+    let private (|TwoParameters|_|) = function
+        | VClosure(first, body, captured) ->
+            match closureBody body with
+            | ELambda(second, result, _) -> ValueSome(struct (first, second.Name, closureBody result, captured.Value))
+            | _ -> ValueNone
+        | _ -> ValueNone
+
     let private specializeFunction typeDefs env span signature value =
         match value with
         | VExternal(external, []) when external.Name = JsonDeserialization.name && external.Scheme = JsonDeserialization.scheme ->
@@ -766,6 +782,16 @@ module Eval =
             raise (EvalException { Message = "Task.await expects a task"; Span = unknownSpan })
 #endif
 
+    and private applyPair runtime typeDefs span fn a b = execution {
+        match fn with
+        | TwoParameters(struct (first, second, body, captured)) when not (tracing runtime) ->
+            checkRuntime runtime
+            return! evalExpr runtime typeDefs (Local(second, b, Local(first, a, Global captured))) body
+        | _ ->
+            let! partial = applyFunctionValue runtime typeDefs span fn a
+            return! applyFunctionValue runtime typeDefs span partial b
+    }
+
     and private applyFunctionValue (runtime: RuntimeState) (typeDefs: Map<string, Type>) (span: Span) (fnValue: Value) (argValue: Value) : Execution<Value> = execution {
         checkRuntime runtime
         match fnValue with
@@ -822,7 +848,7 @@ module Eval =
         else
           match BuiltinFunctions.tryExecution ext with
           | Some implementation ->
-              return! implementation (applyFunctionValue runtime typeDefs span) args
+              return! implementation (applyFunctionValue runtime typeDefs span) (applyPair runtime typeDefs span) args
           | None ->
 #if !FABLE_COMPILER
               match runtime.Debug with
@@ -900,6 +926,18 @@ module Eval =
 #endif
         match expr with
         | EClosureSignature(inner, _) | EParen(inner,_) | ETypeApply(inner, _, _) -> return! evalExpr runtime typeDefs env inner
+        | EApply(EApply(fn, firstArg, innerSpan), secondArg, span) when not (tracing runtime) ->
+            let! f = evalExpr runtime typeDefs env fn
+            let! a = evalExpr runtime typeDefs env firstArg
+            match f with
+            | TwoParameters(struct (first, second, body, captured)) ->
+                checkRuntime runtime
+                let! b = evalExpr runtime typeDefs env secondArg
+                return! evalExpr runtime typeDefs (Local(second, b, Local(first, a, Global captured))) body
+            | _ ->
+                let! partial = applyFunctionValue runtime typeDefs innerSpan f a
+                let! b = evalExpr runtime typeDefs env secondArg
+                return! applyFunctionValue runtime typeDefs span partial b
         | EApply(fn, arg, span) ->
             let! f = evalExpr runtime typeDefs env fn
             let! a = evalExpr runtime typeDefs env arg

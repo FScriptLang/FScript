@@ -680,3 +680,12 @@ type EvalTests () =
     [<Test>]
     member _.``Escaping closures retain distinct shadowed parameters`` () =
         Helpers.eval "let x = 99\nlet make x =\n    let y = x + 1\n    fun x -> x + y\nlet a = make 1\nlet b = make 4\n[a 10; b 10; x]" |> assertListInt [12L; 15L; 99L]
+
+    [<Test>]
+    member _.``Direct and partial calls preserve escaped arguments and evaluation order`` () =
+        Helpers.eval "let add x y = x + y\nlet inc = add 1\n[add 3 4; inc 8; List.fold add 0 [1; 2]]" |> assertListInt [7L; 9L; 3L]
+        let run () = Helpers.eval "let fail x = if x = 1 then raise \"first\" else fun y -> y\nfail 1 (raise \"second\")" |> ignore
+        try
+            run ()
+            Assert.Fail("Expected an evaluation failure")
+        with EvalException error -> Assert.That(error.Message, Is.EqualTo("first"))

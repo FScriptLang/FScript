@@ -19,14 +19,17 @@ module BuiltinFunctions =
     // Keep functions inside a record so Fable does not curry a dictionary value
     // again when TryGetValue writes it through its out parameter.
     type private ResumableImplementation =
-        { Invoke: (Value -> Value -> Execution<Value>) -> Value list -> Execution<Value> }
+        { Invoke: (Value -> Value -> Execution<Value>) -> (Value -> Value -> Value -> Execution<Value>) -> Value list -> Execution<Value> }
     let private implementations = Collections.Generic.Dictionary<ExternalFunction, ResumableImplementation>(HashIdentity.Reference)
-    let private resumable name arity implementation =
+    let private resumableWithPair name arity implementation =
         let descriptor =
             { RequiredPermissions = FScript.Language.HostPermissions.None; Name = name; Scheme = scheme name; Arity = arity
-              Impl = fun context arguments -> implementation (fun f a -> Execution.result(context.Apply f a)) arguments |> Execution.run }
+              Impl = fun context arguments -> implementation (fun f a -> Execution.result(context.Apply f a)) (fun f a b -> Execution.result(context.Apply (context.Apply f a) b)) arguments |> Execution.run }
         implementations.Add(descriptor, { Invoke = implementation })
         descriptor
+    let private resumable name arity implementation =
+        resumableWithPair name arity (fun apply _ args -> implementation apply args)
+
     let internal tryExecution descriptor =
         match implementations.TryGetValue descriptor with
         | true, implementation -> Some implementation.Invoke
@@ -405,13 +408,10 @@ module BuiltinFunctions =
           Impl = (fun _ args -> expectList "List.distinct" args |> distinctValues |> VList) }
 
     let private builtinListFold : ExternalFunction =
-        resumable "List.fold" 3 (fun apply args -> execution {
+        resumableWithPair "List.fold" 3 (fun _ applyPair args -> execution {
             match args with
             | [ folder; state; VList values ] ->
-                return! values |> Execution.fold (fun acc value -> execution {
-                    let! next = apply folder acc
-                    return! apply next value
-                }) state
+                return! values |> Execution.fold (applyPair folder) state
             | _ -> return fail "List.fold expects (folder, state, values)"
         })
 
@@ -618,12 +618,11 @@ module BuiltinFunctions =
                 | _ -> fail "Map.ofList expects (pairs)") }
 
     let private builtinMapFold : ExternalFunction =
-        resumable "Map.fold" 3 (fun apply args -> execution {
+        resumableWithPair "Map.fold" 3 (fun apply applyPair args -> execution {
             match args with
             | [ folder; state; VMap values ] ->
                 return! Map.toList values |> Execution.fold (fun acc (key, value) -> execution {
-                    let! first = apply folder acc
-                    let! second = apply first (mapKeyToValue key)
+                    let! second = applyPair folder acc (mapKeyToValue key)
                     return! apply second value
                 }) state
             | _ -> return fail "Map.fold expects (folder, state, values)"
@@ -639,13 +638,12 @@ module BuiltinFunctions =
                 values.Count |> int64 |> VInt) }
 
     let private builtinMapFilter : ExternalFunction =
-        resumable "Map.filter" 2 (fun apply args -> execution {
+        resumableWithPair "Map.filter" 2 (fun _ applyPair args -> execution {
             match args with
             | [ callback; VMap values ] ->
                 let! result =
                     Map.toList values |> Execution.fold (fun acc (key, value) -> execution {
-                        let! next = apply callback (mapKeyToValue key)
-                        let! result = apply next value
+                        let! result = applyPair callback (mapKeyToValue key) value
                         match result with
                         | VBool true -> return Map.add key value acc
                         | VBool false -> return acc
@@ -656,13 +654,12 @@ module BuiltinFunctions =
         })
 
     let private builtinMapChoose : ExternalFunction =
-        resumable "Map.choose" 2 (fun apply args -> execution {
+        resumableWithPair "Map.choose" 2 (fun _ applyPair args -> execution {
             match args with
             | [ callback; VMap values ] ->
                 let! result =
                     Map.toList values |> Execution.fold (fun acc (key, value) -> execution {
-                        let! next = apply callback (mapKeyToValue key)
-                        let! result = apply next value
+                        let! result = applyPair callback (mapKeyToValue key) value
                         match result with
                         | VOption(Some chosen) -> return Map.add key chosen acc
                         | VOption None -> return acc
@@ -686,13 +683,12 @@ module BuiltinFunctions =
         })
 
     let private builtinMapIter : ExternalFunction =
-        resumable "Map.iter" 2 (fun apply args -> execution {
+        resumableWithPair "Map.iter" 2 (fun _ applyPair args -> execution {
             match args with
             | [ callback; VMap values ] ->
                 let! result =
                     Map.toList values |> Execution.fold (fun acc (key, value) -> execution {
-                        let! next = apply callback (mapKeyToValue key)
-                        let! result = apply next value
+                        let! result = applyPair callback (mapKeyToValue key) value
                         return acc
                     }) Map.empty
                 return VUnit
