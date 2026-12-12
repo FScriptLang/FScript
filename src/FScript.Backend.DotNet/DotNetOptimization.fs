@@ -35,6 +35,68 @@ module internal DotNetOptimization =
         | Lir.ForEach(id, name, itemType, source, body) -> withNode (Lir.ForEach(id, name, itemType, recurse source, recurse body))
         | _ -> expression
 
+    // A fused mapper may construct a union solely to dispatch the next stage.
+    // Replace its leaves with the selected arms, keeping the payload evaluation
+    // in the original branch. Never duplicate a case body or its symbol IDs.
+    let private eliminateLocalUnions (program: Lir.Program) =
+        let constants =
+            program.Declarations |> List.choose (fun declaration ->
+                match declaration.Value.Node with
+                | Lir.UnionCase(owner, tag, None) -> Some(declaration.Id, (owner, tag))
+                | _ -> None) |> Map.ofList
+
+        let dispatch (producer: Lir.Expression) (cases: Lir.DecisionCase list) =
+            let arms =
+                cases |> List.choose (fun arm ->
+                    match arm.Plan.Checks, arm.Plan.Maps, arm.Guard with
+                    | [Lir.UnionCaseCheck([], owner, tag, _)], [], None -> Some((owner, tag), arm)
+                    | _ -> None) |> Map.ofList
+            let used = System.Collections.Generic.HashSet<string * string>()
+            let select key payload =
+                match Map.tryFind key arms with
+                | Some arm when used.Add key ->
+                    match arm.Plan.Bindings, payload with
+                    | [], None -> Some arm.Body
+                    | [binding], Some (item: Lir.Expression) when binding.Projection = [Lir.UnionPayload] && binding.Type = item.Type ->
+                        Some { arm.Body with Node = Lir.Let(binding.Id, binding.Name, false, item, arm.Body) }
+                    | _ -> None
+                | _ -> None
+            let rec choose (value: Lir.Expression) =
+                match value.Node with
+                | Lir.UnionCase(owner, tag, payload) -> select (owner, tag) payload
+                | Lir.Load id -> Map.tryFind id constants |> Option.bind (fun key -> select key None)
+                | Lir.Branch(test, yes, no) ->
+                    match choose yes, choose no with
+                    | Some a, Some b when a.Type = b.Type -> Some { a with Node = Lir.Branch(test, a, b) }
+                    | _ -> None
+                | _ -> None
+            if arms.Count = cases.Length then choose producer else None
+
+        // Only cross eager positions, and only past inert operands. In particular
+        // a short-circuit expression must never suppress the producer.
+        let rec consume id producer (expr: Lir.Expression) =
+            match expr.Node with
+            | Lir.DecisionTree({ Node = Lir.Load target }, cases) when target = id ->
+                dispatch producer cases |> Option.filter (fun result -> result.Type = expr.Type)
+            | Lir.Let(key, name, false, binding, body) ->
+                consume id producer binding |> Option.map (fun replacement ->
+                    { expr with Node = Lir.Let(key, name, false, replacement, body) })
+            | Lir.Operation(op, [({ Node = Lir.Load _ | Lir.Constant _ } as left); right])
+                when op <> Lir.BooleanAnd && op <> Lir.BooleanOr ->
+                consume id producer right |> Option.map (fun replacement ->
+                    { expr with Node = Lir.Operation(op, [left; replacement]) })
+            | _ -> None
+
+        let rec rewrite value =
+            let value = mapChildren rewrite value
+            match value.Node with
+            | Lir.Let(id, _, false, ({Node = Lir.Branch _ | Lir.UnionCase _} as binding), body) ->
+                match consume id binding body with
+                | Some result when not (Set.contains id (LirLowering.capturedReferences Set.empty result)) -> result
+                | _ -> value
+            | _ -> value
+        { program with Functions = program.Functions |> List.map (fun fn -> { fn with Body = rewrite fn.Body }) }
+
     let private optimizeCore (program: Lir.Program) =
         let mutable functions = program.Functions |> List.map (fun fn -> fn.Id,fn) |> Map.ofList
         let mutable origins = program.Functions |> List.map (fun fn -> fn.Id,fn.Id) |> Map.ofList
@@ -240,7 +302,7 @@ module internal DotNetOptimization =
         let rec eliminateAggregates previous =
             let next=previous |> LirAggregateElimination.optimize |> LirTupleElimination.optimize |> LirOptimization.optimize
             if next=previous then next else eliminateAggregates next
-        result |> eliminateAggregates |> DotNetCollectionRepresentations.optimize |> eliminateAggregates
+        result |> eliminateAggregates |> DotNetCollectionRepresentations.optimize |> eliminateLocalUnions |> eliminateAggregates
 
 
     let optimize program =

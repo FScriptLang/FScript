@@ -258,3 +258,13 @@ specialize the decoder for each concrete result type. When a host registers a JS
 interpreter specializes the program and supplies the resolved type token to the
 codec. This LIR path requires concrete exported signatures. Providers calling
 the codec through the stable extension SDK supply a type token.
+
+### Local union dispatch
+
+After collection fusion and closure propagation, the .NET optimizer can route a
+local union producer directly to a consuming match. Each branch must select a
+distinct unguarded case with a simple payload binding or no payload. The rewrite
+keeps payload evaluation inside its original branch, crosses only eager positions
+with inert preceding operands, and rejects remaining references to the original
+union value, including closure captures. Record elimination can then simplify the
+payload fields. Exported representations are unchanged.

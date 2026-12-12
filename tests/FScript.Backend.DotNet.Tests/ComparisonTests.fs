@@ -91,3 +91,14 @@ type ComparisonTests() =
             Assert.That(proc.ExitCode,Is.Zero,output.Result+error.Result)
         finally
             if Directory.Exists directory then Directory.Delete(directory,true)
+
+    [<Test>]
+    member _.``Fused routing consumes union payloads without allocating decisions`` () =
+        let workload = (program ()).Workloads |> List.find (fun item -> item.Name = "routing")
+        let invoke = workload.Variants.Head.Function
+        for seed in 1L..10L do invoke.Invoke(seed) |> ignore
+        let before = GC.GetAllocatedBytesForCurrentThread()
+        let result = invoke.Invoke(42L)
+        let allocated = GC.GetAllocatedBytesForCurrentThread() - before
+        Assert.That(result, Is.EqualTo(workload.Variants.[1].Function.Invoke(42L)))
+        Assert.That(allocated, Is.Zero)
