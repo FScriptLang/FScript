@@ -4,6 +4,7 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Reduce .NET compilation time for scripts with generated data and helpers.
 - Compile .NET programs faster by avoiding repeated analysis of runtime helpers.
 - Reduce temporary allocations when parsing numeric literals and larger scripts.
 - Reduce type-checking time and memory use for polymorphic scripts.

@@ -170,31 +170,46 @@ module internal DotNetSourceOptimization =
                 let root=Lowering(compilation.GetSemanticModel(tree, false),className).Visit(tree.GetRoot())
                 CSharpSyntaxTree.Create(root :?> CSharpSyntaxNode, tree.Options :?> CSharpParseOptions,tree.FilePath,tree.Encoding) ) |> Seq.toList
         let compilation=compilation.RemoveAllSyntaxTrees().AddSyntaxTrees(lowered) |> DotNetDeadCaptures.optimize className
-        let candidates=HashSet<ISymbol>(SymbolEqualityComparer.Default)
-        let reads=HashSet<ISymbol>(SymbolEqualityComparer.Default)
-        for tree in compilation.SyntaxTrees do
-            let model=compilation.GetSemanticModel(tree,false)
+        let candidates = HashSet<ISymbol>(SymbolEqualityComparer.Default)
+        let fieldNames = HashSet<string>(StringComparer.Ordinal)
+        let fieldCompilation = compilation
+        let fieldModels = compilation.SyntaxTrees |> Seq.map (fun tree -> tree, compilation.GetSemanticModel(tree, false)) |> dict
+        // Find declarations first. Resolving every identifier also binds the
+        // bodies of runtime helpers that cannot reference a program field.
+        for KeyValue(tree, model) in fieldModels do
             for node in tree.GetRoot().DescendantNodes() do
                 match node with
-                | :? VariableDeclaratorSyntax as variable ->
-                    match model.GetDeclaredSymbol(variable) with
-                    | :? IFieldSymbol as field when field.IsStatic && field.DeclaredAccessibility=Accessibility.Private && field.ContainingType.Name=className -> candidates.Add(field) |> ignore
-                    | _ -> ()
-                | :? IdentifierNameSyntax as name ->
-                    let value=model.GetSymbolInfo(name).Symbol
-                    if not (isNull value) then
-                        let onlyWrite=match name.Parent with :? AssignmentExpressionSyntax as assignment when assignment.IsKind SyntaxKind.SimpleAssignmentExpression -> obj.ReferenceEquals(assignment.Left,name) | _ -> false
-                        if not onlyWrite then reads.Add(nonNull value) |> ignore
+                | :? FieldDeclarationSyntax as declaration ->
+                    for variable in declaration.Declaration.Variables do
+                        match model.GetDeclaredSymbol(variable) with
+                        | :? IFieldSymbol as field when field.IsStatic && field.DeclaredAccessibility=Accessibility.Private && field.ContainingType.Name=className ->
+                            candidates.Add(field) |> ignore
+                            fieldNames.Add(field.Name) |> ignore
+                        | _ -> ()
                 | _ -> ()
-        candidates.ExceptWith(reads)
-        let stripped=compilation.SyntaxTrees |> Seq.map (fun tree ->
-            let root=UnreadFields(compilation.GetSemanticModel(tree,false),candidates).Visit(tree.GetRoot())
-            CSharpSyntaxTree.Create(root :?> CSharpSyntaxNode,tree.Options :?> CSharpParseOptions,tree.FilePath,tree.Encoding)) |> Seq.toList
-        let compilation=compilation.RemoveAllSyntaxTrees().AddSyntaxTrees(stripped)
+        for KeyValue(tree, model) in fieldModels do
+            for node in tree.GetRoot().DescendantNodes() do
+                match node with
+                | :? IdentifierNameSyntax as name when fieldNames.Contains(name.Identifier.ValueText) ->
+                    match name.Parent with
+                    | :? AssignmentExpressionSyntax as assignment when assignment.IsKind SyntaxKind.SimpleAssignmentExpression && obj.ReferenceEquals(assignment.Left,name) -> ()
+                    | _ ->
+                        let symbol = model.GetSymbolInfo(name).Symbol
+                        if not (isNull symbol) then candidates.Remove(nonNull symbol) |> ignore
+                | _ -> ()
+        let compilation =
+            (compilation, fieldModels)
+            ||> Seq.fold (fun (current: CSharpCompilation) (KeyValue(tree, model)) ->
+                let original = tree.GetRoot()
+                let root = UnreadFields(model, candidates).Visit(original)
+                if obj.ReferenceEquals(root, original) then current
+                else current.ReplaceSyntaxTree(tree, tree.WithRootAndOptions(root, tree.Options)))
         let retained=HashSet<SyntaxNode>()
         let visited=HashSet<ISymbol>(SymbolEqualityComparer.Default)
         let queue=Queue<SyntaxNode>()
-        let models=compilation.SyntaxTrees |> Seq.map (fun tree -> tree,compilation.GetSemanticModel(tree,false)) |> dict
+        let models =
+            if obj.ReferenceEquals(compilation, fieldCompilation) then fieldModels
+            else compilation.SyntaxTrees |> Seq.map (fun tree -> tree, compilation.GetSemanticModel(tree, false)) |> dict
         let rec retain (node: SyntaxNode) =
             if retained.Add node then
                 queue.Enqueue node

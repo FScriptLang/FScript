@@ -68,3 +68,25 @@ public static class Program
         let body = cycle.GetMethodBody() |> nonNull
         Assert.That(body.GetILAsByteArray(), Is.EqualTo([|byte System.Reflection.Emit.OpCodes.Ret.Value|]))
         Assert.That((program.GetMethod("Run") |> nonNull).Invoke(null, [||]), Is.EqualTo(42))
+
+    [<Test>]
+    member _.``Field pruning distinguishes reads from shadowed names and preserves writes with effects`` () =
+        let source = """
+public static class Program {
+    private static int unused;
+    private static int kept;
+    private static int Effect() => ++kept;
+    private static int Read(int unused) => unused;
+    public static int Run() { unused = Effect(); return Read(kept); }
+}
+"""
+        let core = MetadataReference.CreateFromFile(typeof<obj>.Assembly.Location)
+        let options = CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)
+        let compilation = CSharpCompilation.Create("Fields", [CSharpSyntaxTree.ParseText(source)], [core], options)
+        let optimized = DotNetSourceOptimization.optimize "Program" true compilation
+        use output = new MemoryStream()
+        let result = optimized.Emit(output)
+        Assert.That(result.Success, Is.True, String.concat "\n" (result.Diagnostics |> Seq.map string))
+        let program = Assembly.Load(output.ToArray()).GetType("Program") |> nonNull
+        Assert.That(program.GetField("unused", BindingFlags.NonPublic ||| BindingFlags.Static), Is.Null)
+        Assert.That((program.GetMethod("Run") |> nonNull).Invoke(null, [||]), Is.EqualTo(1))
