@@ -17,11 +17,16 @@ module Eval =
 
     type InvocationResult = { Value: Value; ExitCode: int }
 
+    type private Activity() =
+        [<VolatileField>]
+        let mutable active = true
+        member _.Value with get() = active and set value = active <- value
+
     type private RuntimeState =
         { Permissions: HostPermissions
           SyncRoot: obj
           ExitCode: int ref
-          Active: bool ref
+          Active: Activity
           PendingTasks: ResizeArray<TaskHandle>
 #if !FABLE_COMPILER
           Cancellation: System.Threading.CancellationToken
@@ -95,10 +100,8 @@ module Eval =
         runtime.Cancellation.ThrowIfCancellationRequested()
         match runtime.Debug with Some observer -> observer.CheckCancellation() | None -> ()
 #endif
-        withRuntimeLock runtime (fun () ->
-            if not runtime.Active.Value then
-                raise (EvalException { Message = "Script task scope has ended"; Span = unknownSpan })
-            ())
+        if not runtime.Active.Value then
+            raise (EvalException { Message = "Script task scope has ended"; Span = unknownSpan })
 
     let private checkPermissions runtime required =
         checkRuntime runtime
@@ -1072,7 +1075,7 @@ module Eval =
             { Permissions = permissions
               SyncRoot = obj ()
               ExitCode = ref 0
-              Active = ref true
+              Active = Activity()
               PendingTasks = ResizeArray()
 #if !FABLE_COMPILER
               Cancellation = System.Threading.CancellationToken.None
@@ -1210,7 +1213,7 @@ module Eval =
             { Permissions = state.Permissions
               SyncRoot = obj ()
               ExitCode = ref state.ExitCode
-              Active = ref true
+              Active = Activity()
               PendingTasks = ResizeArray()
 #if !FABLE_COMPILER
               Cancellation = System.Threading.CancellationToken.None
@@ -1234,7 +1237,7 @@ module Eval =
             { Permissions = registration.Permissions
               SyncRoot = obj ()
               ExitCode = ref 0
-              Active = ref true
+              Active = Activity()
               PendingTasks = ResizeArray()
 #if !FABLE_COMPILER
               Cancellation = cancellation

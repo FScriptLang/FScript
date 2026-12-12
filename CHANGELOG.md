@@ -4,6 +4,7 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Speed up interpreted expressions while retaining cancellation and task scope checks.
 - Update the runtime JSON dependency to 11.0.1 to resolve NuGet audit failures.
 - Link agent development guidance to the organization Playbook.
 - The language server is now maintained and released independently in FScriptLang/LanguageServer.

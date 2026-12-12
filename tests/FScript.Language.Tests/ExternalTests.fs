@@ -45,3 +45,16 @@ type ExternalTests () =
     member _.``Type error when external used with wrong type`` () =
         let act () = Helpers.inferWithExterns externs "toUpper 1" |> ignore
         act |> should throw typeof<TypeException>
+
+    [<Test>]
+    member _.``Host runtime checks observe scope shutdown from another thread`` () =
+        let mutable check = fun () -> failwith "missing host invocation"
+        let probe =
+            { externs.Head with
+                Impl = fun context args ->
+                    context.CheckRuntime()
+                    check <- context.CheckRuntime
+                    args.Head }
+        Helpers.evalWithExterns [probe] "toUpper \"a\"" |> ignore
+        let verify () = Assert.Throws<EvalException>(System.Action check) |> ignore
+        System.Threading.Tasks.Task.Run(System.Action verify).GetAwaiter().GetResult()
