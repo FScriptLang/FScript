@@ -63,18 +63,40 @@ module internal OpaqueInference =
           Latent=effect.Latent |> Map.map (fun _ -> Set.intersect variables) |> Map.filter (fun _ variables -> not variables.IsEmpty)
           FactoryDelay=effect.FactoryDelay }
 
+    // Generalization only observes free variables. Substitution also descends
+    // into union payloads, which ftvType deliberately treats as nominal.
+    let needsSubstitution (Forall(bound, body)) =
+        let free id = not (List.contains id bound)
+        let rec visit = function
+            | TVar id | TNumeric id -> free id
+            | TRecordShape(id, fields, _) -> free id || Map.exists (fun _ -> visit) fields
+            | TRecord fields -> Map.exists (fun _ -> visit) fields
+            | TUnion(_, cases) -> Map.exists (fun _ -> Option.exists visit) cases
+            | TGenericDefinition _ -> true
+            | TList t | TOption t | TTask t -> visit t
+            | TTuple items | TApplied(_, items) -> List.exists visit items
+            | TMap(a,b) | TFun(a,b) -> visit a || visit b
+            | TUnit | TInt | TFloat | TString | TBool | TTypeToken | TNamed _ | THostManaged _ -> false
+        visit body
+
     type InferenceEnv =
         { Schemes: Map<string,Scheme>
+          OpenSchemes: Map<string,Scheme>
           OpaqueEffects: Map<string,OpaqueEffect>
           Frames: ResizeArray<ResizeArray<OpaqueEffect>> }
         member env.ContainsKey name = env.Schemes.ContainsKey name
         member env.TryFind name = env.Schemes.TryFind name
-        member env.Add(name,scheme) = { env with Schemes=env.Schemes.Add(name,scheme); OpaqueEffects=env.OpaqueEffects.Remove name }
+        member env.BindScheme(name, scheme) =
+            let candidates =
+                if needsSubstitution scheme then env.OpenSchemes.Add(name, scheme)
+                else env.OpenSchemes.Remove name
+            { env with Schemes = env.Schemes.Add(name, scheme); OpenSchemes = candidates }
+        member env.Add(name,scheme) =
+            { env.BindScheme(name, scheme) with OpaqueEffects=env.OpaqueEffects.Remove name }
         member env.AddValue(name,scheme,effect) =
             let (Forall(_,typ))=scheme
             let effect=retainOpaqueEffect typ effect
-            { env with
-                Schemes=env.Schemes.Add(name,scheme)
+            { env.BindScheme(name, scheme) with
                 OpaqueEffects=if effect=noOpaque then env.OpaqueEffects.Remove name else env.OpaqueEffects.Add(name,effect) }
 
     // Keep only variables belonging to an existing instance monomorphic.

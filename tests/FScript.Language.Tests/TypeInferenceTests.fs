@@ -1027,3 +1027,10 @@ type TypeInferenceTests () =
         match List.last typed with
         | TypeInfer.TSExpr result -> Assert.That(result.Type, Is.EqualTo(TTuple [TBool; TInt]))
         | _ -> Assert.Fail("Expected a tuple")
+
+    [<Test>]
+    member _.``Shadowing closed and open bindings keeps captured variables monomorphic`` () =
+        let infer body = Helpers.infer ("let x = 1\nlet useIt x =\n    let get ignored = x\n    " + body)
+        let reject () = infer "(get 0 + 1, if get true then 1 else 0)" |> ignore
+        Assert.Throws<TypeException>(System.Action reject) |> ignore
+        infer "let x = true\n    (get 0 + 1, x)" |> ignore

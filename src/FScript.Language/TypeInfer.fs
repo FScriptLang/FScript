@@ -41,8 +41,10 @@ module TypeInfer =
     let private applyEnv (s: Subst) (env: InferenceEnv) =
         if Map.isEmpty s then env
         else
-            { env with
-                Schemes = env.Schemes |> Map.map (fun _ scheme -> applyScheme s scheme)
+            let updated =
+                env.OpenSchemes |> Map.fold (fun (state: InferenceEnv) name scheme ->
+                    state.BindScheme(name, applyScheme s scheme)) env
+            { updated with
                 OpaqueEffects = env.OpaqueEffects |> Map.map (fun name effect ->
                     let (Forall(variables, _)) = env.Schemes[name]
                     let substitution = variables |> List.fold (fun state variable -> Map.remove variable state) s
@@ -1253,7 +1255,7 @@ module TypeInfer =
                 let sValue = compose sRet (compose s2 s1)
                 let env1 = applyEnv sValue env
                 let scheme =
-                    generalizeValue typeDefs (effectOf valueInfo |> applyOpaqueEffect sValue) (fun inferred -> generalizeBinding scope env1.Schemes sValue explicitParameters inferred span) (applyType sValue t1)
+                    generalizeValue typeDefs (effectOf valueInfo |> applyOpaqueEffect sValue) (fun inferred -> generalizeBinding scope env1.OpenSchemes sValue explicitParameters inferred span) (applyType sValue t1)
                 let env2 = env1.AddValue(name, scheme, effectOf valueInfo |> applyOpaqueEffect sValue)
                 let s3, tBody, _ =
                     withLocalBindings telemetry [ name ] (fun () ->
@@ -1277,7 +1279,7 @@ module TypeInfer =
                 let sValue = compose sRet (compose sDiscard s1)
                 let env1 = applyEnv sValue env
                 let scheme =
-                    generalizeValue typeDefs (effectOf valueInfo |> applyOpaqueEffect sValue) (fun inferred -> generalizeBinding scope env1.Schemes sValue explicitParameters inferred span) (applyType sValue t1)
+                    generalizeValue typeDefs (effectOf valueInfo |> applyOpaqueEffect sValue) (fun inferred -> generalizeBinding scope env1.OpenSchemes sValue explicitParameters inferred span) (applyType sValue t1)
                 let env2 = env1.AddValue(name, scheme, effectOf valueInfo |> applyOpaqueEffect sValue)
                 let s2, t2, _ =
                     withLocalBindings telemetry [ name ] (fun () ->
@@ -1296,7 +1298,7 @@ module TypeInfer =
             let env2 =
                 envPatTyped
                 |> Map.fold (fun (state: InferenceEnv) name bindingType ->
-                    let scheme = generalizeValue typeDefs (effectOf valueInfo |> applyOpaqueEffect sValue) (Types.generalize env1.Schemes) bindingType
+                    let scheme = generalizeValue typeDefs (effectOf valueInfo |> applyOpaqueEffect sValue) (Types.generalize env1.OpenSchemes) bindingType
                     state.AddValue(name, scheme, effectOf valueInfo |> applyOpaqueEffect sValue)) env1
             let boundNames = envPatTyped |> Map.toList |> List.map fst
             let sBody, tBody, _ =
@@ -1349,7 +1351,7 @@ module TypeInfer =
                 foldedBindings
                 |> List.map (fun (name, (_, explicitParameters, _), _, _, bindingSpan) ->
                     let inferred = applyType sRec freshByName.[name]
-                    name, generalizeValue typeDefs groupEffect (fun typ -> generalizeBinding scope envGeneralize.Schemes sRec explicitParameters typ bindingSpan) inferred)
+                    name, generalizeValue typeDefs groupEffect (fun typ -> generalizeBinding scope envGeneralize.OpenSchemes sRec explicitParameters typ bindingSpan) inferred)
 
             let envBody =
                 schemes
@@ -1877,7 +1879,7 @@ module TypeInfer =
             |> List.choose (fun (name, signature) ->
                 signature.Payload |> Option.map (fun _ -> name, { noOpaque with FactoryDelay = Some 0 }))
             |> Map.ofList
-        let mutable env = { Schemes = initialSchemes; OpaqueEffects = constructorEffects; Frames = ResizeArray() }
+        let mutable env = { Schemes = initialSchemes; OpenSchemes = Map.filter (fun _ -> needsSubstitution) initialSchemes; OpaqueEffects = constructorEffects; Frames = ResizeArray() }
 
         let telemetry =
             if captureTelemetry then Some(createTelemetry ())
@@ -1886,7 +1888,7 @@ module TypeInfer =
         let typed = ResizeArray<TypedStmt>()
         // Subsequent top-level uses can constrain weak type variables of earlier
         // values. Preserve those resolutions in the typed program used by backends.
-        let mutable weakVariables = Types.ftvEnv env.Schemes
+        let mutable weakVariables = Types.ftvEnv env.OpenSchemes
         let mutable laterSubstitutions = emptySubst
         let remember scheme =
             weakVariables <- Set.union weakVariables (Types.ftvScheme scheme)
@@ -1950,7 +1952,7 @@ module TypeInfer =
                         let inferred = applyType s t1
                         validateMapKeyTypes typeDefs span inferred
                         let scheme =
-                            generalizeValue typeDefs (effectOf valueInfo |> applyOpaqueEffect s) (fun typ -> generalizeBinding scope env'.Schemes s explicitParameters typ span) inferred
+                            generalizeValue typeDefs (effectOf valueInfo |> applyOpaqueEffect s) (fun typ -> generalizeBinding scope env'.OpenSchemes s explicitParameters typ span) inferred
                         env <- env'.AddValue(name, remember scheme, effectOf valueInfo |> applyOpaqueEffect s)
                         typed.Add(TSLet(name, exprVal, inferred, true, isExported, span))
                     else
@@ -1970,7 +1972,7 @@ module TypeInfer =
                         let inferred = applyType s t1
                         validateMapKeyTypes typeDefs span inferred
                         let scheme =
-                            generalizeValue typeDefs (effectOf valueInfo |> applyOpaqueEffect s) (fun typ -> generalizeBinding scope env'.Schemes s explicitParameters typ span) inferred
+                            generalizeValue typeDefs (effectOf valueInfo |> applyOpaqueEffect s) (fun typ -> generalizeBinding scope env'.OpenSchemes s explicitParameters typ span) inferred
                         env <- env'.AddValue(name, remember scheme, effectOf valueInfo |> applyOpaqueEffect s)
                         typed.Add(TSLet(name, exprVal, inferred, false, isExported, span))
                 | SLetPattern(pattern, expr, isExported, span) ->
@@ -1993,7 +1995,7 @@ module TypeInfer =
                     env <-
                         typedBindings
                         |> Map.fold (fun (state: InferenceEnv) name bindingType ->
-                            let scheme = generalizeValue typeDefs (effectOf valueInfo |> applyOpaqueEffect s) (Types.generalize envBase.Schemes) bindingType
+                            let scheme = generalizeValue typeDefs (effectOf valueInfo |> applyOpaqueEffect s) (Types.generalize envBase.OpenSchemes) bindingType
                             state.AddValue(name, remember scheme, effectOf valueInfo |> applyOpaqueEffect s)) envBase
                     typed.Add(TSLetPattern(pattern, expr, typedBindings, isExported, span))
                 | SLetRecGroup(bindings, isExported, span) ->
@@ -2049,7 +2051,7 @@ module TypeInfer =
                         |> List.map (fun (name, (_, explicitParameters, _), _, _, bindingSpan) ->
                             let inferred = applyType sRec freshByName.[name]
                             validateMapKeyTypes typeDefs span inferred
-                            name, generalizeValue typeDefs groupEffect (fun typ -> generalizeBinding scope envGeneralize.Schemes sRec explicitParameters typ bindingSpan) inferred)
+                            name, generalizeValue typeDefs groupEffect (fun typ -> generalizeBinding scope envGeneralize.OpenSchemes sRec explicitParameters typ bindingSpan) inferred)
 
                     let typedBindings =
                         foldedBindings

@@ -4,6 +4,7 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Reduce type-checking time and memory use for polymorphic scripts.
 - Speed up type inference for programs with many independent functions.
 - Speed up map literals, spreads and Map.ofList in the LIR interpreter.
 - Make list indexing and List.tryItem faster in the LIR interpreter.

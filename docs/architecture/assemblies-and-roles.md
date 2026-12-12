@@ -309,3 +309,11 @@ immutable frames above the global map. Lookup starts at the innermost frame. Clo
 capture a persistent map snapshot, so a later call or loop iteration cannot change
 an escaped value. Recursive groups share a reference to their completed map. Debugger
 observations and public program state retain the existing map representation.
+
+## Inference environments
+
+Each immutable inference environment indexes the subset of schemes that may
+contain unbound type variables. Rebinding and substitution update the index
+together with the full name map, including when a closed scheme shadows an
+open one. Generalization only scans this subset. Opaque effect substitution
+remains independent because live effects can outlast a scheme substitution.
