@@ -121,3 +121,9 @@ type LexerTests () =
             | IntLit _ | FloatLit _ -> Some(t.Kind, t.Span.End.Column - t.Span.Start.Column)
             | _ -> None)
         numbers |> should equal [IntLit System.Int64.MaxValue, 19; FloatLit 1.25, 4; IntLit 2L, 1; IntLit 4L, 1]
+
+    [<Test>]
+    member _.``Keyword slices respect boundaries and case`` () =
+        let names = ["letx"; "Let"; "in"; "typeOf"; "typeof_"; "false'"; "elsewhere"; "if2"]
+        let tokens = Lexer.tokenize (String.concat " " names)
+        tokens |> List.choose (fun t -> match t.Kind with Ident name -> Some name | _ -> None) |> should equal names

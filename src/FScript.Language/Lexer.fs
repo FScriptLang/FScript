@@ -21,33 +21,41 @@ module Lexer =
         let endPos = { File = sourceName; Line = line; Column = col + length }
         { Start = startPos; End = endPos }
 
-    let private keywordToken ident =
-        match ident with
-        | "let" -> Some Let
-        | "rec" -> Some Rec
-        | "and" -> Some And
-        | "type" -> Some TokenKind.Type
-        | "typeof" -> Some TokenKind.Typeof
-        | "nameof" -> Some TokenKind.Nameof
-        | "of" -> Some TokenKind.Of
-        | "fun" -> Some Fun
-        | "match" -> Some Match
-        | "with" -> Some With
-        | "when" -> Some When
-        | "if" -> Some If
-        | "then" -> Some Then
-        | "else" -> Some Else
-        | "elif" -> Some Elif
-        | "raise" -> Some Raise
-        | "for" -> Some For
-        | "import" -> Some Import
-        | "as" -> Some As
-        | "include" -> Some Include
-        | "module" -> Some Module
-        // 'in' is intentionally not a keyword in FScript layout-style let expressions.
-        | "true" -> Some (BoolLit true)
-        | "false" -> Some (BoolLit false)
-        | _ -> None
+    // Compare the source slice before allocating a persistent identifier.
+    // "in" remains an ordinary identifier in layout-style let expressions.
+    let private keywordToken (source: string) start length =
+        let inline matches (word: string) =
+            length = word.Length &&
+#if FABLE_COMPILER
+            source.Substring(start, length) = word
+#else
+            source.AsSpan(start, length).SequenceEqual(word.AsSpan())
+#endif
+        match source[start] with
+        | 'a' when matches "and" -> ValueSome And
+        | 'a' when matches "as" -> ValueSome As
+        | 'e' when matches "elif" -> ValueSome Elif
+        | 'e' when matches "else" -> ValueSome Else
+        | 'f' when matches "false" -> ValueSome (BoolLit false)
+        | 'f' when matches "for" -> ValueSome For
+        | 'f' when matches "fun" -> ValueSome Fun
+        | 'i' when matches "if" -> ValueSome If
+        | 'i' when matches "import" -> ValueSome Import
+        | 'i' when matches "include" -> ValueSome Include
+        | 'l' when matches "let" -> ValueSome Let
+        | 'm' when matches "match" -> ValueSome Match
+        | 'm' when matches "module" -> ValueSome Module
+        | 'n' when matches "nameof" -> ValueSome TokenKind.Nameof
+        | 'o' when matches "of" -> ValueSome TokenKind.Of
+        | 'r' when matches "raise" -> ValueSome Raise
+        | 'r' when matches "rec" -> ValueSome Rec
+        | 't' when matches "then" -> ValueSome Then
+        | 't' when matches "true" -> ValueSome (BoolLit true)
+        | 't' when matches "type" -> ValueSome TokenKind.Type
+        | 't' when matches "typeof" -> ValueSome TokenKind.Typeof
+        | 'w' when matches "when" -> ValueSome When
+        | 'w' when matches "with" -> ValueSome With
+        | _ -> ValueNone
 
     let private addToken kind span (tokens: ResizeArray<Token>) =
         tokens.Add({ Kind = kind; Span = span })
@@ -306,16 +314,15 @@ module Lexer =
                     let startCol = col
                     let mutable idx = i + 1
                     while idx < src.Length && isIdentPart src.[idx] do idx <- idx + 1
-                    let ident = src.Substring(start, idx - start)
                     let span = mkSpan sourceName line startCol (idx - start)
-                    match keywordToken ident with
-                    | Some k ->
+                    match keywordToken src start (idx - start) with
+                    | ValueSome k ->
                         addToken k span tokens
                         match k with
                         | Let
                         | And -> inLetBindingHead <- true
                         | _ -> ()
-                    | None -> addToken (Ident ident) span tokens
+                    | ValueNone -> addToken (Ident(src.Substring(start, idx - start))) span tokens
                     i <- idx
                     col <- startCol + (idx - start)
                 | '-' when i + 1 < src.Length && src.[i + 1] = '>' ->

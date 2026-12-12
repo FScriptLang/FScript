@@ -4,6 +4,7 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Reduce parsing allocations for keyword-heavy scripts.
 - Speed up complementary integer filters and avoid copying their concatenated results.
 - Avoid temporary union and record allocations in compiled routing pipelines.
 - Reduce .NET compilation time for scripts with generated data and helpers.
