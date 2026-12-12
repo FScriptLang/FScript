@@ -4,6 +4,7 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Avoid temporary integer values in interpreted arithmetic and comparisons.
 - Speed up fully applied curried functions and collection folds.
 - Reduce memory use in interpreted loops, callbacks and recursive functions.
 - Speed up interpreted expressions while retaining cancellation and task scope checks.

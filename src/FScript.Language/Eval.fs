@@ -512,47 +512,38 @@ module Eval =
             if valueMatchesTypeRef typeDefs tref v then Some Map.empty else None
         | _ -> None
 
-    let private binaryOperator span op av bv =
-        let arith fInt fFloat =
-            match av, bv with
-            | VInt x, VInt y -> VInt (fInt x y)
-            | VFloat x, VFloat y -> VFloat (fFloat x y)
-            | _ -> raise (EvalException { Message = "Numeric operands required"; Span = span })
+    let private integerOperator op (x: int64) (y: int64) =
         match op with
-        | "+" -> arith ( + ) ( + )
-        | "-" -> arith ( - ) ( - )
-        | "*" -> arith ( * ) ( * )
-        | "/" ->
+        | "+" -> VInt(x + y)
+        | "-" -> VInt(x - y)
+        | "*" -> VInt(x * y)
+        | "/" -> VInt(x / y)
+        | "%" -> VInt(x % y)
+        | "=" -> VBool(x = y)
+        | "<" -> VBool(x < y)
+        | ">" -> VBool(x > y)
+        | "<=" -> VBool(x <= y)
+        | ">=" -> VBool(x >= y)
+        | _ -> invalidOp "Unknown integer operator"
+
+    let private binaryOperator span op av bv =
+        match op with
+        | "+" | "-" | "*" | "/" | "%" | "<" | ">" | "<=" | ">=" ->
             match av, bv with
-            | VInt x, VInt y -> VInt (x / y)
-            | VFloat x, VFloat y -> VFloat (x / y)
-            | _ -> raise (EvalException { Message = "Numeric operands required"; Span = span })
-        | "%" ->
-            match av, bv with
-            | VInt x, VInt y -> VInt (x % y)
-            | _ -> raise (EvalException { Message = "Integer operands required"; Span = span })
-        | "=" -> VBool (valuesEqual av bv)
-        | "<" | ">" | "<=" | ">=" ->
-            match av, bv with
-            | VInt x, VInt y ->
-                let res =
-                    match op with
-                    | "<" -> x < y
-                    | ">" -> x > y
-                    | "<=" -> x <= y
-                    | ">=" -> x >= y
-                    | _ -> false
-                VBool res
+            | VInt x, VInt y -> integerOperator op x y
+            | _ when op = "%" -> raise (EvalException { Message = "Integer operands required"; Span = span })
             | VFloat x, VFloat y ->
-                let res =
-                    match op with
-                    | "<" -> x < y
-                    | ">" -> x > y
-                    | "<=" -> x <= y
-                    | ">=" -> x >= y
-                    | _ -> false
-                VBool res
+                match op with
+                | "+" -> VFloat(x + y)
+                | "-" -> VFloat(x - y)
+                | "*" -> VFloat(x * y)
+                | "/" -> VFloat(x / y)
+                | "<" -> VBool(x < y)
+                | ">" -> VBool(x > y)
+                | "<=" -> VBool(x <= y)
+                | _ -> VBool(x >= y)
             | _ -> raise (EvalException { Message = "Numeric operands required"; Span = span })
+        | "=" -> VBool (valuesEqual av bv)
         | "&&" | "||" ->
             match av, bv with
             | VBool x, VBool y ->
@@ -1101,6 +1092,13 @@ module Eval =
                 | VBool _ -> return second
                 | _ -> return raise (EvalException { Message = "Boolean operands required"; Span = span })
             | _ -> return raise (EvalException { Message = "Boolean operands required"; Span = span })
+        | EBinOp((("+" | "-" | "*" | "/" | "%" | "=" | "<" | ">" | "<=" | ">=") as op), left, ELiteral(LInt number, _), span)
+            when not (tracing runtime) ->
+            let! value = evalExpr runtime typeDefs env left
+            checkRuntime runtime
+            match value with
+            | VInt x -> return integerOperator op x number
+            | _ -> return binaryOperator span op value (VInt number)
         | ECons(a, b, span) | EAppend(a, b, span) | EBinOp(_, a, b, span) ->
             let! av = evalExpr runtime typeDefs env a
             let! bv = evalExpr runtime typeDefs env b

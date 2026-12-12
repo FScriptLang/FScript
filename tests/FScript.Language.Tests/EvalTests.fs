@@ -689,3 +689,8 @@ type EvalTests () =
             run ()
             Assert.Fail("Expected an evaluation failure")
         with EvalException error -> Assert.That(error.Message, Is.EqualTo("first"))
+
+    [<Test>]
+    member _.``Integer literal operations agree with variable operands`` () =
+        for op in ["+"; "-"; "*"; "/"; "%"; "="; "<"; ">"; "<="; ">="] do
+            Helpers.eval $"let x = 7\nlet y = 2\n(x {op} 2) = (x {op} y)" |> assertBool true
