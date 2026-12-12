@@ -388,12 +388,6 @@ module LirInterpreter =
         run plan value Map.empty
 
     let rec private evaluate environment (expression: Lir.Expression) =
-        let binary work =
-            match expression.Node with
-            | Lir.Operation(_, [ left; right ]) ->
-                evaluate environment left
-                |> Result.bind (fun leftValue -> evaluate environment right |> Result.bind (work leftValue))
-            | _ -> fail "FSI3002" expression.Span "Invalid primitive arity."
         match expression.Node with
         | Lir.Constant value ->
             Ok(constantValue value)
@@ -440,32 +434,38 @@ module LirInterpreter =
                     evaluate environment right
                     |> Result.bind (function VBool value -> Ok(VBool value) | _ -> fail "FSI3006" expression.Span "Primitive operands do not match their LIR operation.")
                 | _ -> fail "FSI3006" expression.Span "Primitive operands do not match their LIR operation.")
-        | Lir.Operation(op, _) ->
-            binary (fun left right ->
-                match op, left, right with
-                | (Lir.IntAdd | Lir.NumericAdd), VInt a, VInt b -> Ok(VInt(a + b))
-                | (Lir.FloatAdd | Lir.NumericAdd), VFloat a, VFloat b -> Ok(VFloat(a + b))
-                | (Lir.IntSubtract | Lir.NumericSubtract), VInt a, VInt b -> Ok(VInt(a - b))
-                | (Lir.FloatSubtract | Lir.NumericSubtract), VFloat a, VFloat b -> Ok(VFloat(a - b))
-                | (Lir.IntMultiply | Lir.NumericMultiply), VInt a, VInt b -> Ok(VInt(a * b))
-                | (Lir.FloatMultiply | Lir.NumericMultiply), VFloat a, VFloat b -> Ok(VFloat(a * b))
-                | (Lir.IntDivide | Lir.NumericDivide), VInt _, VInt 0L -> fail "FSI3005" expression.Span "Division by zero."
-                | (Lir.IntDivide | Lir.NumericDivide), VInt a, VInt b -> Ok(VInt(a / b))
-                | (Lir.FloatDivide | Lir.NumericDivide), VFloat a, VFloat b -> Ok(VFloat(a / b))
-                | Lir.IntRemainder, VInt _, VInt 0L -> fail "FSI3005" expression.Span "Division by zero."
-                | Lir.IntRemainder, VInt a, VInt b -> Ok(VInt(a % b))
-                | Lir.StructuralEqual, a, b -> Ok(VBool(equal a b))
-                | Lir.NumericLessThan, VInt a, VInt b -> Ok(VBool(a < b))
-                | Lir.NumericLessThan, VFloat a, VFloat b -> Ok(VBool(a < b))
-                | Lir.NumericGreaterThan, VInt a, VInt b -> Ok(VBool(a > b))
-                | Lir.NumericGreaterThan, VFloat a, VFloat b -> Ok(VBool(a > b))
-                | Lir.NumericLessThanOrEqual, VInt a, VInt b -> Ok(VBool(a <= b))
-                | Lir.NumericLessThanOrEqual, VFloat a, VFloat b -> Ok(VBool(a <= b))
-                | Lir.NumericGreaterThanOrEqual, VInt a, VInt b -> Ok(VBool(a >= b))
-                | Lir.NumericGreaterThanOrEqual, VFloat a, VFloat b -> Ok(VBool(a >= b))
-                | Lir.BooleanAnd, VBool a, VBool b -> Ok(VBool(a && b))
-                | Lir.BooleanOr, VBool a, VBool b -> Ok(VBool(a || b))
-                | _ -> fail "FSI3006" expression.Span "Primitive operands do not match their LIR operation.")
+        | Lir.Operation(op, [leftExpr;rightExpr]) ->
+            match evaluate environment leftExpr with
+            | Error errors -> Error errors
+            | Ok left ->
+                match evaluate environment rightExpr with
+                | Error errors -> Error errors
+                | Ok right ->
+                    match op, left, right with
+                    | (Lir.IntAdd | Lir.NumericAdd), VInt a, VInt b -> Ok(VInt(a + b))
+                    | (Lir.FloatAdd | Lir.NumericAdd), VFloat a, VFloat b -> Ok(VFloat(a + b))
+                    | (Lir.IntSubtract | Lir.NumericSubtract), VInt a, VInt b -> Ok(VInt(a - b))
+                    | (Lir.FloatSubtract | Lir.NumericSubtract), VFloat a, VFloat b -> Ok(VFloat(a - b))
+                    | (Lir.IntMultiply | Lir.NumericMultiply), VInt a, VInt b -> Ok(VInt(a * b))
+                    | (Lir.FloatMultiply | Lir.NumericMultiply), VFloat a, VFloat b -> Ok(VFloat(a * b))
+                    | (Lir.IntDivide | Lir.NumericDivide), VInt _, VInt 0L -> fail "FSI3005" expression.Span "Division by zero."
+                    | (Lir.IntDivide | Lir.NumericDivide), VInt a, VInt b -> Ok(VInt(a / b))
+                    | (Lir.FloatDivide | Lir.NumericDivide), VFloat a, VFloat b -> Ok(VFloat(a / b))
+                    | Lir.IntRemainder, VInt _, VInt 0L -> fail "FSI3005" expression.Span "Division by zero."
+                    | Lir.IntRemainder, VInt a, VInt b -> Ok(VInt(a % b))
+                    | Lir.StructuralEqual, a, b -> Ok(VBool(equal a b))
+                    | Lir.NumericLessThan, VInt a, VInt b -> Ok(VBool(a < b))
+                    | Lir.NumericLessThan, VFloat a, VFloat b -> Ok(VBool(a < b))
+                    | Lir.NumericGreaterThan, VInt a, VInt b -> Ok(VBool(a > b))
+                    | Lir.NumericGreaterThan, VFloat a, VFloat b -> Ok(VBool(a > b))
+                    | Lir.NumericLessThanOrEqual, VInt a, VInt b -> Ok(VBool(a <= b))
+                    | Lir.NumericLessThanOrEqual, VFloat a, VFloat b -> Ok(VBool(a <= b))
+                    | Lir.NumericGreaterThanOrEqual, VInt a, VInt b -> Ok(VBool(a >= b))
+                    | Lir.NumericGreaterThanOrEqual, VFloat a, VFloat b -> Ok(VBool(a >= b))
+                    | Lir.BooleanAnd, VBool a, VBool b -> Ok(VBool(a && b))
+                    | Lir.BooleanOr, VBool a, VBool b -> Ok(VBool(a || b))
+                    | _ -> fail "FSI3006" expression.Span "Primitive operands do not match their LIR operation."
+        | Lir.Operation _ -> fail "FSI3002" expression.Span "Invalid primitive arity."
         | Lir.Tuple items -> evaluateMany environment items |> Result.map VTuple
         | Lir.List items -> evaluateMany environment items |> Result.map VList
         | Lir.Record fields ->

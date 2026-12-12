@@ -407,14 +407,14 @@ type LirInterpreterTests() =
             | Ok _ -> Assert.Fail("Expected the first top-level expression to fail")
             | Error diagnostics -> Assert.That(diagnostics.Message, Is.EqualTo("first"))
 
-    [<Test>]
-    member _.``Stops evaluating expression children after the first failure`` () =
-        let source = "(raise \"first\", raise \"second\")"
+    [<TestCase("(raise \"first\", raise \"second\")")>]
+    [<TestCase("(raise \"first\") + (if true then raise \"second\" else 1)")>]
+    member _.``Stops evaluating expression children after the first failure`` (source: string) =
         match Compiler.compile { Program = Parser.parseProgram source; Externs = [] } with
         | Error diagnostics -> Assert.Fail(errorText diagnostics)
         | Ok compiled ->
             match LirInterpreter.execute { ScriptName = None; Arguments = [] } compiled.Lir with
-            | Ok _ -> Assert.Fail("Expected tuple evaluation to fail")
+            | Ok _ -> Assert.Fail("Expected evaluation to fail")
             | Error diagnostic -> Assert.That(diagnostic.Message, Is.EqualTo("first"))
 
     [<Test>]
