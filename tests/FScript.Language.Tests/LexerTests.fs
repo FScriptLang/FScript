@@ -112,3 +112,12 @@ type LexerTests () =
         let src = "let run =\n    let x = 1\n  let y = 2"
         let act () = Lexer.tokenize src |> ignore
         act |> should throw typeof<ParseException>
+
+    [<Test>]
+    member _.``Numeric spans stop before ranges and adjacent syntax`` () =
+        let tokens = Lexer.tokenize "[9223372036854775807; 1.25; 2..4]"
+        let numbers = tokens |> List.choose (fun t ->
+            match t.Kind with
+            | IntLit _ | FloatLit _ -> Some(t.Kind, t.Span.End.Column - t.Span.Start.Column)
+            | _ -> None)
+        numbers |> should equal [IntLit System.Int64.MaxValue, 19; FloatLit 1.25, 4; IntLit 2L, 1; IntLit 4L, 1]

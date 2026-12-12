@@ -6,11 +6,14 @@ module Lexer =
     let private isIdentStart c = Char.IsLetter c || c = '_'
     let private isIdentPart c = Char.IsLetterOrDigit c || c = '_' || c = '\''
 
-    let private parseFloatLiteral (text: string) =
+    let private numberToken (source: string) start length hasDot =
 #if FABLE_COMPILER
-        Double.Parse(text)
+        let text = source.Substring(start, length)
+        if hasDot then FloatLit(Double.Parse text) else IntLit(Int64.Parse text)
 #else
-        Double.Parse(text, Globalization.CultureInfo.InvariantCulture)
+        let text = source.AsSpan(start, length)
+        if hasDot then FloatLit(Double.Parse(text, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture))
+        else IntLit(Int64.Parse text)
 #endif
 
     let private mkSpan sourceName line col length =
@@ -163,7 +166,8 @@ module Lexer =
         raw, idx, cLine, cCol
 
     let private tokenizeCore (sourceName: string option) (startLine: int) (startColumn: int) (src: string) =
-        let tokens = ResizeArray<Token>()
+        // Bound the initial reservation for comment-heavy files and long strings.
+        let tokens = ResizeArray<Token>(min 16384 (src.Length / 3))
         let indentStack = ResizeArray<int>()
         indentStack.Add(0)
 
@@ -286,12 +290,8 @@ module Lexer =
                             idx <- idx + 1
                         else
                             idx <- idx + 1
-                    let text = src.Substring(start, idx - start)
-                    let span = mkSpan sourceName line startCol (idx - start)
-                    if hasDot then
-                        addToken (FloatLit (parseFloatLiteral text)) span tokens
-                    else
-                        addToken (IntLit (Int64.Parse(text))) span tokens
+                    let length = idx - start
+                    addToken (numberToken src start length hasDot) (mkSpan sourceName line startCol length) tokens
                     i <- idx
                     col <- startCol + (idx - start)
                 | '\'' when i + 1 < src.Length && isIdentStart src.[i + 1] ->
