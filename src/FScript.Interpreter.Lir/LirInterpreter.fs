@@ -182,6 +182,10 @@ module LirInterpreter =
         | :? System.ArgumentException as error -> fail "FSI3022" span error.Message
         | :? System.OverflowException -> fail "FSI3022" span "Integer overflow."
 
+    let private tryItem index values =
+        if index < 0L || index > int64 System.Int32.MaxValue then None
+        else List.tryItem (int index) values
+
     let private invokeIntrinsic apply span name arguments =
         let unsupported () = fail "FSI3020" span $"Intrinsic '{name}' is not yet executable in LIR."
         let expectBool = function Ok(VBool value) -> Ok value | Ok _ -> fail "FSI3022" span $"Intrinsic '{name}' callback must return bool." | Error errors -> Error errors
@@ -259,7 +263,7 @@ module LirInterpreter =
         | "List.tryGet", [ callback; VList values ] ->
             let rec loop index = function [] -> Ok(VOption None) | value :: rest -> apply callback value |> expectBool |> Result.bind (fun found -> if found then Ok(VOption(Some(VInt index))) else loop (index + 1L) rest)
             loop 0L values
-        | "List.tryItem", [ VInt index; VList values ] -> if index < 0L || index >= int64 values.Length then Ok(VOption None) else Ok(VOption(Some values.[int index]))
+        | "List.tryItem", [ VInt index; VList values ] -> Ok(VOption(tryItem index values))
         | "List.tryHead", [ VList values ] -> Ok(VOption(List.tryHead values))
         | "List.tail", [ VList(_ :: tail) ] -> Ok(VList tail)
         | "List.tail", [ VList [] ] -> fail "FSI3022" span "List.tail expects a non-empty list."
@@ -564,8 +568,7 @@ module LirInterpreter =
                 |> Result.bind (fun indexValue ->
                     match targetValue, indexValue with
                     | VList values, VInt position ->
-                        if position < 0L || position >= int64 values.Length then Ok(VOption None)
-                        else Ok(VOption(Some values.[int position]))
+                        Ok(VOption(tryItem position values))
                     | VMap entries, key -> Ok(VOption(entries |> List.tryPick (fun (itemKey, value) -> if equal itemKey key then Some value else None)))
                     | _ -> fail "FSI3016" expression.Span "Index access requires a list and integer index."))
         | Lir.Interpolate parts ->

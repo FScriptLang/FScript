@@ -4,6 +4,7 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Make list indexing and List.tryItem faster in the LIR interpreter.
 - Reduce allocations for arithmetic in the LIR interpreter.
 - Avoid temporary integer values in interpreted arithmetic and comparisons.
 - Speed up fully applied curried functions and collection folds.

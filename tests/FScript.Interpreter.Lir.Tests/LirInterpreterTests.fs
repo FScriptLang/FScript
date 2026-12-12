@@ -252,6 +252,9 @@ type LirInterpreterTests() =
     member _.``Executes ranges indexing updates and interpolation`` () =
         let cases =
             [ "[1..3]", LirValue.VList [ LirValue.VInt 1L; LirValue.VInt 2L; LirValue.VInt 3L ]
+              "List.tryItem 4294967296 [1; 2]", LirValue.VOption None
+              "[1; 2][4294967297]", LirValue.VOption None
+              "List.tryItem 0 [1; 2]", LirValue.VOption(Some(LirValue.VInt 1L))
               "[1; 2][1]", LirValue.VOption(Some(LirValue.VInt 2L))
               "let value = {| Count = 1 |}\n{| value with Count = 2 |}.Count", LirValue.VInt 2L
               "$\"value {1 + 2}\"", LirValue.VString "value 3" ]
