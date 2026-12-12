@@ -4,6 +4,10 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+## [0.97]
+
+### [v0.97.0]
+
 - Avoid creating a partial function for every item in interpreted LIR list folds.
 - Reduce memory use in recursive LIR calls, local bindings and loops.
 - Reduce parsing allocations for keyword-heavy scripts.
@@ -24,6 +28,8 @@ All notable changes to FScript are documented in this file.
 - Update the runtime JSON dependency to 11.0.1 to resolve NuGet audit failures.
 - Link agent development guidance to the organization Playbook.
 - The language server is now maintained and released independently in FScriptLang/LanguageServer.
+
+**Full Changelog**: https://github.com/FScriptLang/FScript/compare/v0.96.1...v0.97.0
 
 ## [0.96]
 
