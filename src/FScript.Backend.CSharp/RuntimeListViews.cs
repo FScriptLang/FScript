@@ -13,7 +13,7 @@ internal readonly struct ListView<T> : IReadOnlyList<T>, ICollection<T>
     public int Count => Length;
     public long LongLength => Length;
     public ListView(T[] buffer) { _buffer=buffer; _offset=0; Length=buffer.Length; }
-    private ListView(T[] buffer, int offset, int length) { _buffer=buffer; _offset=offset; Length=length; }
+    internal ListView(T[] buffer, int offset, int length) { _buffer=buffer; _offset=offset; Length=length; }
     public T this[int index] => this[(long)index];
     public T this[long index] => index>=0 && index<Length ? _buffer![_offset+(int)index] : throw new IndexOutOfRangeException();
     internal T[] Buffer => _buffer ?? Array.Empty<T>();
@@ -58,6 +58,27 @@ internal static partial class FsRuntime
 {
     internal static T[] ListBuffer<T>(ListView<T> values) => values.Buffer;
     internal static int ListOffset<T>(ListView<T> values) => values.Offset;
+    // Two disjoint views share one exact-sized buffer. An immediate append
+    // can consume that buffer directly, without copying either partition.
+    internal static long[] Partition(ListView<long> source, long pivot, bool reverse,
+                                     out ListView<long> less, out ListView<long> rest)
+    {
+        ReadOnlySpan<long> items = source.Buffer.AsSpan(source.Offset, source.Length);
+        int count = 0;
+        foreach (long item in items) if (item < pivot) count++;
+        var buffer = items.Length == 0 ? Array.Empty<long>() : new long[items.Length];
+        int i = reverse ? items.Length - count : 0;
+        int j = reverse ? 0 : count;
+        less = new ListView<long>(buffer, i, count);
+        rest = new ListView<long>(buffer, j, items.Length - count);
+        foreach (long item in items)
+        {
+            if (item < pivot) buffer[i++] = item;
+            else buffer[j++] = item;
+        }
+        return buffer;
+    }
+
     // Compact selection masks preserve predicate order and avoid growing element buffers.
     public static T[] Filter<T>(Func<T,bool> predicate,ListView<T> source)
     {

@@ -684,6 +684,39 @@ module CSharpBackend =
             match fn.Body.Node with
             | Lir.MakeClosure(next,_) when not (Set.contains next seen) -> fn :: functionChain (Set.add id seen) next
             | _ -> [fn]
+        // Prove complementarity from two primitive integer comparisons. No
+        // arbitrary predicate, floating-point comparison or computed input is
+        // eligible, so the two traversals have no effects to reorder.
+        let integerFilter (expr: Lir.Expression) =
+            match expr.Node with
+            | Lir.PipeClosure({Node=Lir.Load source;Type=TList TInt},
+                              {Node=Lir.CallClosure({Node=Lir.Intrinsic "List.filter"}, {Node=Lir.MakeClosure(id,_)})})
+            | Lir.CallClosure({Node=Lir.CallClosure({Node=Lir.Intrinsic "List.filter"}, {Node=Lir.MakeClosure(id,_)})},
+                              {Node=Lir.Load source;Type=TList TInt}) ->
+                let fn = functions.[id]
+                match fn.Body.Node with
+                | Lir.Operation(op, [{Node=Lir.Load item; Type=TInt}; {Node=Lir.Load pivot; Type=TInt}])
+                    when item = fn.Parameter && pivot <> item -> Some(source, pivot, op)
+                | _ -> None
+            | _ -> None
+        let complementary left right =
+            match integerFilter left, integerFilter right with
+            | Some(source,pivot,first), Some(other,limit,second) when source=other && pivot=limit ->
+                match first, second with
+                | Lir.NumericLessThan, Lir.NumericGreaterThanOrEqual -> Some(source,pivot,false)
+                | Lir.NumericGreaterThanOrEqual, Lir.NumericLessThan -> Some(source,pivot,true)
+                | _ -> None
+            | _ -> None
+        let (|Partition|_|) = function
+            | Lir.Let(a,_,false,left,{Node=Lir.Let(b,_,false,right,body)}) ->
+                complementary left right |> Option.map (fun (source,pivot,reverse) ->
+                    if reverse then source,pivot,b,a,body else source,pivot,a,b,body)
+            | _ -> None
+        let (|PartitionAppend|_|) = function
+            | Lir.Append(left,right) -> complementary left right
+            | _ -> None
+        let partitionCall source pivot less rest =
+            $"FsRuntime.Partition({sym source}, {sym pivot}, false, out var {sym less}, out var {sym rest});"
         let rec expression (value: Lir.Expression) =
             let emit = expression
             let directApplication () =
@@ -886,6 +919,9 @@ module CSharpBackend =
                         let itemType=match value.Type with TList t -> t | _ -> head.Type
                         if assemblyMode then $"FsRuntime.ConsView<{csType itemType}>({coerce head.Type itemType (emit head)}, {coerce tail.Type value.Type (emit tail)})"
                         else $"new[] {{ {coerce head.Type itemType (emit head)} }}.Concat({coerce tail.Type value.Type (emit tail)}).ToArray()"
+                    | PartitionAppend(source,pivot,reverse) when assemblyMode ->
+                        let reversed = if reverse then "true" else "false"
+                        $"FsRuntime.Partition({sym source}, {sym pivot}, {reversed}, out _, out _)"
                     | Lir.Append(a,b) ->
                         let itemType=match value.Type with TList t -> t | _ -> invalidOp "Expected appended list."
                         if assemblyMode then
@@ -893,6 +929,9 @@ module CSharpBackend =
                             | Lir.List [item] -> $"FsRuntime.AppendItemView<{csType itemType}>({coerce a.Type value.Type (emit a)}, {coerce item.Type itemType (emit item)})"
                             | _ -> $"FsRuntime.AppendView<{csType itemType}>({coerce a.Type value.Type (emit a)}, {coerce b.Type value.Type (emit b)})"
                         else $"({coerce a.Type value.Type (emit a)}).Concat({coerce b.Type value.Type (emit b)}).ToArray()"
+                    | Partition(source,pivot,less,rest,body) when assemblyMode ->
+                        let result = within [less;rest] (fun () -> coerce body.Type value.Type (emit body))
+                        wrap (nativeType value.Type) $"{partitionCall source pivot less rest} return {result};"
                     | Lir.Let(id,_,recursive,binding,body) ->
                         let result=within [id] (fun () -> if assemblyMode then coerce body.Type value.Type (emit body) else emit body)
                         let bindingCode=if recursive then within [id] (fun () -> emit binding) else emit binding
@@ -1305,6 +1344,9 @@ module CSharpBackend =
                     String.concat space (setup @ assign @ ["continue;"])
                 else
                     match value.Node with
+                    | Partition(source,pivot,less,rest,body) ->
+                        let bodyCode = within [less;rest] (fun () -> emitReturn body)
+                        $"{{ {partitionCall source pivot less rest} {bodyCode} }}"
                     | Lir.Let(id,_,false,binding,body) ->
                         let bindingCode=expression binding
                         let bodyCode=within [id] (fun () -> emitReturn body)

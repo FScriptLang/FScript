@@ -1107,6 +1107,22 @@ let readString json : string option = Json.deserialize json
             Assert.That(output.ToString(),Is.EqualTo(String.concat Environment.NewLine [for n in 1..65 -> string n]+Environment.NewLine))
         finally Console.SetOut original
 
+    [<TestCase(false)>]
+    [<TestCase(true)>]
+    member _.``Complementary integer filters partition a tail stably in either order`` (reverse: bool) =
+        let low = "let low = xs |> List.filter (fun x -> x < pivot)"
+        let high = "let high = xs |> List.filter (fun x -> x >= pivot)"
+        let bindings = if reverse then [high;low] else [low;high]
+        let source = String.concat "\n    " (["[<export>] let split (pivot: int) ="; "let xs = List.tail [99; 5; 1; 4; 4; 2]"] @ bindings @ [if reverse then "high @ low" else "low @ high"])
+        let assembly = IL.load source
+        let typ = assembly.GetType("Generated.Program") |> nonNull
+        let split = ((typ.GetProperty("v_split") |> nonNull).GetValue(null) |> nonNull) :?> Func<int64,int64 array>
+        for pivot in [Int64.MinValue; 4L; Int64.MaxValue] do
+            let low, high = Array.partition (fun x -> x < pivot) [|5L; 1L; 4L; 4L; 2L|]
+            Assert.That(split.Invoke pivot, Is.EqualTo(if reverse then Array.append high low else Array.append low high))
+        let runtime = assembly.GetType("Generated.FsRuntime") |> nonNull
+        Assert.That(runtime.GetMethod("Partition", BindingFlags.NonPublic ||| BindingFlags.Static), Is.Not.Null)
+
     [<Test>]
     member _.``Materialized native filter allocates only mask and exact output`` () =
         let assembly=IL.load "let values=[1..512]\n[<export>] let select (seed:int)=List.filter (fun n -> n%2=seed) values"

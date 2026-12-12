@@ -268,3 +268,12 @@ keeps payload evaluation inside its original branch, crosses only eager position
 with inert preceding operands, and rejects remaining references to the original
 union value, including closure captures. Record elimination can then simplify the
 payload fields. Exported representations are unchanged.
+
+### Complementary integer filters
+
+Native .NET function bodies recognize adjacent filters on the same integer list
+when their callbacks compare the item against the same captured integer using
+`<` and `>=`. The runtime counts the smaller items, then fills disjoint views
+of one exact-sized array in source order using the input view offset. An
+immediate append can use the entire array directly. Other predicates, including
+floating-point comparisons and effectful calls, retain independent filters.
