@@ -1018,3 +1018,12 @@ type TypeInferenceTests () =
         match Helpers.infer source |> List.last with
         | TypeInfer.TSExpr expression -> Assert.That(expression.Type = TTuple expected, Is.True)
         | _ -> Assert.Fail("Expected a tuple expression")
+
+    [<Test>]
+    member _.``Independent lambdas preserve polymorphic forwarding in large scopes`` () =
+        let bindings = [for i in 1..400 -> $"let f{i} (x: int) = x + {i}"]
+        let source = String.concat "\n" (bindings @ ["let identity x = x"; "let forward x = identity x"; "(forward true, forward (f400 2))"])
+        let typed = Parser.parseProgram source |> TypeInfer.inferProgram
+        match List.last typed with
+        | TypeInfer.TSExpr result -> Assert.That(result.Type, Is.EqualTo(TTuple [TBool; TInt]))
+        | _ -> Assert.Fail("Expected a tuple")

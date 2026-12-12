@@ -1174,18 +1174,21 @@ module TypeInfer =
             let tArg = applyType s1 tv
             let tFun = TFun (tArg, tBody)
             let bodyEffect=effectOf bodyValue |> applyOpaqueEffect s1
-            let capturedEnv=applyEnv s1 env
-            let captured=
-                seq {
-                    for KeyValue(_,scheme) in capturedEnv.Schemes do
-                        let (Forall(_,typ))=scheme
-                        yield opaqueVariables typeDefs typ
-                    for KeyValue(_,effect) in capturedEnv.OpaqueEffects do yield effect.Live
-                } |> Seq.fold Set.union Set.empty
+            let captured =
+                if bodyEffect.Live.IsEmpty then Set.empty
+                else
+                    seq {
+                        let capturedEnv=applyEnv s1 env
+                        for KeyValue(_,scheme) in capturedEnv.Schemes do
+                            let (Forall(_,typ))=scheme
+                            yield opaqueVariables typeDefs typ
+                        for KeyValue(_,effect) in capturedEnv.OpaqueEffects do yield effect.Live
+                    } |> Seq.fold Set.union Set.empty
             let live=Set.intersect captured bodyEffect.Live
             let created=Set.difference bodyEffect.Live captured
             let latent=bodyEffect.Latent |> Map.toList |> List.map (fun (depth,variables) -> depth+1,variables) |> Map.ofList
-            let knownForwarders=capturedEnv.OpaqueEffects |> Map.toList |> List.choose (fun (name,effect) -> effect.FactoryDelay |> Option.map (fun delay -> name,delay)) |> Map.ofList |> Map.remove param.Name
+            // Substitution changes variable sets but preserves forwarding delays.
+            let knownForwarders=env.OpaqueEffects |> Map.toList |> List.choose (fun (name,effect) -> effect.FactoryDelay |> Option.map (fun delay -> name,delay)) |> Map.ofList |> Map.remove param.Name
             let effect={Live=live;Latent=(if created.IsEmpty then latent else Map.add 1 created latent);FactoryDelay=factoryDelay knownForwarders body}
             s1,tFun,asTyped telemetry expr tFun |> withOpaqueEffect effect
         | EApply (fn, arg, span) ->
