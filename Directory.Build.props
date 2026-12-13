@@ -2,10 +2,9 @@
   <PropertyGroup>
     <FScriptExtensibilityProject>$(MSBuildThisFileDirectory)../FScript.Extensibility/src/FScript.Extensibility/FScript.Extensibility.fsproj</FScriptExtensibilityProject>
     <UseLocalFScriptExtensibility Condition="'$(UseLocalFScriptExtensibility)' == ''">false</UseLocalFScriptExtensibility>
-    <FScriptExtensibilityVersion>3.0.0</FScriptExtensibilityVersion>
+    <FScriptExtensibilityVersion>3.0.1</FScriptExtensibilityVersion>
     <TargetFramework>net11.0</TargetFramework>
-    <!-- Keep the assembly version used by the published FScript.Extensibility SDK. -->
-    <FSharpCoreImplicitPackageVersion>10.1.404</FSharpCoreImplicitPackageVersion>
+    <TargetLatestRuntimePatch>true</TargetLatestRuntimePatch>
     <LangVersion>preview</LangVersion>
     <Deterministic>false</Deterministic>
     <IsPackable>false</IsPackable>

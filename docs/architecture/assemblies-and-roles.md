@@ -225,7 +225,7 @@ The independent LanguageServer tag workflow versions only server-owned assemblie
 
 ## Independent extension SDK
 
-`FScript.Extensibility.dll` belongs to its own sibling repository and NuGet release lifecycle. Extension assemblies reference `MagnusOpera.FScript.Extensibility` without Language or Runtime. Attributes, CLR projection helpers, SDK descriptors, type schemes, values, and opaque callable/task interfaces live there. Public record and union shapes are frozen within 3.x; its unsigned assembly version stays `3.0.0.0`.
+`FScript.Extensibility.dll` belongs to its own sibling repository and NuGet release lifecycle. FScript uses SDK 3.0.1 so the SDK and the host reference the same FSharp.Core 11 assembly identity during Roslyn compilation. Extension assemblies reference `MagnusOpera.FScript.Extensibility` without Language or Runtime. Attributes, CLR projection helpers, SDK descriptors, type schemes, values, and opaque callable/task interfaces live there. Public record and union shapes are frozen within 3.x; its unsigned assembly version stays `3.0.0.0`.
 
 Runtime depends on the SDK and translates registrations through `ExtensionBridge.toLanguageRegistration`. The bridge transports generic opaque metadata and exposes library asynchronous I/O without worker scheduling. Task spawning and awaiting remain script operations; Mailbox workers stay private to Runtime. Language retains its native inference types and values and has no SDK dependency, including in Fable builds. Providers receive SDK `HostContext` with adapted default functions. Configured loading still merges registrations atomically and performs native validation before analysis or evaluation.
 

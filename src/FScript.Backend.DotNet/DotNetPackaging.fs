@@ -66,7 +66,7 @@ module internal DotNetPackaging =
                     else ""
                 let project= $"""<Project Sdk="Microsoft.NET.Sdk">
       <PropertyGroup>
-        <TargetFramework>net11.0</TargetFramework><OutputType>Exe</OutputType>
+        <TargetFramework>net11.0</TargetFramework><TargetLatestRuntimePatch>true</TargetLatestRuntimePatch><OutputType>Exe</OutputType>
         <AssemblyName>{xml options.AssemblyName}</AssemblyName><RuntimeIdentifier>{xml executable.RuntimeIdentifier}</RuntimeIdentifier>
         <SelfContained>true</SelfContained><UseAppHost>true</UseAppHost>
         <PublishSingleFile>{bundle}</PublishSingleFile><IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>

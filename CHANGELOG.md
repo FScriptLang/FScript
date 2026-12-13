@@ -4,6 +4,8 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Update FScript to .NET SDK 11.0.101 and runtime 11.0.1 with FSharp.Core 11.0.102 and FScript.Extensibility 3.0.1.
+
 ## [0.97]
 
 ### [v0.97.0]

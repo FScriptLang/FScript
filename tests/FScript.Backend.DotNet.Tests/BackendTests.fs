@@ -796,6 +796,14 @@ let readString json : string option = Json.deserialize json
         finally File.Delete renamed
 
     [<Test>]
+    member _.``Console output requests the patched .NET 11 runtime`` () =
+        let files = Harness.generate { Harness.options with OutputKind = ConsoleApplication } (Harness.compile "42")
+        let config = files |> List.find (fun file -> file.RelativePath = "CompiledScript.runtimeconfig.json")
+        use json = Text.Json.JsonDocument.Parse(ReadOnlyMemory<byte>(config.Content))
+        let framework = json.RootElement.GetProperty("runtimeOptions").GetProperty("framework")
+        Assert.That(framework.GetProperty("version").GetString(), Is.EqualTo("11.0.1"))
+
+    [<Test>]
     member _.``CSharp projects compile independently`` () =
         let source=Harness.compile "[1..3] |> List.map (fun n -> n+1)"
         let files=match CSharpBackend.generate {Namespace="Generated"; ClassName="Program"; References=[]} source with Ok f -> f | Error e -> failwith (String.concat "; " (e |> List.map _.Message))
