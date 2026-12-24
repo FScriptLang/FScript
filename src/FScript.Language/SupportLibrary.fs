@@ -11,6 +11,7 @@ module SupportLibrary =
     let signatures : (string * Scheme * string list) list =
         [
           "String.compare", Forall([], fn [TString; TString] TInt), ["left"; "right"]
+          "Int.mod", Forall([], fn [TInt; TInt] (TTuple [TInt; TInt])), ["dividend";"divisor"]
           "Int.abs", Forall([], TFun(TInt, TInt)), ["value"]
           "Int.sign", Forall([], TFun(TInt, TInt)), ["value"]
           "Int.min", Forall([], fn [TInt; TInt] TInt), ["left";"right"]
@@ -231,6 +232,10 @@ module SupportLibrary =
     let invokeScalar name arguments =
         match name,arguments with
         | "String.compare", [VString left;VString right] -> VInt(int64 (System.Math.Sign(System.String.CompareOrdinal(left,right))))
+        | "Int.mod", [ VInt x; VInt y ] ->
+            if y = 0L then invalidArg "divisor" "Division by zero."
+            if x = System.Int64.MinValue && y = -1L then invalidArg "dividend" "Integer overflow."
+            VTuple [VInt(x / y); VInt(x % y)]
         | "Int.abs", [ VInt x ] ->
             if x = System.Int64.MinValue then invalidArg "value" "Integer overflow."
             VInt(abs x)

@@ -193,6 +193,10 @@ let valueOr<'err, 'ok> (fallback: 'ok) (result: Outcome<Box<'ok>, 'err>) : 'ok =
                 ((programType.GetMethod("FormatResult") |> nonNull).Invoke(null, [|value|]) |> nonNull) :?> string
         Assert.That(result, Is.EqualTo(Harness.legacy source))
 
+    [<TestCase(true, "Int.mod 1 0", typeof<DivideByZeroException>)>]
+    [<TestCase(false, "Int.mod 1 0", typeof<DivideByZeroException>)>]
+    [<TestCase(true, "Int.mod (-$8000000000000000) (-1)", typeof<OverflowException>)>]
+    [<TestCase(false, "Int.mod (-$8000000000000000) (-1)", typeof<OverflowException>)>]
     [<TestCase(true, "let zero = 2 - 2\n42 / zero", typeof<DivideByZeroException>)>]
     [<TestCase(false, "let zero = 2 - 2\n42 / zero", typeof<DivideByZeroException>)>]
     [<TestCase(true, "let minimum = 9223372036854775807 + 1\nminimum % (0 - 1)", typeof<OverflowException>)>]

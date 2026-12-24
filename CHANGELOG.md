@@ -4,6 +4,9 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Write hexadecimal integers with `$` and group decimal or hexadecimal digits with underscores, as in `1_000_000` and `$FF_FF`.
+- Get both quotient and remainder with `Int.mod`, or keep using `%` for the remainder alone.
+
 ## [0.98]
 
 ### [v0.98.1]

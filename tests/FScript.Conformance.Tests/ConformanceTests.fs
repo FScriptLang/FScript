@@ -159,6 +159,8 @@ type ConformanceTests() =
 
     [<TestCase("raise \"boom\"")>]
     [<TestCase("match 1 with | 2 -> 0 | _ -> raise \"no match\"")>]
+    [<TestCase("Int.mod 1 0")>]
+    [<TestCase("Int.mod (-$8000000000000000) (-1)")>]
     [<TestCase("1 / 0")>]
     [<TestCase("List.tail []")>]
     member _.``Failure categories conform`` (source: string) =

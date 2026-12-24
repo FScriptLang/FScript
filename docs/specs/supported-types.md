@@ -10,6 +10,8 @@ This document specifies the value and type system used by the interpreter.
 - `bool`
 - `string`
 
+Integer literals range from `-$8000000000000000` to `$7FFFFFFFFFFFFFFF` inclusive in either base. Negative values require a minus sign. Positive magnitudes above the maximum are parse errors, including `$FFFFFFFFFFFFFFFF`. [Integer literal syntax](syntax-and-indentation.md#integer-literals) does not change string parsing.
+
 ## Bounded integers
 
 ```fsharp

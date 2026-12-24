@@ -6,15 +6,37 @@ module Lexer =
     let private isIdentStart c = Char.IsLetter c || c = '_'
     let private isIdentPart c = Char.IsLetterOrDigit c || c = '_' || c = '\''
 
-    let private numberToken (source: string) start length hasDot =
+    let private numberToken (source: string) start length span hex hasDot =
+        let invalid message = raise (ParseException { Message = message; Span = span })
+        if hasDot then
+            let text = source.Substring(start, length)
+            if text.Contains "_" then invalid "Separators are only allowed in integers"
 #if FABLE_COMPILER
-        let text = source.Substring(start, length)
-        if hasDot then FloatLit(Double.Parse text) else IntLit(Int64.Parse text)
+            FloatLit(Double.Parse text)
 #else
-        let text = source.AsSpan(start, length)
-        if hasDot then FloatLit(Double.Parse(text, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture))
-        else IntLit(Int64.Parse text)
+            FloatLit(Double.Parse(text, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture))
 #endif
+        else
+            // Accumulate the magnitude exactly, including the extra unit allowed after minus.
+            let radix = if hex then 16UL else 10UL
+            let limit = 0x8000000000000000UL
+            let mutable magnitude = 0UL
+            let mutable afterDigit = false
+            for index = start + (if hex then 1 else 0) to start + length - 1 do
+                match source.[index] with
+                | '_' when afterDigit -> afterDigit <- false
+                | c ->
+                    let digit =
+                        if c >= '0' && c <= '9' then int c - int '0'
+                        elif hex && c >= 'a' && c <= 'f' then int c - int 'a' + 10
+                        elif hex && c >= 'A' && c <= 'F' then int c - int 'A' + 10
+                        else invalid "Expected an integer digit"
+                    let value = uint64 digit
+                    if magnitude > (limit - value) / radix then invalid "Integer outside signed 64-bit bounds"
+                    magnitude <- magnitude * radix + value
+                    afterDigit <- true
+            if not afterDigit then invalid "Expected an integer digit"
+            if magnitude = limit then MinIntMagnitude else IntLit(int64 magnitude)
 
     let private mkSpan sourceName line col length =
         let startPos = { File = sourceName; Line = line; Column = col }
@@ -281,31 +303,22 @@ module Lexer =
                     i <- idx
                     line <- nline
                     col <- ncol
-                | c when Char.IsDigit c ->
+                | c when c = '$' || Char.IsDigit c ->
                     let start = i
                     let startCol = col
-                    let mutable hasDot = false
-                    let mutable idx = i
-                    while
-                        idx < src.Length
-                        && (Char.IsDigit src.[idx]
-                            || (src.[idx] = '.'
-                                && not hasDot
-                                && idx + 1 < src.Length
-                                && Char.IsDigit src.[idx + 1])) do
-                        if src.[idx] = '.' then
-                            hasDot <- true
+                    let hex = c = '$'
+                    let mutable idx = i + 1
+                    let scanDigits () =
+                        while idx < src.Length && (Char.IsDigit src.[idx] || src.[idx] = '_' || (hex && isIdentPart src.[idx])) do
                             idx <- idx + 1
-                        else
-                            idx <- idx + 1
+                    scanDigits ()
+                    let hasDot = not hex && idx + 1 < src.Length && src.[idx] = '.' && Char.IsDigit src.[idx + 1]
+                    if hasDot then
+                        idx <- idx + 1
+                        scanDigits ()
                     let length = idx - start
                     let span = mkSpan sourceName line startCol length
-                    let token =
-                        if not hasDot && length >= 19 && src.Substring(start, length).TrimStart('0') = "9223372036854775808" then
-                            MinIntMagnitude
-                        else
-                            try numberToken src start length hasDot
-                            with :? OverflowException -> raise (ParseException { Message = "Integer outside signed 64-bit bounds"; Span = span })
+                    let token = numberToken src start length span hex hasDot
                     addToken token span tokens
                     i <- idx
                     col <- startCol + (idx - start)

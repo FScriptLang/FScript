@@ -1,16 +1,16 @@
-function @0 %183 x captures=[]: 'a -> ('a -> 'a)
-  make-closure @1 captures=[183] : ('a -> 'a)
-function @1 %184 y captures=[183]: 'a -> 'a
+function @0 %184 x captures=[]: 'a -> ('a -> 'a)
+  make-closure @1 captures=[184] : ('a -> 'a)
+function @1 %185 y captures=[184]: 'a -> 'a
   operation NumericAdd : 'a
-    load %183 : 'a
     load %184 : 'a
-decl %182 add: ('a -> ('a -> 'a))
+    load %185 : 'a
+decl %183 add: ('a -> ('a -> 'a))
   make-closure @0 captures=[] : ('a -> ('a -> 'a))
-decl %185 $expression185: int
+decl %186 $expression186: int
   call-closure : int
     call-closure : (int -> int)
-      load %182 : (int -> (int -> int))
+      load %183 : (int -> (int -> int))
       const Int 1L : int
     const Int 2L : int
 entry
-  load %185 : int
+  load %186 : int

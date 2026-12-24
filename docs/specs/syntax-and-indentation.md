@@ -16,6 +16,10 @@ This document describes the concrete syntax accepted by the interpreter and the 
 
 Backend `Import` requires exactly a target module path and member name, a complete function signature, and no body. It cannot be combined with `export` and is not allowed in expression blocks. The legacy evaluator reports an explicit error if an imported function is called; compiled consumers use the retained target linkage.
 
+## Integer literals
+
+Expressions, literal patterns and range endpoints accept decimal digits or a `$` prefix followed by hexadecimal digits (case insensitive). A single underscore may separate adjacent digits in the same integer, as in `12_34_56` or `$ff_ff`. Missing digits, leading, repeated or trailing separators after the prefix, and separators in floats are invalid. The prefix `$"` still starts an interpolated string.
+
 ## Core expression forms
 - Literals: `int`, `float`, `bool`, `string`, `()`
 - Variables and function application by whitespace:

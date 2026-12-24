@@ -1,14 +1,14 @@
-decl %182 add: ('a -> ('a -> 'a))
-  lambda %183 x: 'a : ('a -> ('a -> 'a))
-    lambda %184 y: 'a : ('a -> 'a)
+decl %183 add: ('a -> ('a -> 'a))
+  lambda %184 x: 'a : ('a -> ('a -> 'a))
+    lambda %185 y: 'a : ('a -> 'a)
       primitive NumericAdd : 'a
-        ref %183 : 'a
         ref %184 : 'a
-decl %185 $expression185: int
+        ref %185 : 'a
+decl %186 $expression186: int
   apply : int
     apply : (int -> int)
-      ref %182 : (int -> (int -> int))
+      ref %183 : (int -> (int -> int))
       const int 1 : int
     const int 2 : int
 entry
-  ref %185 : int
+  ref %186 : int

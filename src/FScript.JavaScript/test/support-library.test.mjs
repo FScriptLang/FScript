@@ -15,3 +15,13 @@ for (const [name, source, expected] of core) {
 test('pure support: abs rejects int64 minimum', () => {
   assert.throws(() => run('Int.abs (0 - 9223372036854775807 - 1)'));
 });
+
+for (const source of ['$', '$_FFFF', '$1G', '1__000', '1000_', '1_0.0', '1.0_0',
+  '$8000000000000000', '$FFFFFFFFFFFFFFFF', '-$8000000000000001',
+  '9223372036854775808', '-9223372036854775809']) {
+  test(`invalid literal: ${source}`, () => assert.throws(() => run(source), {phase: 'parse'}));
+}
+
+for (const source of ['Int.mod 1 0', 'Int.mod (-$8000000000000000) (-1)']) {
+  test(source, () => assert.throws(() => run(source), /division by zero|overflow/i));
+}

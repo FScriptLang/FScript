@@ -80,3 +80,11 @@ and odd n = if n = 0 then false else even (n - 1)
 """
         Assert.That(exports |> List.map _.Name, Is.EqualTo(["even"; "odd"]))
         Assert.That(exports |> List.forall (fun exported -> match exported.Metadata with Some(VString "group") -> true | _ -> false), Is.True)
+
+    [<Test>]
+    member _.``Static export metadata supports the minimum hexadecimal integer`` () =
+        let source = "[<export(-$8000_0000_0000_0000)>] let run x = x"
+        let exported = ScriptHost.inspectSourceWithRegistration registration source |> List.exactlyOne
+        match exported.Metadata with
+        | Some(VInt n) -> Assert.That(n, Is.EqualTo(System.Int64.MinValue))
+        | _ -> Assert.Fail("Expected integer metadata")

@@ -294,6 +294,8 @@ module CSharpBackend =
             let parameters = argsOf signature
             match name, signature with
             | "String.compare", _ -> build (fun a _ -> $"((long)Math.Sign(string.CompareOrdinal({a.[0]}, {a.[1]})))")
+            | "Int.mod", _ ->
+                build (fun a r -> wrap (csType r) $"var parts=Math.DivRem({a.[0]}, {a.[1]}); return new {csType r}(parts.Quotient, parts.Remainder);")
             | "Int.abs", _ -> build (fun a r -> $"Math.Abs({a.[0]})")
             | "Int.sign", _ -> build (fun a r -> $"((long)Math.Sign({a.[0]}))")
             | "Int.min", _ -> build (fun a r -> $"Math.Min({a.[0]}, {a.[1]})")

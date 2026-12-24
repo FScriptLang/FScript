@@ -149,6 +149,7 @@ Both functions require an explicit destination. Both source and destination may 
 
 - `Int.tryParse : string -> int option`
 - `Int.toString : int -> string`
+- `Int.mod : int -> int -> (int * int)` evaluates each argument once and returns `(a / b, a % b)`. Division truncates toward zero and a nonzero remainder has the dividend’s sign. `Int.mod (-17) 5` returns `(-3, -2)`. A zero divisor or the minimum integer divided by `-1` raises a runtime error.
 
 ## Float
 - `Float.tryParse : string -> float option`

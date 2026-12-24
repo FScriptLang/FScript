@@ -1722,6 +1722,7 @@ module Parser =
                 | Minus ->
                     match stream.Next().Kind with
                     | IntLit n -> SDLiteral(LInt(-n))
+                    | MinIntMagnitude -> SDLiteral(LInt System.Int64.MinValue)
                     | FloatLit n -> SDLiteral(LFloat(-n))
                     | _ -> raise (ParseException { Message = "Expected numeric literal in static data"; Span = token.Span })
                 | LBracket -> SDList(sequence RBracket Semicolon)
