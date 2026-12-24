@@ -22,7 +22,7 @@ module Pretty =
     let rec valueToString v =
         match v with
         | VUnit -> "()"
-        | VInt i -> string i
+        | VInt i | VBounded(_, i) -> string i
         | VFloat f -> string f
         | VBool b -> if b then "true" else "false"
         | VString s -> sprintf "\"%s\"" (escapeStringLiteral s)
@@ -41,7 +41,7 @@ module Pretty =
             let mapKeyToString key =
                 match key with
                 | MKString s -> $"\"{escapeStringLiteral s}\""
-                | MKInt i -> string i
+                | MKInt i | MKBounded(_, i) -> string i
                 | MKBool b -> if b then "true" else "false"
                 | MKUnionCase (typeName, caseName) -> $"{typeName}.{caseName}"
             fields

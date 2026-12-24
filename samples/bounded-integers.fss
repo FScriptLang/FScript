@@ -1,0 +1,10 @@
+type byte = 0..255
+type color = { bank: 0..15; offset: byte }
+
+let add x y = x + y
+let pixel: color = { bank = 3; offset = 240 }
+let brighter = { pixel with offset = add pixel.offset 10 }
+
+match Int.tryConvert<0..15> brighter.offset with
+| Some bank -> Console.writeLine $"Bank {bank}"
+| None -> Console.writeLine $"Offset {brighter.offset} exceeds the bank range"

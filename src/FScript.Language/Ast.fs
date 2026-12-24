@@ -9,12 +9,14 @@ type TypeDef =
     { Name: string
       TypeParameters: string list
       IsRecursive: bool
+      Bounds: IntegerRange option
       Fields: (string * TypeRef) list
       Cases: (string * TypeRef option) list
       Import: BackendImport option
       Span: Span }
 
 and TypeRef =
+    | TRRange of IntegerRange
     | TRName of string
     | TRVariable of string
     | TRApplied of string * TypeRef list
@@ -125,6 +127,47 @@ and Stmt =
 type Program = Stmt list
 
 module Ast =
+    // Ordinary scripts can still infer literals as TInt immediately and run
+    // without collecting expression types for the evaluator.
+    let usesIntegerRanges (program: Program) =
+        let rec annotation = function
+            | TRRange _ -> true
+            | TRForall(_, t) -> Option.exists annotation t
+            | TRPostfix(t, _) -> annotation t
+            | TRMap(a,b) | TRFun(a,b) -> annotation a || annotation b
+            | TRApplied(_,ts) | TRTuple ts -> List.exists annotation ts
+            | TRRecord fields | TRStructuralRecord fields -> List.exists (snd >> annotation) fields
+            | TRName _ | TRVariable _ -> false
+        let parameter (p: Param) = Option.exists annotation p.Annotation
+        let rec expression = function
+            | ETypeApply(EFieldGet(EVar("Int",_), ("convert" | "tryConvert"),_), _, _) -> true
+            | ETypeApply(e,ts,_) -> List.exists annotation ts || expression e
+            | ELambda(p,e,_) -> parameter p || expression e
+            | ELet(_,a,b,_,t,_,_) -> Option.exists annotation t || expression a || expression b
+            | ELetRecGroup(bs,e,_) -> List.exists binding bs || expression e
+            | EMatch(e,cs,_) -> expression e || List.exists (fun (_,guard,body,_) -> Option.exists expression guard || expression body) cs
+            | EIf(c,a,b,_) -> expression c || expression a || expression b
+            | ELetPattern(_,a,b,_) | EFor(_,a,b,_) | EApply(a,b,_) | ERange(a,b,_)
+            | EIndexGet(a,b,_) | ECons(a,b,_) | EAppend(a,b,_) | EBinOp(_,a,b,_) -> expression a || expression b
+            | EParen(e,_) | ERaise(e,_) | EFieldGet(e,_,_) | ESome(e,_)
+            | EEvaluationType(e,_) | EClosureSignature(e,_) -> expression e
+            | ETuple(es,_) | EList(es,_) -> List.exists expression es
+            | ERecord(fs,_) | EStructuralRecord(fs,_) -> List.exists (snd >> expression) fs
+            | ERecordUpdate(e,fs,_) | EStructuralRecordUpdate(e,fs,_) -> expression e || List.exists (snd >> expression) fs
+            | EMap(entries,_) -> entries |> List.exists (function MEKeyValue(k,v) -> expression k || expression v | MESpread e -> expression e)
+            | EInterpolatedString(parts,_) -> parts |> List.exists (function IPExpr e -> expression e | IPText _ -> false)
+            | EUnit _ | ELiteral _ | EVar _ | ENone _ | ETypeOf _ | ENameOf _ -> false
+        and binding (_,ps,t,e,_) = List.exists parameter ps || Option.exists annotation t || expression e
+        let rec statement = function
+            | SType def -> def.Bounds.IsSome || List.exists (snd >> annotation) def.Fields || List.exists (snd >> Option.exists annotation) def.Cases
+            | SLet(n,ps,t,e,_,_,s) -> binding(n,ps,t,e,s)
+            | SLetRecGroup(bs,_,_) -> List.exists binding bs
+            | SBackendImport(_,t,_,_) -> annotation t
+            | SLetPattern(_,e,_,_) | SExpr e -> expression e
+            | SAttributed(_,s,_) -> statement s
+            | SImport _ -> false
+        List.exists statement program
+
     /// Constructor references retain their own source locations for editor tooling.
     let staticDataReferences fallback data =
         let rec collect span = function

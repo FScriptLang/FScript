@@ -141,6 +141,12 @@ FScript.Runtime registers the default Console and filesystem functions. Use `Reg
 Map keys may be `string`, `int`, `bool`, or a union whose cases all have no payload.
 
 ## Int
+
+- `Int.convert<T> value` returns a value of the specified integer type. An out-of-range result raises a runtime error.
+- `Int.tryConvert<T> value` returns `Some` of the converted value or `None` if it is outside the destination bounds. Errors evaluating the argument propagate.
+
+Both functions require an explicit destination. Both source and destination may be `int`, a named bounded integer, or an anonymous range. A single call suffices between distinct named types. For a byte `b`, `Int.convert<int> b` always succeeds and `Int.tryConvert<0..15> b` returns `None` when `b` exceeds 15.
+
 - `Int.tryParse : string -> int option`
 - `Int.toString : int -> string`
 

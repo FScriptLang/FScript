@@ -47,6 +47,7 @@ module ExtensionBridge =
     let rec typeFromLanguage (value: Type) : ST =
         match value with
         | TUnit -> ST.TUnit
+        | TIntegerLiteral _ | TBounded _ -> invalidArg "typ" "The extension SDK cannot describe bounded integer types"
         | TInt -> ST.TInt
         | TFloat -> ST.TFloat
         | TBool -> ST.TBool
@@ -96,7 +97,7 @@ module ExtensionBridge =
         | SK.MKString v -> MKString v | SK.MKInt v -> MKInt v
         | SK.MKBool v -> MKBool v | SK.MKUnionCase(n, c) -> MKUnionCase(n, c)
     let private keyFromLanguage = function
-        | MKString v -> SK.MKString v | MKInt v -> SK.MKInt v
+        | MKString v -> SK.MKString v | MKInt v | MKBounded(_,v) -> SK.MKInt v
         | MKBool v -> SK.MKBool v | MKUnionCase(n, c) -> SK.MKUnionCase(n, c)
 
     /// Expose host-supplied standard functions without exposing their implementation types.
@@ -133,7 +134,7 @@ module ExtensionBridge =
             let rec encode value =
                 match value with
                 | VUnit -> SV.VUnit
-                | VInt v -> SV.VInt v
+                | VInt v | VBounded(_,v) -> SV.VInt v
                 | VFloat v -> SV.VFloat v
                 | VBool v -> SV.VBool v
                 | VString v -> SV.VString v

@@ -16,6 +16,10 @@ module internal HostDecode =
     let private decodeMapKey (target: Type) (raw: string) : MapKey option =
         match target with
         | TString -> Some (MKString raw)
+        | TBounded r ->
+            match Int64.TryParse raw with
+            | true, n when r.Contains n -> Some(MKBounded(r,n))
+            | _ -> None
         | TInt ->
             match Int64.TryParse(raw) with
             | true, value -> Some (MKInt value)
@@ -37,6 +41,7 @@ module internal HostDecode =
             match el.GetString() with
             | null -> None
             | value -> Some (VString value)
+        | TBounded r -> HostCommon.jsonInt el |> Option.filter r.Contains |> Option.map (fun n -> VBounded(r,n))
         | TInt -> HostCommon.jsonInt el |> Option.map VInt
         | TFloat when el.ValueKind = JsonValueKind.Number -> Some (VFloat (el.GetDouble()))
         | TBool when el.ValueKind = JsonValueKind.True || el.ValueKind = JsonValueKind.False -> Some (VBool (el.GetBoolean()))
@@ -92,7 +97,7 @@ module internal HostDecode =
         | TTask _
         | TFun _
         | TVar _
-        | TNumeric _ -> None
+        | TIntegerLiteral _ | TNumeric _ -> None
         | _ -> None
 
     let decodeJson target el = decodeJsonWithDefinitions Map.empty target el
@@ -114,6 +119,7 @@ module internal HostDecode =
         match target with
         | TUnit -> Some VUnit
         | TString -> Some (VString el.Value)
+        | TBounded r -> parseInt el.Value |> Option.filter r.Contains |> Option.map (fun n -> VBounded(r,n))
         | TInt -> parseInt el.Value |> Option.map VInt
         | TFloat -> parseFloat el.Value |> Option.map VFloat
         | TBool -> parseBool el.Value |> Option.map VBool
@@ -159,7 +165,7 @@ module internal HostDecode =
         | TTask _
         | TFun _
         | TVar _
-        | TNumeric _ -> None
+        | TIntegerLiteral _ | TNumeric _ -> None
 
 module internal HostEncode =
     let private quoted (value: string) = JsonSerializer.Serialize(value)
@@ -167,14 +173,14 @@ module internal HostEncode =
     let private mapKeyToString (key: MapKey) =
         match key with
         | MKString value -> Some value
-        | MKInt value -> Some (string value)
+        | MKInt value | MKBounded(_,value) -> Some (string value)
         | MKBool value -> Some (if value then "true" else "false")
         | MKUnionCase _ -> None
 
     let rec private encodeJsonValue (value: Value) : string option =
         match value with
         | VUnit -> Some "null"
-        | VInt v -> Some (string v)
+        | VInt v | VBounded(_,v) -> Some (string v)
         | VFloat v when Double.IsNaN v || Double.IsInfinity v -> None
         | VFloat v -> Some (v.ToString(CultureInfo.InvariantCulture))
         | VBool true -> Some "true"
@@ -233,7 +239,7 @@ module internal HostEncode =
 
         match value with
         | VUnit -> true
-        | VInt v -> addText (string v)
+        | VInt v | VBounded(_,v) -> addText (string v)
         | VFloat v -> addText (v.ToString(CultureInfo.InvariantCulture))
         | VBool v -> addText (if v then "true" else "false")
         | VString v -> addText v

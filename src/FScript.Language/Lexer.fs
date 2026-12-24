@@ -299,7 +299,14 @@ module Lexer =
                         else
                             idx <- idx + 1
                     let length = idx - start
-                    addToken (numberToken src start length hasDot) (mkSpan sourceName line startCol length) tokens
+                    let span = mkSpan sourceName line startCol length
+                    let token =
+                        if not hasDot && length >= 19 && src.Substring(start, length).TrimStart('0') = "9223372036854775808" then
+                            MinIntMagnitude
+                        else
+                            try numberToken src start length hasDot
+                            with :? OverflowException -> raise (ParseException { Message = "Integer outside signed 64-bit bounds"; Span = span })
+                    addToken token span tokens
                     i <- idx
                     col <- startCol + (idx - start)
                 | '\'' when i + 1 < src.Length && isIdentStart src.[i + 1] ->

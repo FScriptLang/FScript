@@ -14,6 +14,7 @@ module TypeInfer =
             let rec apply current =
                 match current with
                 | TVar v
+                | TIntegerLiteral(v, _)
                 | TNumeric v ->
                     match s |> Map.tryFind v with
                     | Some mapped when mapped <> current -> apply mapped
@@ -59,10 +60,32 @@ module TypeInfer =
             let s2' = s2 |> Map.map (fun _ t -> applyType s1 t)
             Map.fold (fun acc k v -> Map.add k v acc) s1 s2'
 
+    let private pendingInteger constraints =
+        match Types.freshVar() with
+        | TVar id -> TIntegerLiteral(id, constraints)
+        | _ -> invalidOp "Expected fresh type variable"
+
+    // Resolve literal constraints before let-generalization. Keep the substitution
+    // for the evaluator and compiler, including literals buried in aggregates.
+    let rec private finishLiterals = function
+        | TIntegerLiteral _ -> TInt
+        | t -> Types.mapChildren finishLiterals t
+
+    let private resolveIntegers typ subst =
+        let mutable defaults = Map.empty
+        let rec visit t =
+            match t with
+            | TIntegerLiteral(id, _) -> defaults <- Map.add id TInt defaults
+            | _ -> Types.mapChildren visit t |> ignore
+            t
+        visit (applyType subst typ) |> ignore
+        for KeyValue(_, t) in subst do visit t |> ignore
+        compose defaults subst
+
     let private occurs (v: int) (t: Type) =
         let rec loop current =
             match current with
-            | TVar currentVar | TNumeric currentVar -> currentVar = v
+            | TIntegerLiteral(currentVar, _) | TVar currentVar | TNumeric currentVar -> currentVar = v
             | TList item
             | TTask item
             | TOption item -> loop item
@@ -74,6 +97,7 @@ module TypeInfer =
             | TMap (keyType, valueType)
             | TFun (keyType, valueType) -> loop keyType || loop valueType
             | TUnit
+            | TBounded _
             | TInt
             | TFloat
             | TBool
@@ -184,10 +208,30 @@ module TypeInfer =
                         match t with
                         | TNamed other when other = name -> emptySubst
                         | _ -> raise (TypeException { Message = sprintf "Type mismatch: %s vs %s" (Types.typeToString a) (Types.typeToString b); Span = span })
+                | TBounded x, TBounded y when x = y -> emptySubst
+                | TIntegerLiteral(i, xs), TIntegerLiteral(j, ys) ->
+                    if i = j then emptySubst
+                    else
+                        // The extrema suffice to check every integer in a homogeneous group.
+                        let constraints =
+                            match xs, ys with
+                            | [], values | values, [] -> values
+                            | _ ->
+                                let values = xs @ ys
+                                [List.minBy fst values; List.maxBy fst values]
+                        let merged = pendingInteger constraints
+                        Map.ofList [ i, merged; j, merged ]
+                | TIntegerLiteral(i, values), (TBounded range as target)
+                | (TBounded range as target), TIntegerLiteral(i, values) ->
+                    for n, at in values do
+                        if not (range.Contains n) then
+                            raise (TypeException { Message = range.Error n; Span = at })
+                    Map.ofList [ i, target ]
+                | TIntegerLiteral(i, _), TInt | TInt, TIntegerLiteral(i, _) -> Map.ofList [ i, TInt ]
                 | TNumeric v, TNumeric w ->
                     if v = w then emptySubst else Map.ofList [ v, TNumeric w ]
-                | TNumeric v, (TInt | TFloat as concrete)
-                | (TInt | TFloat as concrete), TNumeric v -> Map.ofList [ v, concrete ]
+                | TNumeric v, (TInt | TBounded _ | TIntegerLiteral _ | TFloat as concrete)
+                | (TInt | TBounded _ | TIntegerLiteral _ | TFloat as concrete), TNumeric v -> Map.ofList [ v, concrete ]
                 | TNumeric _, other | other, TNumeric _ ->
                     raise (TypeException { Message = sprintf "Expected numeric type, got %s" (Types.typeToString other); Span = span })
                 | _ ->
@@ -467,12 +511,18 @@ module TypeInfer =
           SymbolReferences: ResolvedSymbolReference list }
 
     type private InferenceTelemetry =
-        { mutable ScopeStack: Set<string> list
+        { ContextualIntegers: bool
+          mutable ScopeStack: Set<string> list
           LocalVariableTypes: ResizeArray<LocalVariableTypeCapture>
           ExpressionTypes: ResizeArray<ResolvedExpressionType> }
 
-    let private createTelemetry () =
-        { ScopeStack = [ Set.empty ]
+    let private defaultIntegers (telemetry: InferenceTelemetry option) typ subst =
+        if telemetry |> Option.exists _.ContextualIntegers then resolveIntegers typ subst
+        else subst
+
+    let private createTelemetry contextual =
+        { ContextualIntegers = contextual
+          ScopeStack = [ Set.empty ]
           LocalVariableTypes = ResizeArray()
           ExpressionTypes = ResizeArray() }
 
@@ -647,6 +697,7 @@ module TypeInfer =
 
     let rec private resolveAnnotation (variables: string -> Type) (typeDefs: Map<string, Type>) (span: Span) (tref: TypeRef) : Type =
         match tref with
+        | TRRange range -> TBounded range
         | TRVariable name -> variables name
         | TRApplied (name, arguments) ->
             let resolved = resolveReferencedTypeName typeDefs.Keys name span
@@ -668,6 +719,7 @@ module TypeInfer =
             match typeDefs.TryFind resolvedName with
             | Some (TGenericDefinition (parameters, _)) ->
                 raise (TypeException { Message = $"Type '{name}' expects {parameters.Length} type arguments"; Span = span })
+            | Some (TBounded _ as typ) -> typ
             | _ -> TNamed resolvedName
         | TRTuple ts -> ts |> List.map (resolveAnnotation variables typeDefs span) |> TTuple
         | TRFun (a, b) -> TFun(resolveAnnotation variables typeDefs span a, resolveAnnotation variables typeDefs span b)
@@ -752,6 +804,7 @@ module TypeInfer =
 
     let rec private typeFromRef (hostTypes: Map<string, Type>) (variables: Map<string, Type>) (decls: Map<string, TypeDef>) (stack: string list) (tref: TypeRef) : Type =
         match tref with
+        | TRRange range -> TBounded range
         | TRVariable name ->
             match variables.TryFind name with
             | Some typ -> typ
@@ -784,6 +837,7 @@ module TypeInfer =
                 match decls.TryFind resolvedName with
                 | Some def when not def.TypeParameters.IsEmpty ->
                     raise (TypeException { Message = $"Type '{name}' expects {def.TypeParameters.Length} type arguments"; Span = decls.[List.head stack].Span })
+                | Some { Bounds = Some range } -> TBounded { range with Name = Some resolvedName }
                 | Some def ->
                     match stack |> List.tryFindIndex ((=) resolvedName) with
                     | Some 0 ->
@@ -839,7 +893,8 @@ module TypeInfer =
                 let variables = Map.ofList parameters
                 let resolve = typeFromRef hostTypes variables declarations [name]
                 let body =
-                    if definition.Cases.IsEmpty then
+                    if definition.Bounds.IsSome then TBounded { definition.Bounds.Value with Name = Some name }
+                    elif definition.Cases.IsEmpty then
                         definition.Fields |> List.map (fun (field, typ) -> field, resolve typ) |> Map.ofList |> TRecord
                     else
                         let cases = definition.Cases |> List.map (fun (caseName, payload) -> caseName, Option.map resolve payload)
@@ -881,7 +936,7 @@ module TypeInfer =
 
     let private ensureSupportedMapKeyType (typeDefs: Map<string, Type>) (span: Span) (t: Type) =
         match t with
-        | TString | TInt | TBool | TVar _ | TNumeric _ -> ()
+        | TString | TInt | TIntegerLiteral _ | TBounded _ | TBool | TVar _ | TNumeric _ -> ()
         | TNamed _ | TApplied _ ->
             match Types.expand typeDefs t with
             | TUnion (_, cases) when cases |> Map.forall (fun _ payload -> payload.IsNone) -> ()
@@ -922,9 +977,10 @@ module TypeInfer =
             let tv = Types.freshVar()
             recordLocalVariableDeclaration telemetry name (Ast.spanOfPattern pat) tv
             Map.ofList [ name, tv ], tv
-        | PLiteral (lit, _) ->
+        | PLiteral (lit, at) ->
             let t =
                 match lit with
+                | LInt n when telemetry |> Option.exists _.ContextualIntegers -> pendingInteger [n, at]
                 | LInt _ -> TInt
                 | LFloat _ -> TFloat
                 | LBool _ -> TBool
@@ -1034,7 +1090,7 @@ module TypeInfer =
 
     let private constrainNumeric (typeDefs: Map<string, Type>) (t: Type) (span: Span) =
         match t with
-        | TInt | TFloat | TNumeric _ -> emptySubst, t
+        | TInt | TBounded _ | TIntegerLiteral _ | TFloat | TNumeric _ -> emptySubst, t
         | _ ->
             let numeric = Types.freshNumeric()
             let subst = unify typeDefs t numeric span
@@ -1107,9 +1163,10 @@ module TypeInfer =
         match expr with
         | EUnit _ ->
             emptySubst, TUnit, asTyped telemetry expr TUnit
-        | ELiteral (lit, _) ->
+        | ELiteral (lit, at) ->
             let t =
                 match lit with
+                | LInt n when telemetry |> Option.exists _.ContextualIntegers -> pendingInteger [n, at]
                 | LInt _ -> TInt
                 | LFloat _ -> TFloat
                 | LBool _ -> TBool
@@ -1129,6 +1186,15 @@ module TypeInfer =
                 | EFieldGet (parent, name, _) -> qualified parent |> Option.map (fun prefix -> prefix + "." + name)
                 | _ -> None
             match qualified target |> Option.bind env.TryFind with
+            | Some _ when (qualified target = Some "Int.convert" || qualified target = Some "Int.tryConvert") ->
+                let destination =
+                    match List.map (scopedAnnotation scope typeDefs span) arguments with
+                    | [ (TInt | TBounded _) as t ] -> t
+                    | _ -> raise (TypeException { Message = "Expected one integer destination type"; Span = span })
+                let result = if qualified target = Some "Int.convert" then destination else TOption destination
+                let t = TFun(pendingInteger [], result)
+                asTyped telemetry target t |> ignore
+                emptySubst, t, asTyped telemetry expr t
             | Some (Forall (parameters, signature)) when not parameters.IsEmpty && parameters.Length = arguments.Length ->
                 let values = List.map (scopedAnnotation scope typeDefs span) arguments
                 let signature, decode = valueSignature env (qualified target |> Option.get) signature
@@ -1252,7 +1318,7 @@ module TypeInfer =
                         let inferredReturn = functionReturnType arity (applyType s2 t1)
                         unify typeDefs inferredReturn expectedReturn span
                     | None -> emptySubst
-                let sValue = compose sRet (compose s2 s1)
+                let sValue = compose sRet (compose s2 s1) |> defaultIntegers telemetry t1
                 let env1 = applyEnv sValue env
                 let scheme =
                     generalizeValue typeDefs (effectOf valueInfo |> applyOpaqueEffect sValue) (fun inferred -> generalizeBinding scope env1.OpenSchemes sValue explicitParameters inferred span) (applyType sValue t1)
@@ -1276,7 +1342,7 @@ module TypeInfer =
                         let inferredReturn = functionReturnType arity (applyType sDiscard t1)
                         unify typeDefs inferredReturn expectedReturn span
                     | None -> emptySubst
-                let sValue = compose sRet (compose sDiscard s1)
+                let sValue = compose sRet (compose sDiscard s1) |> defaultIntegers telemetry t1
                 let env1 = applyEnv sValue env
                 let scheme =
                     generalizeValue typeDefs (effectOf valueInfo |> applyOpaqueEffect sValue) (fun inferred -> generalizeBinding scope env1.OpenSchemes sValue explicitParameters inferred span) (applyType sValue t1)
@@ -1291,7 +1357,7 @@ module TypeInfer =
             let s1, tValue, valueInfo = inferExpr telemetry typeDefs constructors scope env value
             let envPat, tPat = inferPattern telemetry typeDefs constructors pat
             let s2 = unify typeDefs (applyType s1 tValue) tPat span
-            let sValue = compose s2 s1
+            let sValue = compose s2 s1 |> defaultIntegers telemetry tValue
             applySubstToCapturedLocals telemetry startIndex sValue
             let env1 = applyEnv sValue env
             let envPatTyped = envPat |> Map.map (fun _ ty -> applyType sValue ty)
@@ -1345,6 +1411,7 @@ module TypeInfer =
                     sRec <- compose sRet sRec
                 | None -> ()
 
+            sRec <- defaultIntegers telemetry TUnit sRec
             let envGeneralize = applyEnv sRec env
             let groupEffect = recursiveOpaqueEffects groupEffects |> applyOpaqueEffect sRec
             let schemes =
@@ -1585,6 +1652,8 @@ module TypeInfer =
             | Some moduleName ->
                 let qualifiedName = $"{moduleName}.{fieldName}"
                 match env.TryFind qualifiedName with
+                | Some _ when qualifiedName = "Int.convert" || qualifiedName = "Int.tryConvert" ->
+                    raise (TypeException { Message = "Integer conversion requires an explicit destination type"; Span = span })
                 | Some scheme ->
                     let t, effect = instantiateValue env qualifiedName scheme
                     emptySubst, t, asTyped telemetry expr t |> withOpaqueEffect effect
@@ -1678,7 +1747,10 @@ module TypeInfer =
                     match op with
                     | "+" | "-" | "*" | "/" ->
                         constrainNumeric typeDefs t span
-                    | "%" -> unify typeDefs t TInt span, TInt
+                    | "%" ->
+                        match t with
+                        | TBounded _ | TIntegerLiteral _ -> emptySubst, t
+                        | _ -> unify typeDefs t TInt span, TInt
                     | "=" -> emptySubst, TBool
                     | "<" | ">" | "<=" | ">=" ->
                         let constraintSubst, _ = constrainNumeric typeDefs t span
@@ -1837,6 +1909,17 @@ module TypeInfer =
             (BuiltinTypes.typeDefs |> List.map (fun d -> d.Name, d))
             @ (program |> List.choose (function | SType d -> Some (d.Name, d) | _ -> None))
             |> Map.ofList
+        let rangeNames =
+            program |> List.choose (function SType d when d.Bounds.IsSome -> Some d.Name | _ -> None) |> Set.ofList
+        if not rangeNames.IsEmpty then
+            let mutable seen = Set.empty
+            for statement in program do
+                match statement with
+                | SType d when rangeNames.Contains d.Name ->
+                    if Set.contains d.Name seen then
+                        raise (TypeException { Message = $"Duplicate type declaration '{d.Name}'"; Span = d.Span })
+                    seen <- Set.add d.Name seen
+                | _ -> ()
         let scriptDefinitions = scriptTypeDefinitions hostDefinitions decls
         let typeDefs =
             Map.fold (fun acc name typ -> Map.add name typ acc) scriptDefinitions hostDefinitions
@@ -1881,8 +1964,14 @@ module TypeInfer =
             |> Map.ofList
         let mutable env = { Schemes = initialSchemes; OpenSchemes = Map.filter (fun _ -> needsSubstitution) initialSchemes; OpaqueEffects = constructorEffects; Frames = ResizeArray() }
 
+        // REPL submissions and host signatures can carry ranges without a
+        // declaration in the current syntax tree.
+        let contextual =
+            Ast.usesIntegerRanges program
+            || hostDefinitions |> Map.exists (fun _ -> Types.containsRange)
+            || externs |> List.exists (fun ext -> let (Forall(_,t)) = ext.Scheme in Types.containsRange t)
         let telemetry =
-            if captureTelemetry then Some(createTelemetry ())
+            if captureTelemetry || contextual then Some(createTelemetry contextual)
             else None
 
         let typed = ResizeArray<TypedStmt>()
@@ -1944,7 +2033,7 @@ module TypeInfer =
                                 let inferredReturn = functionReturnType args.Length (applyType s2 t1)
                                 unify typeDefs inferredReturn expectedReturn span
                             | None -> emptySubst
-                        let s = compose sRet (compose s2 s1)
+                        let s = compose sRet (compose s2 s1) |> defaultIntegers telemetry t1
                         applySubstToCapturedLocals telemetry startIndex s
                         applySubstToCapturedExpressions telemetry expressionStartIndex s
                         retainSubstitution s
@@ -1964,7 +2053,7 @@ module TypeInfer =
                                 let inferredReturn = functionReturnType args.Length (applyType s1 t1)
                                 unify typeDefs inferredReturn expectedReturn span
                             | None -> emptySubst
-                        let s = compose sRet s1
+                        let s = compose sRet s1 |> defaultIntegers telemetry t1
                         applySubstToCapturedLocals telemetry startIndex s
                         applySubstToCapturedExpressions telemetry expressionStartIndex s
                         retainSubstitution s
@@ -1984,7 +2073,7 @@ module TypeInfer =
                     let s1, tValue, valueInfo = inferExpr telemetry typeDefs constructors scope env expr
                     let envPat, tPat = inferPattern telemetry typeDefs constructors pattern
                     let s2 = unify typeDefs (applyType s1 tValue) tPat span
-                    let s = compose s2 s1
+                    let s = compose s2 s1 |> defaultIntegers telemetry tValue
                     applySubstToCapturedLocals telemetry startIndex s
                     applySubstToCapturedExpressions telemetry expressionStartIndex s
                     retainSubstitution s
@@ -2040,6 +2129,7 @@ module TypeInfer =
                             sRec <- compose sRet sRec
                         | None -> ()
 
+                    sRec <- defaultIntegers telemetry TUnit sRec
                     applySubstToCapturedLocals telemetry startIndex sRec
                     applySubstToCapturedExpressions telemetry expressionStartIndex sRec
 
@@ -2074,13 +2164,13 @@ module TypeInfer =
                             unify typeDefs (applyType s1 t1) TUnit (Ast.spanOfExpr expr)
                         else
                             emptySubst
-                    let s = compose sDiscard s1
+                    let s = compose sDiscard s1 |> defaultIntegers telemetry t1
                     applySubstToCapturedLocals telemetry startIndex s
                     applySubstToCapturedExpressions telemetry expressionStartIndex s
                     validateMapKeyTypes typeDefs (Ast.spanOfExpr expr) (applyType s t1)
                     retainSubstitution s
                     env <- applyEnv s env
-                    typed.Add(TSExpr typedExpr.Typed)
+                    typed.Add(TSExpr { typedExpr.Typed with Type = applyType s t1 })
 
             if not laterSubstitutions.IsEmpty then
                 applySubstToCapturedLocals telemetry 0 laterSubstitutions
@@ -2097,6 +2187,9 @@ module TypeInfer =
                         | statement -> statement
             let expressionTypes =
                 match telemetry with
+                | Some value when contextual ->
+                    for local in value.LocalVariableTypes do local.Type <- finishLiterals local.Type
+                    value.ExpressionTypes |> Seq.map (fun entry -> { entry with Type = finishLiterals entry.Type }) |> Seq.toList
                 | Some value -> value.ExpressionTypes |> Seq.toList
                 | None -> []
             typed |> Seq.toList, capturedLocalVariableTypes telemetry, expressionTypes
@@ -2160,6 +2253,7 @@ module TypeInfer =
                     EInterpolatedString(parts |> List.map (function IPExpr value -> IPExpr(annotate value) | text -> text), span)
                 | _ -> expr
             match mapped, typ with
+            | ELiteral(LInt _, _), Some (TBounded _ as t) -> EEvaluationType(mapped, t)
             | ELambda _, _ -> mapped
             | _, Some (TFun _ as signature) -> EEvaluationType(mapped, signature)
             | _ -> mapped
@@ -2174,8 +2268,12 @@ module TypeInfer =
     let private requiresEvaluationEvidence registration =
         registration.Functions |> List.exists (fun ext -> ext.Name = JsonDeserialization.name)
 
-    let private evaluationProgram registration typed expressions =
-        if requiresEvaluationEvidence registration then annotateEvaluation expressions typed else typed
+    let private evaluationProgram registration typed (expressions: ResolvedExpressionType list) =
+        let needsRange = expressions |> List.exists (fun info ->
+            match info.Type, info.Expr with
+            | TBounded _, _ | _, ETypeApply(EFieldGet(EVar("Int", _), ("convert" | "tryConvert"), _), _, _) -> true
+            | _ -> false)
+        if needsRange || requiresEvaluationEvidence registration then annotateEvaluation expressions typed else typed
 
     let private inferForEvaluation registration program =
         let typed, _, expressions = inferProgramWithExternsRawAndLocals (requiresEvaluationEvidence registration) registration program
@@ -2525,7 +2623,7 @@ module TypeInfer =
                     | "-", TFloat -> Some FloatingSubtraction | "-", TInt -> Some IntegerSubtraction | "-", _ -> Some NumericSubtraction
                     | "*", TFloat -> Some FloatingMultiplication | "*", TInt -> Some IntegerMultiplication | "*", _ -> Some NumericMultiplication
                     | "/", TFloat -> Some FloatingDivision | "/", TInt -> Some IntegerDivision | "/", _ -> Some NumericDivision
-                    | "%", TInt -> Some IntegerRemainder | "=", _ -> Some StructuralEquality
+                    | "%", (TInt | TBounded _) -> Some IntegerRemainder | "=", _ -> Some StructuralEquality
                     | ("<" | ">" | "<=" | ">="), _ -> Some(NumericComparison op)
                     | ("&&" | "||"), _ -> Some(BooleanOperation op)
                     | _ -> None

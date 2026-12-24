@@ -121,6 +121,8 @@ module HirLowering =
         let lower = lowerResolvedExpression state
         match expression.Node with
         | TypeInfer.ResolvedConstant value -> make (Hir.Constant(resolvedLiteral value))
+        | TypeInfer.ResolvedReference { Kind = TypeInfer.BuiltinSymbol; Name = ("Int.convert" | "Int.tryConvert") as name } ->
+            make (Hir.Intrinsic name)
         | TypeInfer.ResolvedReference reference -> make (Hir.Reference(Hir.SymbolId reference.SymbolId))
         | TypeInfer.ResolvedLambda(binding, body) ->
             make (Hir.Lambda(Hir.SymbolId binding.SymbolId, binding.Name, representationType state binding.Type, lower body))

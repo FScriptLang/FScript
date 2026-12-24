@@ -5,10 +5,10 @@ open Execution
 /// Callback-based helpers use the evaluator trampoline, including sorting and grouping.
 module internal SupportCollections =
     let private keyValue = function
-        | MKString x -> VString x | MKInt x -> VInt x | MKBool x -> VBool x
+        | MKString x -> VString x | MKInt x -> VInt x | MKBounded(r,x) -> VBounded(r,x) | MKBool x -> VBool x
         | MKUnionCase(t,c) -> VUnionCase(t,c,None)
     let private mapKey = function
-        | VString x -> MKString x | VInt x -> MKInt x | VBool x -> MKBool x
+        | VString x -> MKString x | VInt x -> MKInt x | VBounded(r,x) -> MKBounded(r,x) | VBool x -> MKBool x
         | VUnionCase(t,c,None) -> MKUnionCase(t,c)
         | _ -> invalidArg "key" "Unsupported map key."
     let private boolValue = function VBool x -> x | _ -> invalidArg "predicate" "Expected bool."
@@ -17,7 +17,7 @@ module internal SupportCollections =
         int value
     let private compareKey left right =
         match left,right with
-        | VInt a,VInt b -> compare a b
+        | VInt a,VInt b | VBounded(_,a),VBounded(_,b) -> compare a b
         | VFloat a,VFloat b -> compare a b
         | VString a,VString b -> System.Math.Sign(System.String.CompareOrdinal(a,b))
         | VBool a,VBool b -> compare a b

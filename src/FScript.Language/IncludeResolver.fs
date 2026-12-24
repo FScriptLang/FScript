@@ -324,6 +324,7 @@ module IncludeResolver =
 
     let rec private rewriteTypeRef (aliases: Map<string, string>) (selfPrefix: string option) (selfTypeNames: Set<string>) (tref: TypeRef) : TypeRef =
         match tref with
+        | TRRange _ -> tref
         | TRName name ->
             TRName (rewriteTypeName aliases selfPrefix selfTypeNames name)
         | TRVariable _ -> tref

@@ -76,7 +76,7 @@ module internal OpaqueInference =
             | TList t | TOption t | TTask t -> visit t
             | TTuple items | TApplied(_, items) -> List.exists visit items
             | TMap(a,b) | TFun(a,b) -> visit a || visit b
-            | TUnit | TInt | TFloat | TString | TBool | TTypeToken | TNamed _ | THostManaged _ -> false
+            | TUnit | TInt | TBounded _ | TIntegerLiteral _ | TFloat | TString | TBool | TTypeToken | TNamed _ | THostManaged _ -> false
         visit body
 
     type InferenceEnv =

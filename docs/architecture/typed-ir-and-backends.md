@@ -284,3 +284,9 @@ LIR calls begin with one argument above the closure's captured symbol map.
 Local bindings extend that frame. Closure creation copies only the requested
 symbols into a persistent map, while a recursive group materializes its shared
 environment before the body runs. Tail calls replace the current frame.
+
+## Bounded integer arithmetic
+
+Inference resolves signed literals against the enclosing binding and retains the range on each checked literal. Named ranges use the resolved declaration name. Anonymous ranges compare by endpoints. The reference evaluator and LIR interpreter carry the range with the integer so calls through polymorphic closures can check the actual operand type. The compiler tracks bounds in semantic types through specialization and artifact serialization.
+
+C# and .NET use signed 64-bit storage and check arithmetic in a wider intermediate representation. Both bounds are tested before narrowing. The optimizer treats potentially failing bounded arithmetic as observable. Conversion intrinsics carry the checked destination through their function signatures.

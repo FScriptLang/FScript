@@ -28,6 +28,7 @@ module CSharpBackend =
     let private fail code message span =
         raise (Failure { Code = code; Stage = CSharpGeneration; Message = message; Span = span })
     let private quote (value: string) = JsonSerializer.Serialize(value)
+    let private rangeArguments (r: IntegerRange) = $"{r.Lower}L, {r.Upper}L, {quote r.Display}"
     let private ident (value: string) =
         "v_" + (value |> Seq.map (fun c -> if Char.IsLetterOrDigit c || c = '_' then c else '_') |> Seq.toArray |> String)
     let private hash value =
@@ -78,7 +79,7 @@ module CSharpBackend =
                 imported.Name, nonNull value) |> Map.ofList
         let rec resolve = function TNamed name when definitions.ContainsKey name -> definitions.[name] | value -> value
         let rec csType = function
-            | TUnit -> "Unit" | TInt -> "long" | TFloat -> "double" | TBool -> "bool" | TString -> "string"
+            | TUnit -> "Unit" | TInt | TBounded _ -> "long" | TFloat -> "double" | TBool -> "bool" | TString -> "string"
             | TTypeToken -> "TypeToken"
             | TFun(argument, result) -> $"Func<{csType argument}, {csType result}>"
             | TList item -> csType item + "[]"
@@ -215,7 +216,7 @@ module CSharpBackend =
             let st="global::FScript.Extensibility.ScriptType"
             let unary name item = $"{st}.New{name}({sdkType item})"
             match t with
-            | TUnit -> st+".TUnit" | TInt -> st+".TInt" | TFloat -> st+".TFloat" | TBool -> st+".TBool" | TString -> st+".TString" | TTypeToken -> st+".TTypeToken"
+            | TUnit -> st+".TUnit" | TInt | TBounded _ -> st+".TInt" | TFloat -> st+".TFloat" | TBool -> st+".TBool" | TString -> st+".TString" | TTypeToken -> st+".TTypeToken"
             | TVar id -> $"{st}.NewTVar({id})" | TNumeric id -> $"{st}.NewTNumeric({id})"
             | TNamed name -> $"{st}.NewTNamed({quote name})"
             | TList item -> unary "TList" item | TOption item -> unary "TOption" item | TTask item -> unary "TTask" item
@@ -235,7 +236,7 @@ module CSharpBackend =
             | TApplied (name, arguments) ->
                 let values = arguments |> List.map sdkType |> String.concat comma
                 $"{st}.NewTApplied({quote name},global::Microsoft.FSharp.Collections.ListModule.OfArray(new {st}[] {{ {values} }}))"
-            | TGenericDefinition _ -> fail "FSC6008" "Generic type definitions are unavailable in SDK extern signatures." None
+            | TIntegerLiteral _ | TGenericDefinition _ -> fail "FSC6008" "Generic type definitions are unavailable in SDK extern signatures." None
             | TRecordShape _ -> fail "FSC6008" "Unresolved structural witness in SDK signature." None
         let readField target name code =
             match resolve target with
@@ -399,6 +400,12 @@ module CSharpBackend =
             | "Int.toString", _ -> build (fun a _ -> $"{a.[0]}.ToString(CultureInfo.InvariantCulture)")
             | "Float.toString", _ -> build (fun a _ -> $"FsRuntime.FloatText({a.[0]})")
             | "Bool.toString", _ -> build (fun a _ -> $"({a.[0]} ? \"true\" : \"false\")")
+            | "Int.convert", TFun(_,TBounded r) ->
+                build (fun a _ -> $"FsPure.Bounded({a.[0]}, {rangeArguments r})")
+            | "Int.convert", TFun(_,TInt) -> build (fun a _ -> a.[0])
+            | "Int.tryConvert", TFun(_,TOption(TBounded r)) ->
+                build (fun a _ -> $"FsPure.TryBounded({a.[0]}, {r.Lower}L, {r.Upper}L)")
+            | "Int.tryConvert", TFun(_,TOption TInt) -> build (fun a _ -> $"Option<long>.Some({a.[0]})")
             | "Int.tryParse", _ -> build (fun a _ -> $"FsRuntime.ParseInt({a.[0]})")
             | "Float.tryParse", _ -> build (fun a _ -> $"FsRuntime.ParseFloat({a.[0]})")
             | "Bool.tryParse", _ -> build (fun a _ -> $"FsRuntime.ParseBool({a.[0]})")
@@ -873,6 +880,9 @@ module CSharpBackend =
                             | Lir.NumericLessThanOrEqual -> "<=" | Lir.NumericGreaterThanOrEqual -> ">="
                             | Lir.BooleanAnd -> "&&" | Lir.BooleanOr -> "||" | Lir.StructuralEqual -> "="
                         match operation, left.Node, right.Node with
+                        | _, _, _ when (match value.Type with TBounded _ -> true | _ -> false) ->
+                            let range = match value.Type with TBounded r -> r | _ -> invalidOp "Expected range"
+                            $"FsPure.RangeArithmetic({emit left}, {emit right}, {quote op}, {rangeArguments range})"
                         // C# rejects these constant expressions. Keep the failure at execution time.
                         | (Lir.IntDivide | Lir.NumericDivide | Lir.IntRemainder), _, Lir.Constant(Lir.Int 0L)
                         | (Lir.IntDivide | Lir.NumericDivide | Lir.IntRemainder), Lir.Constant(Lir.Int Int64.MinValue), Lir.Constant(Lir.Int -1L) ->
@@ -1144,7 +1154,7 @@ module CSharpBackend =
                 let equalBody,formatBody =
                     match resolve t with
                     | TUnit -> "true",quote "()"
-                    | TInt -> "a == b","value.ToString(CultureInfo.InvariantCulture)"
+                    | TInt | TBounded _ -> "a == b","value.ToString(CultureInfo.InvariantCulture)"
                     | TFloat -> "a == b","FsRuntime.FloatText(value)"
                     | TBool -> "a == b","(value ? \"true\" : \"false\")"
                     | TString -> "a == b","FsRuntime.Quote(value)"
@@ -1196,6 +1206,7 @@ module CSharpBackend =
                 let encode,decode =
                     match resolve t with
                     | TUnit -> quote "null","default(Unit)"
+                    | TBounded r -> "value.ToString(CultureInfo.InvariantCulture)",$"FsPure.Bounded(value.GetInt64(), {rangeArguments r})"
                     | TInt -> "value.ToString(CultureInfo.InvariantCulture)","value.GetInt64()"
                     | TFloat -> "(double.IsFinite(value) ? value.ToString(CultureInfo.InvariantCulture) : throw new InvalidOperationException(\"Non-finite JSON number\"))","value.GetDouble()"
                     | TBool -> "(value ? \"true\" : \"false\")","value.GetBoolean()"
@@ -1222,6 +1233,7 @@ module CSharpBackend =
                         let keyText,keyParse =
                             match resolve k with
                             | TString -> "e.Key","property.Name"
+                            | TBounded r -> "e.Key.ToString(CultureInfo.InvariantCulture)",$"FsPure.Bounded(long.Parse(property.Name,CultureInfo.InvariantCulture), {rangeArguments r})"
                             | TInt -> "e.Key.ToString(CultureInfo.InvariantCulture)","long.Parse(property.Name,CultureInfo.InvariantCulture)"
                             | TBool -> "(e.Key ? \"true\" : \"false\")","bool.Parse(property.Name)"
                             | _ -> unsupported,unsupported
@@ -1356,19 +1368,24 @@ module CSharpBackend =
                     | _ -> $"return {coerce value.Type final.ReturnType (expression value)};"
             let body=emitReturn final.Body
             if tailLoop then $"while (true) {{ {body} }}" else body
+        let parameterGuard (fn: Lir.Function) =
+            match fn.ParameterType with
+            | TBounded r -> $"FsPure.Bounded({sym fn.Parameter}, {rangeArguments r}); "
+            | _ -> ""
         for declaration in program.Declarations do addMember $"private static {csType declaration.Type} {sym declaration.Id} = default!;"
         for fn in program.Functions do
             let captures = fn.Captures |> List.filter (fun id -> not (globalIds.Contains id)) |> List.map (fun id -> $"{csType symbolTypes.[id]} {sym id}")
             let parameters = String.concat comma (captures @ [$"{csType fn.ParameterType} {sym fn.Parameter}"])
             let body=within (fn.Parameter::fn.Captures) (fun () -> coerce fn.Body.Type fn.ReturnType (expression fn.Body))
-            addMember $"private static {csType fn.ReturnType} {funName fn.Id}({parameters}) {{ return {body}; }}"
+            addMember $"private static {csType fn.ReturnType} {funName fn.Id}({parameters}) {{ {parameterGuard fn}return {body}; }}"
             if assemblyMode then
                 let chain=functionChain Set.empty fn.Id
                 let last=List.last chain
                 let captures=fn.Captures |> List.filter (fun id -> not (globalIds.Contains id)) |> List.map (fun id -> $"{nativeType symbolTypes.[id]} {sym id}")
                 let parameters=String.concat comma (captures @ (chain |> List.map (fun parameter -> $"{nativeType parameter.ParameterType} {sym parameter.Parameter}")))
                 let body=within (fn.Captures @ (chain |> List.map _.Parameter)) (fun () -> nativeBody fn chain)
-                addMember $"private static {csType last.ReturnType} Native{funName fn.Id}({parameters}) {{ {body} }}"
+                let guards = chain |> List.map parameterGuard |> String.concat ""
+                addMember $"private static {csType last.ReturnType} Native{funName fn.Id}({parameters}) {{ {guards}{body} }}"
         let needsInitialization=not assemblyMode || not program.Declarations.IsEmpty
         let forceInitialization=if needsInitialization then "_ = Initialization.Value;" else ""
         if needsInitialization then

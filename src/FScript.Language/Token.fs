@@ -8,6 +8,7 @@ type TokenKind =
     | Ident of string
     | TypeVariable of string
     | IntLit of int64
+    | MinIntMagnitude
     | FloatLit of float
     | StringLit of string
     | InterpString of string

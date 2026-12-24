@@ -4,6 +4,8 @@ module BuiltinSignatures =
     let builtinSchemes : Map<string, Scheme> =
         [ "Env.setExitCode", Forall([], TFun(TInt, TUnit))
           "ignore", Forall([ 0 ], TFun(TVar 0, TUnit))
+          "Int.convert", Forall([0; 1], TFun(TVar 0, TVar 1))
+          "Int.tryConvert", Forall([0; 1], TFun(TVar 0, TOption(TVar 1)))
           "Int.tryParse", Forall([], TFun(TString, TOption TInt))
           "Float.tryParse", Forall([], TFun(TString, TOption TFloat))
           "Bool.tryParse", Forall([], TFun(TString, TOption TBool))

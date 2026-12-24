@@ -117,3 +117,20 @@ type HostManagedTests() =
             { bad with Impl = fun _ _ -> VList [VOption None; VOption(Some(VRecord(Map.ofList ["Value", VInt 42L])))] }
         let registered = { registration with Functions = registration.Functions @ [badNested] }
         Assert.Throws<EvalException>(System.Action(fun () -> ScriptHost.loadSourceWithRegistration registered "Host.erase [None; Some (Host.node)]" |> ignore)) |> ignore
+
+    [<Test>]
+    member _.JsonChecksBoundedFields() =
+        let decode n =
+            let script = "type byte = 0..255\ntype Pixel = { bank: 0..15; offset: byte }\nJson.deserialize<Pixel> \"{\\\"bank\\\":15,\\\"offset\\\":" + n + "}\""
+            (load script).LastValue |> Pretty.valueToString
+        Assert.That(decode "255", Is.EqualTo("Some { bank = 15; offset = 255 }"))
+        Assert.That(decode "256", Is.EqualTo("None"))
+
+    [<Test>]
+    member _.ExportedRangeRejectsWrongIdentityAndInvalidValues() =
+        let loaded = load "type byte = 0..255\n[<export>] let echo (n: byte) = n"
+        let range = { Name = Some "byte"; Lower = 0L; Upper = 255L }
+        let call value = ScriptHost.invoke loaded "echo" [value]
+        Assert.That(call (VBounded(range,42L)) |> Pretty.valueToString, Is.EqualTo("42"))
+        for bad in [VInt 42L; VBounded(range,256L); VBounded({ range with Name = None },42L)] do
+            Assert.Throws<EvalException>(System.Action(fun () -> call bad |> ignore)) |> ignore

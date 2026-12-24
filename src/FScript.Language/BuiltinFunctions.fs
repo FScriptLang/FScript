@@ -99,6 +99,7 @@ module BuiltinFunctions =
         match key with
         | MKString value -> VString value
         | MKInt value -> VInt value
+        | MKBounded(r,n) -> VBounded(r,n)
         | MKBool value -> VBool value
         | MKUnionCase (typeName, caseName) -> VUnionCase(typeName, caseName, None)
 
@@ -106,6 +107,7 @@ module BuiltinFunctions =
         match value with
         | VString key -> MKString key
         | VInt key -> MKInt key
+        | VBounded(r,n) -> MKBounded(r,n)
         | VBool key -> MKBool key
         | VUnionCase (typeName, caseName, None) -> MKUnionCase(typeName, caseName)
         | _ -> fail $"{functionName} expects a string, int, bool, or payload-free union key"
@@ -114,6 +116,7 @@ module BuiltinFunctions =
         match a, b with
         | VUnit, VUnit -> true
         | VInt x, VInt y -> x = y
+        | VBounded(r,x), VBounded(s,y) -> r = s && x = y
         | VFloat x, VFloat y -> x = y
         | VBool x, VBool y -> x = y
         | VString x, VString y -> x = y
@@ -388,6 +391,7 @@ module BuiltinFunctions =
                         match value, needle with
                         | VUnit, VUnit -> true
                         | VInt x, VInt y -> x = y
+                        | VBounded(r,x), VBounded(s,y) -> r = s && x = y
                         | VFloat x, VFloat y -> x = y
                         | VBool x, VBool y -> x = y
                         | VString x, VString y -> x = y

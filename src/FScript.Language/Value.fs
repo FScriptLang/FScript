@@ -20,12 +20,14 @@ type HostPermissions =
 type MapKey =
     | MKString of string
     | MKInt of int64
+    | MKBounded of IntegerRange * int64
     | MKBool of bool
     | MKUnionCase of string * string
 
 type Value =
     | VUnit
     | VInt of int64
+    | VBounded of IntegerRange * int64
     | VFloat of float
     | VBool of bool
     | VString of string

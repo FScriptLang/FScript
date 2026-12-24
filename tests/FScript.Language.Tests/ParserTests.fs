@@ -797,9 +797,10 @@ type ParserTests () =
         act |> should throw typeof<ParseException>
 
     [<Test>]
-    member _.``Rejects return type annotation on non-function let binding`` () =
-        let act () = Helpers.parse "let value : int = 1" |> ignore
-        act |> should throw typeof<ParseException>
+    member _.``Parses value annotations on non-function let bindings`` () =
+        match Helpers.parse "let value : int = 1" with
+        | [ SLet("value", [], Some(TRName "int"), _, _, _, _) ] -> ()
+        | _ -> Assert.Fail("Expected an annotated binding")
 
     [<Test>]
     member _.``Rejects duplicate fields in record pattern`` () =

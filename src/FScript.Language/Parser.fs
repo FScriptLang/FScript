@@ -259,9 +259,30 @@ module Parser =
         let quantify parameters result =
             if List.isEmpty parameters then result else Some (TRForall(parameters, result))
 
+        let signedInteger () =
+            let start = stream.Peek().Span
+            let negative = stream.Match(Minus)
+            let token = stream.Next()
+            let span = mkSpanFrom start token.Span
+            match token.Kind with
+            | IntLit n -> (if negative then -n else n), span
+            | MinIntMagnitude when negative -> System.Int64.MinValue, span
+            | MinIntMagnitude -> raise (ParseException { Message = "Integer outside signed 64-bit bounds"; Span = span })
+            | _ -> raise (ParseException { Message = "Expected a signed integer literal"; Span = span })
+
+        let integerRange () =
+            let lower, start = signedInteger ()
+            stream.Expect(RangeDots, "Expected '..' between integer bounds") |> ignore
+            let upper, finish = signedInteger ()
+            let span = mkSpanFrom start finish
+            if lower > upper then
+                raise (ParseException { Message = "Lower bound exceeds upper bound"; Span = span })
+            { Name = None; Lower = lower; Upper = upper }, span
+
         let rec parseTypeRefAtom () : TypeRef =
             stream.SkipNewlines()
             match stream.Peek().Kind with
+            | IntLit _ | Minus | MinIntMagnitude -> TRRange(fst (integerRange ()))
             | Ident _ ->
                 let nameToken = stream.Peek()
                 let qualified = parseQualifiedTypeName()
@@ -518,11 +539,18 @@ module Parser =
                         doneCases <- true
                 [], (cases |> Seq.toList), { Start = lastSpan; End = lastSpan }
 
+            let mutable bounds = None
             let fields, cases, endSpan =
                 match stream.Peek().Kind with
+                | IntLit _ | Minus | MinIntMagnitude ->
+                    if isRec || not typeParameters.IsEmpty || backendImport.IsSome || builtInTypeNames.Contains name then
+                        raise (ParseException { Message = "Expected a plain integer range declaration with a new type name"; Span = nameTok.Span })
+                    let range, span = integerRange ()
+                    bounds <- Some range
+                    [], [], span
                 | LBrace -> parseRecordDecl()
                 | Bar | Ident _ -> parseUnionDecl()
-                | _ -> raise (ParseException { Message = "Expected record or union type declaration body"; Span = stream.Peek().Span })
+                | _ -> raise (ParseException { Message = "Expected record, union or integer range type declaration body"; Span = stream.Peek().Span })
 
             if hasOuterIndent then
                 stream.SkipNewlines()
@@ -538,12 +566,15 @@ module Parser =
                     | _ -> raise (ParseException { Message = "Import requires module path and member name: [<Import(\"module/path\", \"Member\")>]"; Span = attribute.Span }))
             let span = mkSpanFrom typeTok.Span endSpan
             recordFieldLabels span labels
-            SType { Name = name; TypeParameters = typeParameters; IsRecursive = isRec; Fields = fields; Cases = cases; Import = import; Span = span }
+            SType { Name = name; TypeParameters = typeParameters; IsRecursive = isRec; Bounds = bounds; Fields = fields; Cases = cases; Import = import; Span = span }
 
         and parsePattern () : Pattern =
             stream.SkipNewlines()
             let t = stream.Peek()
             match t.Kind with
+            | Minus | MinIntMagnitude ->
+                let n, span = signedInteger ()
+                PLiteral(LInt n, span)
             | Ident name when name = "_" ->
                 let t = stream.Next()
                 PWildcard t.Span
@@ -791,6 +822,9 @@ module Parser =
             stream.SkipNewlines()
             let t = stream.Peek()
             match t.Kind with
+            | Minus | MinIntMagnitude ->
+                let n, span = signedInteger ()
+                ELiteral(LInt n, span)
             | IntLit _ | FloatLit _ | StringLit _ | BoolLit _ ->
                 let t = stream.Next()
                 ELiteral(parseLiteral t, t.Span)
@@ -1404,8 +1438,6 @@ module Parser =
             stream.SkipNewlines()
             let returnAnnotation =
                 if stream.Match(Colon) then
-                    if args.Count = 0 then
-                        raise (ParseException { Message = "Return type annotations are only supported on function let bindings"; Span = stream.Peek().Span })
                     Some (parseTypeRef())
                 else
                     None
@@ -1616,8 +1648,6 @@ module Parser =
             stream.SkipNewlines()
             let returnAnnotation =
                 if stream.Match(Colon) then
-                    if args.Count = 0 then
-                        raise (ParseException { Message = "Return type annotations are only supported on function let bindings"; Span = stream.Peek().Span })
                     Some (parseTypeRef())
                 else
                     None

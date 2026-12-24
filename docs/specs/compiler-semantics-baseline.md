@@ -117,3 +117,7 @@ raise or integer division by zero must reach the intended failure category on ev
 target. Unexpected compiler/runtime failures fail the
 check. The initial subset and replay contract are documented in
 [Backend conformance property tests](../guides/backend-property-tests.md).
+
+## Bounded integer execution
+
+All execution paths preserve [range identity and checks](supported-types.md#bounded-integers). Each arithmetic operation checks its result before narrowing to signed 64-bit storage. A failed operation or conversion remains observable even when its result is unused. An unreachable operation must not fail. Serialized IR retains both endpoints and the optional declaration name. Readers reject reversed ranges, unknown names, inconsistent bounds and invalid bounded constants.

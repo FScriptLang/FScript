@@ -55,6 +55,11 @@ module IrArtifact =
         writer.WriteStartObject()
         let kind, arguments, name =
             match value with
+            | TIntegerLiteral _ -> invalidOp "Unresolved integer literal in artifact"
+            | TBounded r ->
+                writer.WriteNumber("lower", r.Lower)
+                writer.WriteNumber("upper", r.Upper)
+                "bounded-int", [], r.Name
             | TUnit -> "unit", [], None | TInt -> "int", [], None | TFloat -> "float", [], None
             | TBool -> "bool", [], None | TString -> "string", [], None | TTypeToken -> "type-token", [], None
             | TList item -> "list", [ item ], None | TTask item -> "task", [ item ], None
@@ -367,6 +372,12 @@ module IrArtifact =
     let rec private readType (element: JsonElement) =
         let args () = (property "arguments" element).EnumerateArray() |> Seq.map readType |> Seq.toList
         match stringProperty "kind" element with
+        | "bounded-int" ->
+            let lower = (property "lower" element).GetInt64()
+            let upper = (property "upper" element).GetInt64()
+            if lower > upper then invalidOp "Invalid integer range in artifact"
+            let name = if hasProperty "name" element then Some(stringProperty "name" element) else None
+            TBounded { Name = name; Lower = lower; Upper = upper }
         | "unit" -> TUnit | "int" -> TInt | "float" -> TFloat | "bool" -> TBool | "string" -> TString | "type-token" -> TTypeToken
         | "list" -> TList(args().Head) | "task" -> TTask(args().Head) | "option" -> TOption(args().Head) | "tuple" -> TTuple(args())
         | "map" -> let values = args() in TMap(values.[0], values.[1])

@@ -14,7 +14,7 @@ module internal Harness =
 
     let rec private formatLirValue = function
         | LirValue.VUnit -> "()"
-        | LirValue.VInt value -> string value
+        | LirValue.VInt value | LirValue.VBounded(_,value) -> string value
         | LirValue.VFloat value -> value.ToString("R", Globalization.CultureInfo.InvariantCulture)
         | LirValue.VBool value -> string value |> _.ToLowerInvariant()
         | LirValue.VString value -> quoteString value
@@ -27,7 +27,7 @@ module internal Harness =
         | LirValue.VUnion(_, caseName, Some value) -> caseName + " " + formatLirValue value
         | LirValue.VMap entries -> "map { " + (entries |> List.map (fun (key, value) -> formatLirValue key + " => " + formatLirValue value) |> String.concat "; ") + " }"
         | LirValue.VTypeToken value -> "<type " + Types.typeToString value + ">"
-        | LirValue.VClosure _ | LirValue.VIntrinsic _ | LirValue.VExternal _ | LirValue.VTargetImport _ -> "<function>"
+        | LirValue.VClosure _ | LirValue.VConvert _ | LirValue.VIntrinsic _ | LirValue.VExternal _ | LirValue.VTargetImport _ -> "<function>"
         | LirValue.VRuntimeContext -> "<runtime-context>"
     let formatLir value = formatLirValue value
 

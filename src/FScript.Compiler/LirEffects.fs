@@ -112,6 +112,7 @@ module LirEffects =
                 let root,args=spine value []
                 combine (child root :: (args |> List.map child) @ [apply environment Set.empty root args])
             | Lir.Fail _ | Lir.ForEach _ -> Observable
+            | Lir.Operation _ when (match value.Type with TBounded _ | TVar _ | TNumeric _ -> true | _ -> false) -> Observable
             | Lir.Operation((Lir.IntDivide | Lir.IntRemainder | Lir.NumericDivide) as operation,values) ->
                 if nonzeroDivision operation values then combine (List.map child values) else Observable
             | Lir.Operation(Lir.StructuralEqual,values) -> if List.forall (fun (value: Lir.Expression) -> stable Set.empty value.Type) values then combine (List.map child values) else Observable

@@ -101,6 +101,7 @@ module HostInterop =
         | TRecord fields, VRecord values -> fieldsMatch fields values
         | TRecordShape (_, fields, constructible), VHostManaged host -> not constructible && fieldsMatch fields host.Fields
         | TRecordShape (_, fields, _), VRecord values -> fieldsMatch fields values
+        | TBounded r, VBounded(actual, n) -> actual = r && r.Contains n
         | TUnit, VUnit | TInt, VInt _ | TFloat, VFloat _ | TBool, VBool _ | TString, VString _ -> true
         | TList t, VList values -> List.forall (matches definitions t) values
         | TTuple ts, VTuple values -> ts.Length = values.Length && List.forall2 (matches definitions) ts values
@@ -116,6 +117,7 @@ module HostInterop =
         | TTask _, VTask _ | TTypeToken, VTypeToken _ -> true
         | TFun _, (VClosure _ | VExternal _ | VUnionCtor _) -> true
         | TVar _, _ -> true
+        | TNumeric _, VBounded(r,n) -> r.Contains n
         | TNumeric _, (VInt _ | VFloat _) -> true
         | _ -> false
 
@@ -154,12 +156,14 @@ module HostInterop =
             match key with
             | MKString s -> VString s
             | MKInt n -> VInt n
+            | MKBounded(r,n) -> VBounded(r,n)
             | MKBool b -> VBool b
             | MKUnionCase (name, caseName) -> VUnionCase(name, caseName, None)
         let valueType value =
             match value with
             | VUnit -> TUnit
             | VInt _ -> TInt
+            | VBounded(r,_) -> TBounded r
             | VFloat _ -> TFloat
             | VBool _ -> TBool
             | VString _ -> TString

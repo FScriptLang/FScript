@@ -214,6 +214,7 @@ type DebugSession(registration: ExtensionRegistration, program: Program, stopOnE
             match value with
             | VHostManaged host -> host.Descriptor.Name
             | VUnionCase(name,_,_) -> displayName name
+            | VBounded(r,_) -> r.Display
             | VInt _ -> "int" | VFloat _ -> "float" | VBool _ -> "bool" | VString _ -> "string" | VUnit -> "unit"
             | VList _ -> "list" | VTuple _ -> "tuple" | VMap _ -> "map" | VRecord _ -> "record" | VOption _ -> "option"
             | VClosure _ | VExternal _ | VUnionCtor _ -> "function" | VTask _ -> "task" | VTypeToken _ -> "type"

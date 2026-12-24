@@ -1034,3 +1034,63 @@ type TypeInferenceTests () =
         let reject () = infer "(get 0 + 1, if get true then 1 else 0)" |> ignore
         Assert.Throws<TypeException>(System.Action reject) |> ignore
         infer "let x = true\n    (get 0 + 1, x)" |> ignore
+
+[<TestFixture>]
+type IntegerRangeTests() =
+    let prefix = "type byte = 0..255\ntype opacity = 0..255\nlet b: byte = 42\n"
+
+    [<TestCase("let o: opacity = b")>]
+    [<TestCase("let n: int = b")>]
+    [<TestCase("let n: 0..255 = b")>]
+    [<TestCase("let a: 0..15 = 1\nlet n: 0..255 = a")>]
+    [<TestCase("let x = 42\nlet y: byte = x")>]
+    [<TestCase("let f x = x + 1\nf b")>]
+    [<TestCase("b + Int.convert<opacity> b")>]
+    [<TestCase("b = Int.convert<opacity> b")>]
+    [<TestCase("b < 256")>]
+    [<TestCase("b + -1")>]
+    [<TestCase("let x: byte = -1")>]
+    [<TestCase("let x: byte list = [1; 256]")>]
+    [<TestCase("Int.convert<float> b")>]
+    [<TestCase("Int.tryConvert<byte> 1.5")>]
+    [<TestCase("Int.convert 42")>]
+    [<TestCase("type color = { bank: 0..15; offset: byte }\n{ bank = 16; offset = b }")>]
+    member _.RejectsImplicitConversions body =
+        (fun () -> Helpers.infer (prefix + body) |> ignore) |> should throw typeof<TypeException>
+
+    [<TestCase("type bad = 1..0")>]
+    [<TestCase("type bad = 0..(2 + 1)")>]
+    [<TestCase("type bad = 0..9223372036854775808")>]
+    [<TestCase("type bad = -9223372036854775809..1")>]
+    [<TestCase("type bad = 0.1..1.0")>]
+    member _.InvalidBounds source =
+        (fun () -> Helpers.parse source |> ignore) |> should throw typeof<ParseException>
+
+    [<TestCase("let inc (x: byte) = x + 1\ninc 254", "255")>]
+    [<TestCase("let add x y = x + y\n(add 1 b, add b 2, add 255 1)", "(43, 44, 256)")>]
+    [<TestCase("let x: -128..127 = -1\nx + -2", "-3")>]
+    [<TestCase("let x: 0..0 = 0\nx + x", "0")>]
+    [<TestCase("let x: -9223372036854775808..9223372036854775807 = -9223372036854775808\nx", "-9223372036854775808")>]
+    [<TestCase("let x: byte = if true then 1 else 2\nx + b", "43")>]
+    [<TestCase("let x: byte list = [1; 2]\nList.map (fun v -> v + b) x", "[43;44]")>]
+    [<TestCase("type rgb = { red: 0..255; green: 0..255 }\nlet c = { red=42; green=1 }\n{ c with red = c.green }.red", "1")>]
+    [<TestCase("match b with | 42 -> true | _ -> false", "true")>]
+    [<TestCase("(Int.tryConvert<byte> 256, Int.tryConvert<opacity> b, Int.convert<int> b)", "(None, Some 42, 42)")>]
+    [<TestCase("let twice x = x + x\nlet c: byte = twice b\nc", "84")>]
+    member _.ContextualLiteralsAndCheckedArithmetic (body, expected: string) =
+        Helpers.evalToString (prefix + body) |> should equal expected
+
+    [<TestCase("b - 43")>]
+    [<TestCase("(b * 7) / 2")>]
+    [<TestCase("Int.tryConvert<byte> (b * b)")>]
+    [<TestCase("Int.convert<0..15> b")>]
+    [<TestCase("let x: -9223372036854775808..9223372036854775807 = 9223372036854775807\nx + 1")>]
+    [<TestCase("let x: 2..10 = 2\nx / 2")>]
+    member _.RejectsInvalidIntermediateResults body =
+        (fun () -> Helpers.eval (prefix + body) |> ignore) |> should throw typeof<EvalException>
+
+    [<Test>]
+    member _.ValueAnnotationsApplyInsideFunctions() =
+        let source = "let value: int = 2\nlet f x =\n    let bank: 0..15 = 3\n    let offset: byte = 40\n    Int.convert<int> (offset + x) + Int.convert<int> bank\nf 1 + value"
+        Helpers.evalToString (prefix + source) |> should equal "46"
+        (fun () -> Helpers.infer "let f x =\n    let y: bool = 1\n    y" |> ignore) |> should throw typeof<TypeException>

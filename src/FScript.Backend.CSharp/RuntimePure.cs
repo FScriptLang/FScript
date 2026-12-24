@@ -9,6 +9,25 @@ namespace __NAMESPACE__;
 
 internal static class FsPure
 {
+    public static long Bounded(long n, long lower, long upper, string name) =>
+        n >= lower && n <= upper ? n : throw new OverflowException($"Value {n} is outside {name} ({lower}..{upper})");
+
+    public static Option<long> TryBounded(long n, long lower, long upper) =>
+        n >= lower && n <= upper ? Option<long>.Some(n) : default;
+
+    public static long RangeArithmetic(long x, long y, string op, long lower, long upper, string name)
+    {
+        // A product of two Int64 values always fits in Int128.
+        Int128 a = x, b = y;
+        Int128 n = op switch {
+            "+" => a + b, "-" => a - b, "*" => a * b, "/" => a / b, "%" => a % b,
+            _ => throw new InvalidOperationException("Invalid bounded integer operator")
+        };
+        if (n < lower || n > upper)
+            throw new OverflowException($"{op}: Value {n} is outside {name} ({lower}..{upper})");
+        return (long)n;
+    }
+
     public static long IntDivide(long left, long right) => left / right;
     public static long IntRemainder(long left, long right) => left % right;
     private static bool WhiteSpace(char c) => (c>='\u0009' && c<='\u000d') || c=='\u0020' || c=='\u0085' || c=='\u00a0' || c=='\u1680' || (c>='\u2000' && c<='\u200a') || c=='\u2028' || c=='\u2029' || c=='\u202f' || c=='\u205f' || c=='\u3000';

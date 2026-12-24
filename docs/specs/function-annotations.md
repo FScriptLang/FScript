@@ -37,8 +37,8 @@ This document specifies type annotations for function parameters and returns in 
 - Annotated parameters use parenthesized form `(name: Type)`.
 - Let-bound function returns use `: Type` after all parameters and before `=`.
   - `let f x y : int = x + y`
-- Return annotations are valid only for function bindings (bindings with at least one parameter).
-  - `let value : int = 1` is not valid.
+- A single-name value binding may also have an annotation, as in `let value: int = 1`. The annotation constrains the whole initializer. This works at the top level and in local bindings.
+- A [bounded integer](supported-types.md#bounded-integers) annotation checks literals at compile time. For example, `let value: 0..15 = 16` fails during inference.
 
 ## Generic functions
 
@@ -84,7 +84,7 @@ Recursive bindings use monomorphic references within their own recursive group.
 - A return annotation constrains the inferred function result type.
 - Body usage unifies against the declared annotation.
 - Inferred function types include annotated parameter and return constraints.
-- `numeric` annotations introduce fresh constrained variables, accepting only `int` or `float`. Body usage establishes relationships between them; `let add (x: numeric) (y: numeric) : numeric = x + y` ties both arguments and the result to one concrete type per application.
+- `numeric` annotations introduce fresh constrained variables, accepting `int`, `float`, or a bounded integer type. Body usage establishes relationships between them; `let add (x: numeric) (y: numeric) : numeric = x + y` ties both arguments and the result to one concrete type per application.
 - A concrete numeric annotation narrows a shared numeric relationship without conversion: `let add x (y: int) = x + y` infers `(x: int) -> (y: int) -> int` and rejects float arguments.
 
 ## Practical use

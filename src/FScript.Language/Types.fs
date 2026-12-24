@@ -3,9 +3,21 @@ namespace FScript.Language
 open System
 
 [<StructuralEquality; StructuralComparison>]
+type IntegerRange =
+    { Name: string option
+      Lower: int64
+      Upper: int64 }
+    member r.Contains n = r.Lower <= n && n <= r.Upper
+    member r.Display = defaultArg r.Name $"{r.Lower}..{r.Upper}"
+    member r.Error n = $"Value {n} is outside {r.Display} ({r.Lower}..{r.Upper})"
+
+[<StructuralEquality; StructuralComparison>]
 type Type =
     | TUnit
     | TInt
+    | TBounded of IntegerRange
+    // A pending literal constraint exists only while checking one binding.
+    | TIntegerLiteral of id: int * constraints: (int64 * Span) list
     | TFloat
     | TBool
     | TString
@@ -49,6 +61,24 @@ type PurityContracts =
 
 module PurityContracts =
     let empty = { PureFunctions = Set.empty; PureTypes = Set.empty }
+
+module IntegerRange =
+    // Compute before narrowing so a machine overflow cannot wrap into the range.
+    let arithmetic (range: IntegerRange) op (x: int64) (y: int64) =
+        let a, b = bigint x, bigint y
+        if y = 0L && (op = "/" || op = "%") then Error "Division by zero."
+        else
+            let result =
+                match op with
+                | "+" -> a + b
+                | "-" -> a - b
+                | "*" -> a * b
+                | "/" -> a / b
+                | "%" -> a % b
+                | _ -> invalidArg "op" "Unknown integer operation"
+            if result < bigint range.Lower || result > bigint range.Upper then
+                Error $"{op}: {range.Error result}"
+            else Ok(int64 result)
 
 module Types =
     let mutable private nextId = 0
@@ -118,6 +148,16 @@ module Types =
             | _ -> typ
         | _ -> typ
 
+    let rec containsRange = function
+        | TBounded _ -> true
+        | TFun(a,b) | TMap(a,b) -> containsRange a || containsRange b
+        | TList t | TOption t | TTask t | TGenericDefinition(_,t) -> containsRange t
+        | TRecord fields | TRecordShape(_,fields,_) | THostManaged(_,fields) ->
+            fields |> Map.exists (fun _ -> containsRange)
+        | TTuple ts | TApplied(_,ts) -> List.exists containsRange ts
+        | TUnion(_,cases) -> cases |> Map.exists (fun _ -> Option.exists containsRange)
+        | _ -> false
+
     let definitionBody = function
         | TGenericDefinition (_, body) -> body
         | typ -> typ
@@ -128,7 +168,7 @@ module Types =
 
     let rec ftvType t =
         match t with
-        | TUnit | TInt | TFloat | TBool | TString -> Set.empty
+        | TUnit | TInt | TBounded _ | TFloat | TBool | TString -> Set.empty
         | TList t1 -> ftvType t1
         | TTask t1 -> ftvType t1
         | TTuple ts -> ts |> List.map ftvType |> List.fold Set.union Set.empty
@@ -141,7 +181,7 @@ module Types =
         | TApplied (_, arguments) -> arguments |> List.map ftvType |> List.fold Set.union Set.empty
         | TGenericDefinition (parameters, body) -> Set.difference (ftvType body) (Set.ofList parameters)
         | TNamed _ | TUnion _ | TTypeToken -> Set.empty
-        | TVar v | TNumeric v -> Set.singleton v
+        | TVar v | TIntegerLiteral(v, _) | TNumeric v -> Set.singleton v
 
     let ftvScheme (Forall (vars, t)) =
         Set.difference (ftvType t) (Set.ofList vars)
@@ -161,7 +201,8 @@ module Types =
         let rec go t =
             match t with
             | TUnit -> "unit"
-            | TInt -> "int"
+            | TInt | TIntegerLiteral _ -> "int"
+            | TBounded range -> range.Display
             | TFloat -> "float"
             | TBool -> "bool"
             | TString -> "string"

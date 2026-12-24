@@ -131,6 +131,26 @@ module internal BackendProperties =
     let private textValue tree =
         match scalarValue 0 tree with Text s -> s | _ -> failwith "Invalid text tree"
 
+    let checkBounded source (expected: string option) =
+        let program = (Harness.compile source).Lir
+        let actual =
+            try Some (Harness.legacy source).Value
+            with EvalException error when error.Message.Contains("outside") -> None
+        Assert.That(actual, Is.EqualTo(expected))
+        match Harness.lir source, expected with
+        | Ok result, Some text -> Assert.That(result.Value, Is.EqualTo(text))
+        | Error "FSI3011", None -> ()
+        | other -> failwithf "Unexpected LIR outcome %A" other
+        for generate in [csharp; dotnet] do
+            let bytes = generate program
+            let result =
+                try execute bytes |> Result.toOption |> Option.map _.Value
+                with error ->
+                    match unwrap error with
+                    | :? OverflowException as ex when ex.Message.Contains("outside") -> None
+                    | ex -> raise ex
+            Assert.That(result, Is.EqualTo(expected))
+
     let check p =
         let source = BackendPrograms.source p
         let program = Harness.compile source
@@ -164,6 +184,28 @@ module internal BackendProperties =
 
 [<TestFixture; NonParallelizable>]
 type BackendPropertyTests() =
+    [<Test>]
+    member _.BoundedMatch() =
+        BackendProperties.checkBounded "let n: -2..2 = -1\nmatch n with | -1 -> 42 | _ -> 0" (Some "42")
+
+    [<Test>]
+    member _.BoundedArithmetic() =
+        let source = "type byte = 0..255\nlet add x y = x + y\nlet b: byte = 100\n"
+        BackendProperties.checkBounded (source + "(add b b, add 255 1, b + 1, b % 3, b < 255)") (Some "(200, 256, 101, 1, true)")
+
+    [<Test>]
+    member _.BoundedConversions() =
+        let source = "type byte = 0..255\ntype color = { bank: 0..15; offset: byte }\nlet c: color = { bank = 3; offset = 42 }\n"
+        BackendProperties.checkBounded (source + "(Int.convert<byte> c.bank, Int.tryConvert<0..15> c.offset, Int.convert<int> c.offset)") (Some "(3, None, 42)")
+
+    [<TestCase("let unused = b + 1\n42")>]
+    [<TestCase("let add x y = x + y\nadd b 1")>]
+    [<TestCase("Int.convert<byte> 256")>]
+    [<TestCase("let unused = Int.convert<byte> 256\n42")>]
+    [<TestCase("let x: -9223372036854775808..9223372036854775807 = 9223372036854775807\nx + 1")>]
+    member _.BoundedFailures body =
+        BackendProperties.checkBounded ("type byte = 0..255\nlet b: byte = 255\n" + body) None
+
     static member Cases =
         [for shape in BackendPrograms.shapes do
             for seed in [104729UL;130363UL] do

@@ -200,7 +200,7 @@ let private mapKeyToTagged key =
     match key with
     | MKString value ->
         createObj [ "kind" ==> "string"; "value" ==> value ]
-    | MKInt value ->
+    | MKInt value | MKBounded(_,value) ->
         createObj [ "kind" ==> "int"; "value" ==> value ]
     | MKBool value ->
         createObj [ "kind" ==> "bool"; "value" ==> value ]
@@ -211,7 +211,7 @@ let rec private valueToTaggedWithContext context value : obj =
     let valueToTagged = valueToTaggedWithContext context
     match value with
     | VUnit -> createObj [ "kind" ==> "unit" ]
-    | VInt value -> createObj [ "kind" ==> "int"; "value" ==> value ]
+    | VInt value | VBounded(_,value) -> createObj [ "kind" ==> "int"; "value" ==> value ]
     | VFloat value -> createObj [ "kind" ==> "float"; "value" ==> value ]
     | VBool value -> createObj [ "kind" ==> "bool"; "value" ==> value ]
     | VString value -> createObj [ "kind" ==> "string"; "value" ==> value ]
@@ -783,6 +783,14 @@ let invoke (loaded: obj) (name: string) (args: obj) : obj =
                 []
             else
                 args |> unbox<obj array> |> Array.toList |> List.map valueFromJs
+        // JavaScript transports bounded values as integer tags. Recover the
+        // concrete parameter type at this boundary, then validate the value.
+        let rec arguments signature args =
+            match signature, args with
+            | TFun(TBounded r,rest), VInt n :: tail -> VBounded(r,n) :: arguments rest tail
+            | TFun(_,rest), item :: tail -> item :: arguments rest tail
+            | _ -> args
+        let values = arguments loaded.exportedFunctionTypes[name] values
         HostInterop.validateCall loaded.typeDefs loaded.exportedFunctionTypes[name] values
             (fun () -> (Eval.invokeValueWithPermissionsAndExitCode loaded.registration.Permissions loaded.typeDefs fnValue values).Value) |> valueToTagged)
 

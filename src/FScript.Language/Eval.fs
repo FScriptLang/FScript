@@ -199,7 +199,7 @@ module Eval =
     let rec private valueToInterpolationString v =
         match v with
         | VUnit -> "()"
-        | VInt i -> string i
+        | VInt i | VBounded(_, i) -> string i
         | VFloat f -> string f
         | VBool b -> if b then "true" else "false"
         | VString s -> s
@@ -218,7 +218,7 @@ module Eval =
             let mapKeyToString key =
                 match key with
                 | MKString s -> $"\"{s}\""
-                | MKInt i -> string i
+                | MKInt i | MKBounded(_, i) -> string i
                 | MKBool b -> if b then "true" else "false"
                 | MKUnionCase (typeName, caseName) -> $"{typeName}.{caseName}"
             fields
@@ -240,6 +240,7 @@ module Eval =
         match a, b with
         | VUnit, VUnit -> true
         | VInt x, VInt y -> x = y
+        | VBounded(r,x), VBounded(s,y) -> r = s && x = y
         | VFloat x, VFloat y -> x = y
         | VBool x, VBool y -> x = y
         | VString x, VString y -> x = y
@@ -274,6 +275,7 @@ module Eval =
         match key with
         | MKString s -> VString s
         | MKInt i -> VInt i
+        | MKBounded(r,i) -> VBounded(r,i)
         | MKBool b -> VBool b
         | MKUnionCase (typeName, caseName) -> VUnionCase(typeName, caseName, None)
 
@@ -281,6 +283,7 @@ module Eval =
         match value with
         | VString s -> MKString s
         | VInt i -> MKInt i
+        | VBounded(r,i) -> MKBounded(r,i)
         | VBool b -> MKBool b
         | VUnionCase (typeName, caseName, None) -> MKUnionCase(typeName, caseName)
         | _ -> raise (EvalException { Message = "Map key must be string, int, bool, or a payload-free union case"; Span = span })
@@ -288,6 +291,7 @@ module Eval =
     let rec private valueMatchesTypeRef (typeDefs: Map<string, Type>) (tref: TypeRef) (value: Value) : bool =
         let rec resolve (tref: TypeRef) : Type option =
             match tref with
+            | TRRange r -> Some(TBounded r)
             | TRName "unit" -> Some TUnit
             | TRName "int" -> Some TInt
             | TRName "float" -> Some TFloat
@@ -343,6 +347,7 @@ module Eval =
             match t, value with
             | TUnit, VUnit -> true
             | TInt, VInt _ -> true
+            | TBounded r, VBounded(s, n) -> r = s && r.Contains n
             | TFloat, VFloat _ -> true
             | TBool, VBool _ -> true
             | TString, VString _ -> true
@@ -466,6 +471,7 @@ module Eval =
         match pat, value with
         | PWildcard _, _ -> Some Map.empty
         | PVar (name, _), v -> Some (Map.ofList [ name, v ])
+        | PLiteral (LInt n, _), VBounded(_, x) -> if n = x then Some Map.empty else None
         | PLiteral (lit, _), v ->
             if valuesEqual (literalToValue lit) v then Some Map.empty else None
         | PNil _, VList [] -> Some Map.empty
@@ -530,6 +536,13 @@ module Eval =
         match op with
         | "+" | "-" | "*" | "/" | "%" | "<" | ">" | "<=" | ">=" ->
             match av, bv with
+            | VBounded(r,x), VBounded(s,y) when r = s ->
+                match op with
+                | "<" | ">" | "<=" | ">=" -> integerOperator op x y
+                | _ ->
+                    match IntegerRange.arithmetic r op x y with
+                    | Ok n -> VBounded(r,n)
+                    | Error message -> raise (EvalException { Message = message; Span = span })
             | VInt x, VInt y -> integerOperator op x y
             | _ when op = "%" -> raise (EvalException { Message = "Integer operands required"; Span = span })
             | VFloat x, VFloat y ->
@@ -889,6 +902,25 @@ module Eval =
 #endif
                 Execution.result value
         match expr with
+        | EEvaluationType(ELiteral(LInt n,_), TBounded range) -> immediate (VBounded(range,n))
+        | EEvaluationType(ETypeApply(EFieldGet(EVar("Int",_), ("convert" | "tryConvert" as name),_), _, span), (TFun(_,result) as signature)) ->
+            let target = match result with TOption t -> t | t -> t
+            let convert _ = function
+                | [VInt n] | [VBounded(_,n)] ->
+                    let converted =
+                        match target with
+                        | TInt -> Some(VInt n)
+                        | TBounded r when r.Contains n -> Some(VBounded(r,n))
+                        | TBounded _ -> None
+                        | _ -> invalidOp "Expected integer target"
+                    match result, converted with
+                    | TOption _, _ -> VOption converted
+                    | _, Some value -> value
+                    | TBounded r, None -> raise (EvalException { Message = r.Error n; Span = span })
+                    | _ -> invalidOp "Invalid integer conversion"
+                | _ -> invalidOp "Expected one integer argument"
+            immediate (VExternal({ Name = "Int." + name; RequiredPermissions = HostPermissions.None
+                                   Scheme = Forall([],signature); Arity = 1; Impl = convert }, []))
         | EEvaluationType(inner, signature) -> execution {
             let! value = evalExpr runtime typeDefs env inner
             return specializeFunction typeDefs env.Snapshot (Ast.spanOfExpr inner) signature value
@@ -1039,7 +1071,7 @@ module Eval =
                     | MEKeyValue(keyExpr, valueExpr) ->
                         let! key = evalExpr runtime typeDefs env keyExpr
                         match key with
-                        | VString _ | VInt _ | VBool _ | VUnionCase(_, _, None) ->
+                        | VString _ | VInt _ | VBounded _ | VBool _ | VUnionCase(_, _, None) ->
                             let converted = valueToMapKey (Ast.spanOfExpr keyExpr) key
                             let! value = evalExpr runtime typeDefs env valueExpr
                             return Map.add converted value acc
@@ -1078,7 +1110,7 @@ module Eval =
                 let rec find items current =
                     match items with [] -> None | head :: tail -> if current = index then Some head else find tail (current + 1L)
                 return VOption(if index < 0L then None else find values 0L)
-            | VMap values, (VString _ | VInt _ | VBool _ | VUnionCase(_, _, None)) -> return VOption(values.TryFind(valueToMapKey span key))
+            | VMap values, (VString _ | VInt _ | VBounded _ | VBool _ | VUnionCase(_, _, None)) -> return VOption(values.TryFind(valueToMapKey span key))
             | VMap _, _ -> return raise (EvalException { Message = "Map index key must be string, int, bool, or a payload-free union case"; Span = span })
             | VList _, _ -> return raise (EvalException { Message = "List index must be int"; Span = span })
             | _ -> return raise (EvalException { Message = "Index access requires a list or map value"; Span = span })

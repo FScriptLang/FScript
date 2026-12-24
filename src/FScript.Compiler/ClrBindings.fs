@@ -198,7 +198,7 @@ module ClrBindings =
         let rec named name =
             if names.Add name then definitions.TryFind name |> Option.iter visitType
         and visitType = function
-            | TNamed name -> named name
+            | TBounded { Name = Some name } | TNamed name -> named name
             | TApplied (name, arguments) -> named name; List.iter visitType arguments
             | TGenericDefinition (_, body) -> visitType body
             | THostManaged(name,fields) -> named name; fields |> Map.iter (fun _ t -> visitType t)

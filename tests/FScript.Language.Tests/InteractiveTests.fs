@@ -63,3 +63,10 @@ type InteractiveTests () =
         | VInt 1L -> ()
         | value -> Assert.Fail($"Unexpected result: {Pretty.valueToString value}")
         calls |> should equal 1L
+
+    [<Test>]
+    member _.RetainedAnonymousRangeChecksLaterLiterals() =
+        let first = submit (Interactive.create []) "let n: 0..15 = 14"
+        let second = submit first.Session "n + 1"
+        Pretty.valueToString second.State.LastValue |> should equal "15"
+        (fun () -> submit first.Session "n + 2" |> ignore) |> should throw typeof<EvalException>

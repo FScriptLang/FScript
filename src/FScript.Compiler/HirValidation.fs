@@ -34,6 +34,7 @@ module HirValidation =
                 not (validSpan declaration.Span)
                 || match Types.definitionBody declaration.Definition with
                    | TRecord _ | THostManaged _ -> false
+                   | TBounded r -> r.Name <> Some declaration.Name || r.Lower > r.Upper
                    | TUnion(name, _) -> name <> declaration.Name
                    | _ -> true
                 || declaration.Import |> Option.exists (fun imported -> imported.Name <> declaration.Name))
@@ -65,6 +66,9 @@ module HirValidation =
                 | _ -> false
             | TGenericDefinition (parameters, body) ->
                 not parameters.IsEmpty && List.distinct parameters = parameters && validType (Set.ofList parameters) body
+            | TIntegerLiteral _ -> false
+            | TBounded r ->
+                r.Lower <= r.Upper && (r.Name |> Option.forall (fun name -> definitions.TryFind name = Some(TBounded r)))
             | TNamed name ->
                 match definitions.TryFind name with
                 | None | Some (TGenericDefinition _) -> false

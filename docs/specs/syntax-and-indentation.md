@@ -26,6 +26,8 @@ Backend `Import` requires exactly a target module path and member name, a comple
   - `fun (x: int) -> expr`
 - Let expression (layout style):
   - `let x = expr`
+  - `let x: Type = expr` for single-name value bindings
+  - `type byte = 0..255` for [bounded integers](supported-types.md#bounded-integers)
   - `let f () = expr`
   - `let (a, b) = expr` (tuple destructuring)
   - `let rec f x = ... and g y = ...`

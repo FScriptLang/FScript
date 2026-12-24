@@ -1,5 +1,7 @@
 namespace FScript.Compiler
 
+open FScript.Language
+
 /// Backend-private simplification over the closed, monomorphized LIR program.
 module LirSimplification =
     open LirEffects
@@ -58,6 +60,7 @@ module LirSimplification =
     /// Fold primitive operations only after their operands have been proven to be literals.
     let foldPrimitive (value: Lir.Expression) =
         match value.Node with
+        | Lir.Operation _ when (match value.Type with TBounded _ | TNumeric _ -> true | _ -> false) -> value
         | Lir.Operation(operation, [{ Node = Lir.Constant left }; { Node = Lir.Constant right }]) ->
             match fold operation left right with
             // Non-finite results stay in the operation form accepted by LIR artifacts.

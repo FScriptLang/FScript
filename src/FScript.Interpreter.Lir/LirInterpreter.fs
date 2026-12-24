@@ -10,6 +10,8 @@ type InterpreterContext =
 type LirValue =
     | VUnit
     | VInt of int64
+    | VBounded of IntegerRange * int64
+    | VConvert of Type
     | VFloat of float
     | VBool of bool
     | VString of string
@@ -61,6 +63,7 @@ module LirInterpreter =
     let rec private equal left right =
         match left, right with
         | VUnit, VUnit -> true
+        | VBounded(r,a), VBounded(s,b) -> r = s && a = b
         | VInt a, VInt b -> a = b
         | VFloat a, VFloat b -> a = b
         | VBool a, VBool b -> a = b
@@ -75,7 +78,7 @@ module LirInterpreter =
         | _ -> false
 
     let rec private formatValue = function
-        | VUnit -> "()" | VInt value -> string value | VFloat value -> value.ToString("R", System.Globalization.CultureInfo.InvariantCulture)
+        | VUnit -> "()" | VInt value | VBounded(_,value) -> string value | VFloat value -> value.ToString("R", System.Globalization.CultureInfo.InvariantCulture)
         | VBool value -> value.ToString().ToLowerInvariant() | VString value -> value
         | VTuple values -> "(" + (values |> List.map formatValue |> String.concat ", ") + ")"
         | VList values -> "[" + (values |> List.map formatValue |> String.concat ";") + "]"
@@ -95,7 +98,7 @@ module LirInterpreter =
             |> String.concat "; "
             |> fun value -> "map { " + value + " }"
         | VClosure _ -> "<function>"
-        | VIntrinsic _ -> "<intrinsic>"
+        | VConvert _ | VIntrinsic _ -> "<intrinsic>"
         | VExternal _ -> "<external>"
         | VTypeToken value -> $"<type {Types.typeToString value}>"
         | VRuntimeContext -> "<runtime-context>"
@@ -122,7 +125,7 @@ module LirInterpreter =
     let private invokeSupport apply span name arguments =
         let functions = System.Collections.Generic.Dictionary<ExternalFunction,LirValue>(HashIdentity.Reference)
         let rec toLanguage = function
-            | VUnit -> Value.VUnit | VInt x -> Value.VInt x | VFloat x -> Value.VFloat x
+            | VUnit -> Value.VUnit | VInt x -> Value.VInt x | VBounded(r,x) -> Value.VBounded(r,x) | VFloat x -> Value.VFloat x
             | VBool x -> Value.VBool x | VString x -> Value.VString x
             | VList xs -> Value.VList(List.map toLanguage xs)
             | VTuple xs -> Value.VTuple(List.map toLanguage xs)
@@ -133,7 +136,7 @@ module LirInterpreter =
             | VMap entries ->
                 Value.VMap(entries |> List.map (fun (key,value) ->
                     let key = match key with
-                              | VString x -> MKString x | VInt x -> MKInt x | VBool x -> MKBool x
+                              | VString x -> MKString x | VInt x -> MKInt x | VBounded(r,x) -> MKBounded(r,x) | VBool x -> MKBool x
                               | VUnion(t,c,None) -> MKUnionCase(t,c)
                               | _ -> invalidOp "Unsupported map key."
                     key,toLanguage value) |> Map.ofList)
@@ -148,7 +151,7 @@ module LirInterpreter =
                 functions.Add(callback,value)
                 Value.VExternal(callback,[])
         and fromLanguage = function
-            | Value.VUnit -> VUnit | Value.VInt x -> VInt x | Value.VFloat x -> VFloat x
+            | Value.VUnit -> VUnit | Value.VInt x -> VInt x | Value.VBounded(r,x) -> VBounded(r,x) | Value.VFloat x -> VFloat x
             | Value.VBool x -> VBool x | Value.VString x -> VString x
             | Value.VList xs -> VList(List.map fromLanguage xs)
             | Value.VTuple xs -> VTuple(List.map fromLanguage xs)
@@ -158,7 +161,7 @@ module LirInterpreter =
             | Value.VTypeToken t -> VTypeToken t
             | Value.VMap entries ->
                 VMap(entries |> Map.toList |> List.map (fun (key,value) ->
-                    let key = match key with MKString x -> VString x | MKInt x -> VInt x | MKBool x -> VBool x | MKUnionCase(t,c) -> VUnion(t,c,None)
+                    let key = match key with MKString x -> VString x | MKInt x -> VInt x | MKBounded(r,x) -> VBounded(r,x) | MKBool x -> VBool x | MKUnionCase(t,c) -> VUnion(t,c,None)
                     key,fromLanguage value))
             | Value.VExternal(callback,[]) when functions.ContainsKey callback -> functions[callback]
             | _ -> invalidOp "Unsupported library result."
@@ -328,6 +331,7 @@ module LirInterpreter =
     let rec private matchPlan (plan: Lir.PatternPlan) value =
         let rec matchesType expected item =
             match expected, item with
+            | TBounded r, VBounded(s,n) -> r = s && r.Contains n
             | TUnit, VUnit | TInt, VInt _ | TFloat, VFloat _ | TBool, VBool _ | TString, VString _ | TTypeToken, VTypeToken _ -> true
             | TApplied _, _ ->
                 match Types.expand currentTypeDefinitions.Value expected, item with
@@ -345,7 +349,7 @@ module LirInterpreter =
             | TMap(keyType, valueType), VMap entries -> entries |> List.forall (fun (key, value) -> matchesType keyType key && matchesType valueType value)
             | TUnion(typeName, _), VUnion(valueType, _, _) | TNamed typeName, VUnion(valueType, _, _) -> typeName = valueType
             | TNamed _, VRecord _ -> true
-            | TFun _, (VClosure _ | VIntrinsic _ | VExternal _) -> true
+            | TFun _, (VClosure _ | VConvert _ | VIntrinsic _ | VExternal _) -> true
             | TVar _, _ -> true
             | _ -> false
         let rec project (item: LirValue) (projection: Lir.ProjectionStep list) =
@@ -370,7 +374,11 @@ module LirInterpreter =
             if not (currentPlan.Checks |> List.forall (fun item ->
                 // Checks are evaluated against the plan's current root.
                 match item with
-                | Lir.LiteralCheck(projection, literal) -> project root projection |> Option.exists (equal (constantValue literal))
+                | Lir.LiteralCheck(projection, literal) ->
+                    project root projection |> Option.exists (fun value ->
+                        match literal, value with
+                        | Lir.Int n, VBounded(_,actual) -> n = actual
+                        | _ -> equal (constantValue literal) value)
                 | Lir.EmptyListCheck projection -> project root projection |> Option.exists (function VList [] -> true | _ -> false)
                 | Lir.NonEmptyListCheck projection -> project root projection |> Option.exists (function VList(_ :: _) -> true | _ -> false)
                 | Lir.TupleArityCheck(projection, arity) -> project root projection |> Option.exists (function VTuple items -> items.Length = arity | _ -> false)
@@ -438,6 +446,10 @@ module LirInterpreter =
 
     let rec private evaluate (environment: Frame) (expression: Lir.Expression) =
         match expression.Node with
+        | Lir.Constant(Lir.Int n) ->
+            match expression.Type with
+            | TBounded r -> Ok(VBounded(r,n))
+            | _ -> Ok(VInt n)
         | Lir.Constant value ->
             Ok(constantValue value)
         | Lir.Load id ->
@@ -492,6 +504,20 @@ module LirInterpreter =
                 | Error errors -> Error errors
                 | Ok right ->
                     match op, left, right with
+                    | Lir.NumericLessThan, VBounded(_,a), VBounded(_,b) -> Ok(VBool(a < b))
+                    | Lir.NumericGreaterThan, VBounded(_,a), VBounded(_,b) -> Ok(VBool(a > b))
+                    | Lir.NumericLessThanOrEqual, VBounded(_,a), VBounded(_,b) -> Ok(VBool(a <= b))
+                    | Lir.NumericGreaterThanOrEqual, VBounded(_,a), VBounded(_,b) -> Ok(VBool(a >= b))
+                    | _, VBounded(r,a), VBounded(s,b) when r = s && op <> Lir.StructuralEqual ->
+                        let symbol =
+                            match op with
+                            | Lir.NumericAdd -> "+" | Lir.NumericSubtract -> "-" | Lir.NumericMultiply -> "*"
+                            | Lir.NumericDivide -> "/" | Lir.IntRemainder -> "%" | _ -> ""
+                        if symbol = "" then fail "FSI3006" expression.Span "Invalid bounded integer operation."
+                        else
+                            match IntegerRange.arithmetic r symbol a b with
+                            | Ok n -> Ok(VBounded(r,n))
+                            | Error message -> fail (if message = "Division by zero." then "FSI3005" else "FSI3011") expression.Span message
                     | (Lir.IntAdd | Lir.NumericAdd), VInt a, VInt b -> Ok(VInt(a + b))
                     | (Lir.FloatAdd | Lir.NumericAdd), VFloat a, VFloat b -> Ok(VFloat(a + b))
                     | (Lir.IntSubtract | Lir.NumericSubtract), VInt a, VInt b -> Ok(VInt(a - b))
@@ -648,6 +674,10 @@ module LirInterpreter =
                     | Ok _ -> fail "FSI3017" expression.Span "Map spread requires a map."
                     | Error errors -> Error errors
             build entries
+        | Lir.Intrinsic ("Int.convert" | "Int.tryConvert") ->
+            match expression.Type with
+            | TFun(_,result) -> Ok(VConvert result)
+            | _ -> fail "FSI3006" expression.Span "Expected conversion signature."
         | Lir.Intrinsic name ->
             if intrinsicArity name = 0 then invokeIntrinsic (applyValue expression.Span) (preparePair expression.Span) expression.Span name []
             else Ok(VIntrinsic(name, []))
@@ -689,6 +719,17 @@ module LirInterpreter =
         let rec loop currentFunction currentValue =
             match currentFunction with
             | VClosure(parameter, _, body, captured) -> tailEvaluate (Argument(parameter, currentValue, captured.Value)) body
+            | VConvert result ->
+                match currentValue with
+                | VInt n | VBounded(_,n) ->
+                    let rec convert = function
+                        | TInt -> Ok(VInt n)
+                        | TBounded r when r.Contains n -> Ok(VBounded(r,n))
+                        | TBounded r -> fail "FSI3011" span (r.Error n)
+                        | TOption t -> Ok(VOption(Result.toOption (convert t)))
+                        | _ -> fail "FSI3006" span "Invalid integer conversion."
+                    convert result
+                | _ -> fail "FSI3006" span "Integer argument required."
             | VIntrinsic(name, existing) ->
                 let arguments = existing @ [ currentValue ]
                 if arguments.Length = intrinsicArity name then

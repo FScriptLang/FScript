@@ -10,6 +10,25 @@ This document specifies the value and type system used by the interpreter.
 - `bool`
 - `string`
 
+## Bounded integers
+
+```fsharp
+type byte = 0..255
+type opacity = 0..255
+type color = { bank: 0..15; offset: byte }
+let pixel: color = { bank = 3; offset = 240 }
+let brighter = { pixel with offset = pixel.offset + 10 }
+let alpha = Int.convert<opacity> brighter.offset
+```
+
+A range type has two inclusive signed 64-bit integer literal endpoints. Equal bounds define a single-value type. Reversed bounds, expressions and out-of-domain endpoints are invalid. The same syntax in an expression such as `[0..15]` still builds a list.
+
+A named declaration defines a distinct type. An inline range matches only an inline range with the same bounds. This rule applies to field assignments, function arguments, equality, ordering and arithmetic. Even a containing range or `int` requires [explicit conversion](stdlib-functions.md#int).
+
+Signed literals take a concrete range type from context. Inference rejects out-of-range literals before execution. Use parentheses around a negative function argument, as in `f (-1)`, to distinguish it from subtraction. A literal with no expected range defaults to `int` before generalization. Thus `let inc x = x + 1` remains `int -> int`, while `let inc (x: byte) = x + 1` returns `byte`. A previously bound `int` cannot be retyped as a literal.
+
+Every bounded `+`, `-`, `*`, `/` or `%` checks the mathematical result against the operand type before returning it, including in generic functions. The result retains that type. Division truncates toward zero. Division by zero and range violations fail at runtime. Intermediate results cannot wrap, clamp or exceed the bounds even when the final answer would fit. Convert operands to `int` explicitly to compute in the wider domain.
+
 ## Composite/container types
 - List: `'a list`
 - Task: `'a task`
@@ -157,10 +176,10 @@ Built-in containers use postfix syntax in source and type displays, including
 - Hindley–Milner style inference.
 - Independent inference calls may run concurrently; fresh type-variable identities remain isolated from races between callers.
 - Let-polymorphism. Variables associated with an existing opaque generic host instance remain fixed through aliases and captured closures. Independent callback variables remain polymorphic even in an aggregate containing that instance, and separate factory calls get fresh instance types.
-- `numeric` is a constrained inference meta-type that can specialize to `int` or `float`; it is not a distinct runtime value type and introduces no implicit conversion.
+- `numeric` is a constrained inference meta-type that can specialize to `int`, `float` or a bounded integer; it is not a distinct runtime value type and introduces no implicit conversion.
 - Arithmetic operators (`+`, `-`, `*`, `/`) unify both operand types and preserve that type as the result. Unresolved operands carry a shared numeric constraint: `let add x y = x + y` displays `numeric -> numeric -> numeric`. Each application specializes independently, returning `int` for integer operands or `float` for float operands.
 - Arithmetic rejects mixed `int`/`float` operands and nonnumeric operands during inference, including calls through polymorphic functions, aliases, and higher-order functions. A concrete annotation specializes the whole arithmetic relationship: `let add x (y: int) = x + y` infers `int -> int -> int`.
-- Numeric comparisons (`<`, `>`, `<=`, `>=`) apply the same operand constraint and return `bool`. Remainder (`%`) accepts integers only and infers `int -> int -> int`, matching runtime support.
+- Numeric comparisons (`<`, `>`, `<=`, `>=`) apply the same operand constraint and return `bool`. Remainder (`%`) accepts matching integer operands. In an unconstrained function it defaults to `int -> int -> int`.
 - Numeric variables retain separate identities internally. Identical `numeric` labels do not imply that unrelated numeric expressions or parameters are tied; operators and ordinary unification establish the relationship.
 - Structural typing for record values.
 - Field access is typed when the target expression is inferred as a record.

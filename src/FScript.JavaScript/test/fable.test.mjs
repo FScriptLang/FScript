@@ -242,3 +242,20 @@ test("static export metadata can be inspected without executing the script", () 
   assert.deepEqual(listExports(loaded)[0].metadata, {kind: "string", value: "hello"});
   assert.throws(() => inspectExports('[<export(getFlags ())>] let run x = x'));
 });
+
+test("bounded integers preserve their signed limits and check generic operations", () => {
+  const byte = "type byte = 0..255\nlet add x y = x + y\nlet x: byte = 255\n";
+  assert.deepEqual(run(byte + "add x 0"), { kind: "int", value: 255n });
+  assert.throws(() => run(byte + "add x 1"), /outside byte/);
+  assert.throws(() => run(byte + "add x 256"), /outside byte/);
+  assert.deepEqual(run(byte + "Int.tryConvert<0..15> x"), { kind: "option", value: null });
+  const min = "let n: -9223372036854775808..9223372036854775807 = -9223372036854775808\n";
+  assert.equal(run(min + "n").value, -9223372036854775808n);
+  assert.throws(() => run(min + "n - 1"), /outside/);
+});
+
+test("exported bounded parameters validate incoming JavaScript integers", () => {
+  const script = load("type byte = 0..255\n[<export>] let echo (n: byte) = n");
+  assert.equal(invoke(script, "echo", [255n]).value, 255n);
+  assert.throws(() => invoke(script, "echo", [256n]), /byte/);
+});

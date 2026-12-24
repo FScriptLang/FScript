@@ -520,6 +520,9 @@ module LirValidation =
                 | _ -> false
             | TGenericDefinition (parameters, body) ->
                 not parameters.IsEmpty && List.distinct parameters = parameters && validType body
+            | TIntegerLiteral _ -> false
+            | TBounded r ->
+                r.Lower <= r.Upper && (r.Name |> Option.forall (fun name -> typeDefinitions.TryFind name = Some(TBounded r)))
             | TNamed name ->
                 match typeDefinitions.TryFind name with
                 | None | Some (TGenericDefinition _) -> false
@@ -540,6 +543,7 @@ module LirValidation =
                 not (validSpan declaration.Span) || not (validType declaration.Definition)
                 || match Types.definitionBody declaration.Definition with
                    | TRecord _ | THostManaged _ -> false
+                   | TBounded r -> r.Name <> Some declaration.Name || r.Lower > r.Upper
                    | TUnion(name, _) -> name <> declaration.Name
                    | _ -> true)
         if invalidTypes then
@@ -585,7 +589,11 @@ module LirValidation =
                     match at projection with Some value when predicate (resolve value) -> () | _ -> report "FSL2003" message plan.Span
                 for check in plan.Checks do
                     match check with
-                    | Lir.LiteralCheck(projection, value) -> require projection (compatible (literalType value)) "LIR literal plan has an inconsistent projection type."
+                    | Lir.LiteralCheck(projection, value) ->
+                        let matchesLiteral = function
+                            | TBounded r -> match value with Lir.Int n -> r.Contains n | _ -> false
+                            | t -> compatible (literalType value) t
+                        require projection matchesLiteral "LIR literal plan has an inconsistent projection type."
                     | Lir.EmptyListCheck projection | Lir.NonEmptyListCheck projection -> require projection (function TList _ -> true | _ -> false) "LIR list plan requires a list projection."
                     | Lir.TupleArityCheck(projection, arity) -> require projection (function TTuple items -> items.Length = arity | _ -> false) "LIR tuple plan has an inconsistent arity."
                     | Lir.RecordFieldCheck(projection, name) -> require projection (function TRecord fields | THostManaged(_,fields) -> Map.containsKey name fields | _ -> false) $"LIR record plan references unknown field '{name}'."
@@ -616,6 +624,7 @@ module LirValidation =
                 checkType expression.Span expression.Type
                 let check = checkExpression locals
                 match expression.Node with
+                | Lir.Constant(Lir.Int n) when (match expression.Type with TBounded r -> r.Contains n | _ -> false) -> ()
                 | Lir.Constant value when not (compatible expression.Type (literalType value)) -> report "FSL2004" "LIR constant has an inconsistent type." expression.Span
                 | Lir.Load id when not (Set.contains id locals || Set.contains id declared) -> report "FSL2005" (sprintf "LIR reference %%%d is unresolved." (Lir.symbolNumber id)) expression.Span
                 | Lir.MakeClosure(functionId, captures) ->
@@ -643,6 +652,7 @@ module LirValidation =
                     let expected =
                         match operation with
                         | Lir.NumericAdd | Lir.NumericSubtract | Lir.NumericMultiply | Lir.NumericDivide -> Some(expression.Type, expression.Type)
+                        | Lir.IntRemainder when (match expression.Type with TBounded _ -> true | _ -> false) -> Some(expression.Type, expression.Type)
                         | Lir.IntAdd | Lir.IntSubtract | Lir.IntMultiply | Lir.IntDivide | Lir.IntRemainder -> Some(TInt, TInt)
                         | Lir.FloatAdd | Lir.FloatSubtract | Lir.FloatMultiply | Lir.FloatDivide -> Some(TFloat, TFloat)
                         | Lir.BooleanAnd | Lir.BooleanOr -> Some(TBool, TBool)
@@ -746,7 +756,7 @@ module LirOptimization =
         | Lir.HostExternal _ | Lir.RuntimeContext | Lir.TargetImport _ | Lir.TypeToken _ -> Pure
         | Lir.CallClosure _ | Lir.PipeClosure _ | Lir.TailCallClosure _ | Lir.TailPipeClosure _
         | Lir.Fail _ | Lir.ForEach _ -> Observable
-        | Lir.Operation((Lir.IntDivide | Lir.IntRemainder | Lir.NumericDivide), _) -> Observable
+        | Lir.Operation((Lir.IntDivide | Lir.IntRemainder | Lir.NumericDivide | Lir.NumericAdd | Lir.NumericSubtract | Lir.NumericMultiply), _) -> Observable
         | Lir.Operation(Lir.StructuralEqual, arguments) when arguments |> List.exists (fun value -> unknownExternalValue value.Type) -> Observable
         | Lir.Operation(_, arguments) | Lir.Tuple arguments | Lir.List arguments -> arguments |> List.map child |> combine
         | Lir.Branch(condition, whenTrue, whenFalse) -> [ child condition; child whenTrue; child whenFalse ] |> combine

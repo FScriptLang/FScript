@@ -88,6 +88,7 @@ Higher-order externs are implemented in runtime extern modules and receive an `E
 ### Collections and prelude
 - `List.*`, `Option.*`, and `Map.*` helpers are provided by the embedded prelude in `FScript.Language`.
 - Scalar conversion helpers are built into the language runtime:
+  - [Explicit integer conversions](stdlib-functions.md#int) with `Int.convert<T>` and `Int.tryConvert<T>`
   - `Int.tryParse : string -> int option`
   - `Float.tryParse : string -> float option`
   - `Bool.tryParse : string -> bool option`

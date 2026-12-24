@@ -4,6 +4,9 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Define bounded integers with inclusive ranges such as `type byte = 0..255`, checked arithmetic, and explicit conversions.
+- Add type annotations to top-level and local value bindings such as `let bank: 0..15 = 3`.
+
 ## [0.97]
 
 ### [v0.97.1]
