@@ -1962,7 +1962,27 @@ module TypeInfer =
             |> List.choose (fun (name, signature) ->
                 signature.Payload |> Option.map (fun _ -> name, { noOpaque with FactoryDelay = Some 0 }))
             |> Map.ofList
-        let mutable env = { Schemes = initialSchemes; OpenSchemes = Map.filter (fun _ -> needsSubstitution) initialSchemes; OpaqueEffects = constructorEffects; Frames = ResizeArray() }
+        // A host can manufacture a value whose type is fixed only by a later
+        // use. Keep those result variables weak once the call has executed.
+        // The function itself remains polymorphic across independent calls.
+        let hostEffects =
+            externs |> List.fold (fun effects ext ->
+                let (Forall(variables, signature)) = ext.Scheme
+                let rec resultVariables arity typ =
+                    match arity, typ with
+                    | 0, _ -> Types.ftvType typ
+                    | n, TFun(arg, rest) -> Set.difference (resultVariables (n-1) rest) (Types.ftvType arg)
+                    | _ -> Set.empty
+                if variables.IsEmpty || ext.Name = JsonDeserialization.name then effects
+                else
+                    let produced = resultVariables ext.Arity signature
+                    if produced.IsEmpty then effects
+                    else
+                        let effect =
+                            if ext.Arity = 0 then { noOpaque with Live = produced }
+                            else { noOpaque with Latent = Map.ofList [ext.Arity, produced] }
+                        Map.add ext.Name effect effects) constructorEffects
+        let mutable env = { Schemes = initialSchemes; OpenSchemes = Map.filter (fun _ -> needsSubstitution) initialSchemes; OpaqueEffects = hostEffects; Frames = ResizeArray() }
 
         // REPL submissions and host signatures can carry ranges without a
         // declaration in the current syntax tree.
@@ -2271,8 +2291,9 @@ module TypeInfer =
     let private evaluationProgram registration typed (expressions: ResolvedExpressionType list) =
         let needsRange = expressions |> List.exists (fun info ->
             match info.Type, info.Expr with
-            | TBounded _, _ | _, ETypeApply(EFieldGet(EVar("Int", _), ("convert" | "tryConvert"), _), _, _) -> true
-            | _ -> false)
+            | _, ETypeApply(EFieldGet(EVar("Int", _), ("convert" | "tryConvert"), _), _, _) -> true
+            // Named types can hide bounded fields until the evaluator resolves them.
+            | t, _ -> Types.containsRangeWith (fun _ -> true) t)
         if needsRange || requiresEvaluationEvidence registration then annotateEvaluation expressions typed else typed
 
     let private inferForEvaluation registration program =
@@ -2281,6 +2302,18 @@ module TypeInfer =
 
     let internal specializeEvaluationType typeDefs span template instance =
         unify typeDefs template instance span
+
+    // Specialize the whole descriptor, including parameters supplied before
+    // partial application, without capturing the caller's type variables.
+    let internal specializeHostCall typeDefs span scheme appliedCount instance =
+        let signature = instantiate scheme
+        let rec remaining count typ =
+            match typ with
+            | TFun(_, rest) when count > 0 -> remaining (count - 1) rest
+            | _ -> typ
+        let subst = unify typeDefs (remaining appliedCount signature) instance span
+        let specialized = applyType subst signature
+        Forall(Types.ftvType specialized |> Set.toList, specialized)
 
     let inferProgramWithExternsRaw (externs: ExternalFunction list) (program: Program) : TypedProgram =
         inferForEvaluation (HostInterop.ofExterns externs) program

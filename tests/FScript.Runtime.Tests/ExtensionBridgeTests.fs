@@ -121,3 +121,31 @@ type ExtensionBridgeTests() =
         use cancellation = new System.Threading.CancellationTokenSource(100)
         Assert.Catch<Exception>(Action(fun () -> Eval.evalProgramWithCancellation cancellation.Token registration program |> ignore)) |> ignore
         Assert.That(cleanedUp, Is.True)
+
+    [<Test>]
+    member _.``Invalid generic host results fail at the call even when unused`` () =
+        let check variables input result value binding =
+            let signature = FScript.Extensibility.TFun(input, result)
+            let inject = functionOf "Host.inject" signature (fun _ _ -> value)
+            let fn = { inject with Scheme = FScript.Extensibility.Forall(variables, signature) }
+            let source = $"type byte = 0..255\nlet unused: {binding}\n42"
+            let error = Assert.Throws<EvalException>(Action(fun () -> run [fn] source |> ignore)) |> nonNull
+            Assert.That(error.Data0.Span.Start.Line, Is.EqualTo(2))
+            Assert.That(error.Data0.Message, Does.Contain("Host.inject").And.Contain("byte"))
+        let a = FScript.Extensibility.TVar 0
+        let bad = FScript.Extensibility.VInt 256L
+        check [0] FScript.Extensibility.TUnit a bad "byte = Host.inject ()"
+        check [0] (FScript.Extensibility.TOption a) a bad "byte = Host.inject None"
+        check [0; 1] (FScript.Extensibility.TList(FScript.Extensibility.TVar 1)) a bad "byte = Host.inject []"
+        check [0] FScript.Extensibility.TUnit (FScript.Extensibility.TList a) (FScript.Extensibility.VList [bad])
+            "byte list = Host.inject ()"
+
+    [<TestCase("type byte = 0..255\nlet raw = Host.read ()\nlet b: byte = raw\nb + 1")>]
+    [<TestCase("type Color = { bank: 0..15 }\nlet color: Color = Host.read ()\ncolor.bank")>]
+    member _.``Later uses must not hide an invalid host result`` (source: string) =
+        let signature = FScript.Extensibility.TFun(FScript.Extensibility.TUnit, FScript.Extensibility.TVar 0)
+        let read = functionOf "Host.read" signature (fun _ _ -> FScript.Extensibility.VInt 256L)
+        let fn = { read with Scheme = FScript.Extensibility.Forall([0], signature) }
+        let error = Assert.Throws<EvalException>(Action(fun () -> run [fn] source |> ignore)) |> nonNull
+        Assert.That(error.Data0.Span.Start.Line, Is.EqualTo(2))
+        Assert.That(error.Data0.Message, Does.Contain("Host.read"))

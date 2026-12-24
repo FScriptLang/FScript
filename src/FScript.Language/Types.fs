@@ -148,15 +148,28 @@ module Types =
             | _ -> typ
         | _ -> typ
 
-    let rec containsRange = function
+    let rec internal containsRangeWith named typ =
+        let check = containsRangeWith named
+        match typ with
         | TBounded _ -> true
-        | TFun(a,b) | TMap(a,b) -> containsRange a || containsRange b
-        | TList t | TOption t | TTask t | TGenericDefinition(_,t) -> containsRange t
+        | TNamed name -> named name
+        | TApplied(name, ts) -> named name || List.exists check ts
+        | TFun(a,b) | TMap(a,b) -> check a || check b
+        | TList t | TOption t | TTask t | TGenericDefinition(_,t) -> check t
         | TRecord fields | TRecordShape(_,fields,_) | THostManaged(_,fields) ->
-            fields |> Map.exists (fun _ -> containsRange)
-        | TTuple ts | TApplied(_,ts) -> List.exists containsRange ts
-        | TUnion(_,cases) -> cases |> Map.exists (fun _ -> Option.exists containsRange)
+            fields |> Map.exists (fun _ -> check)
+        | TTuple ts -> List.exists check ts
+        | TUnion(_,cases) -> cases |> Map.exists (fun _ -> Option.exists check)
         | _ -> false
+
+    let containsRange typ = containsRangeWith (fun _ -> false) typ
+
+    let internal containsResolvedRange definitions typ =
+        let rec visit seen name =
+            not (Set.contains name seen)
+            && Map.tryFind name definitions
+               |> Option.exists (fun body -> containsRangeWith (visit (Set.add name seen)) body)
+        containsRangeWith (visit Set.empty) typ
 
     let definitionBody = function
         | TGenericDefinition (_, body) -> body

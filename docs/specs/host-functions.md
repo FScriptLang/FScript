@@ -75,3 +75,14 @@ The .NET Language host API provides `HostInterop.currentCallSpan context` for th
 ## Bounded integer values
 
 Language hosts represent a bounded integer as `VBounded(range, value)`. Validate the declared range identity and the value at typed call boundaries. JSON and XML encode bounded values as ordinary integers and check the target bounds during decoding, including nested fields. A failed decode follows the existing option contract. The separate extension SDK has no bounded integer descriptor. Use `Int.convert<int>` to pass an integer to an SDK function expecting `int`.
+
+For a generic host call, the interpreter uses the range inferred at the call site
+even when the arguments supply no values of that type. For example, if
+`Host.read` has type `unit -> 'a`, then `let x: byte = Host.read ()` checks
+the returned value against `byte` before binding `x`. A type variable that
+occurs only in the result of a host call stays shared across later uses of
+that value. Separate calls can still produce different types. The check covers nested
+values such as list elements. A plain host integer cannot stand in for a named
+range. Argument and result validation errors identify the host function and
+the script call that triggered the check. Script errors raised inside callbacks
+retain their original location.

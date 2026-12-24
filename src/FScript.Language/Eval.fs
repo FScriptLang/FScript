@@ -108,6 +108,15 @@ module Eval =
             | TFun(TString, TOption target) when (Types.ftvType target).IsEmpty ->
                 VExternal(JsonDeserialization.withTarget typeDefs target external, [])
             | _ -> value
+        // A result range can come solely from the caller, e.g. 'a option -> 'a
+        // applied to None. Keep canonical builtins intact for identity dispatch.
+        | VExternal(({ Scheme = Forall(_ :: _, _) } as ext), args)
+            when not (TaskFunctions.isCanonical ext) && Option.isNone (BuiltinFunctions.tryExecution ext) ->
+            let instance = applyTypeEvidence env signature
+            if Types.containsResolvedRange typeDefs instance then
+                let scheme = TypeInfer.specializeHostCall typeDefs span ext.Scheme args.Length instance
+                VExternal({ ext with Scheme = scheme }, args)
+            else value
         | VClosure(parameter, (EClosureSignature(_, template) as body), captured) ->
             let instance = applyTypeEvidence env signature
             let template = applyTypeEvidence captured.Value template
@@ -835,8 +844,7 @@ module Eval =
     }
 
     and private invokeExternal runtime typeDefs span (ext: ExternalFunction) args : Execution<Value> = execution {
-        let (Forall(_,signature)) = ext.Scheme
-        let validateResult = HostInterop.prepareCall typeDefs signature args
+        let validateResult = HostInterop.prepareExternalCall typeDefs span ext args
         let! result = invokeExternalUnchecked runtime typeDefs span ext args
         return validateResult result
     }

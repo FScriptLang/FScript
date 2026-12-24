@@ -28,9 +28,9 @@ Role:
 Responsibilities:
 - Core language model and AST.
 - Lexer and parser.
-- Type system and Hindley-Milner inference, including identity-bearing `TNumeric` variables restricted to `int` or `float`; substitution, generalization, and instantiation preserve their constraints, while renderers display unresolved variables as `numeric`.
+- Type system and Hindley-Milner inference, including identity-bearing `TNumeric` variables restricted to `int`, bounded integers or `float`; substitution, generalization, and instantiation preserve their constraints, while renderers display unresolved variables as `numeric`.
 - Optional per-inference local-variable type capture for editor features; ordinary script inference does not allocate this telemetry.
-- Evaluator and value model.
+- Evaluator and value model. The interpreter specializes generic host signatures with inferred range types before validating a call. It keeps the registered descriptor unchanged so separate calls can use different ranges.
 - Incremental inference and evaluation state for REPL-like hosts.
 - Pretty-printing of evaluation results.
 

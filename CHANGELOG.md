@@ -4,6 +4,8 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Reject invalid bounded integers returned by generic host functions at the call site, even when the result is unused.
+
 ## [0.98]
 
 ### [v0.98.0]

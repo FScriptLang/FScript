@@ -123,7 +123,9 @@ module HostInterop =
 
     let validate definitions expected value =
         if not (matches definitions expected value) then
-            fail $"Host value does not match {Types.typeToString expected}"
+            match expected, value with
+            | TBounded range, (VInt n | VBounded(_, n)) when not (range.Contains n) -> fail (range.Error n)
+            | _ -> fail $"Host value does not match {Types.typeToString expected}"
 
     let create (registration: ExtensionRegistration) typeName fields payload =
         let definitions = typeDefinitions registration []
@@ -241,11 +243,21 @@ module HostInterop =
         let validateResult = prepareCall definitions signature arguments
         validateResult (action ())
 
-    let invoke definitions (externalFunction: ExternalFunction) context arguments =
+    let internal prepareExternalCall definitions callSpan (externalFunction: ExternalFunction) arguments =
         let (Forall (_, signature)) = externalFunction.Scheme
-        validateCall definitions signature arguments (fun () ->
-            context.CheckPermissions externalFunction.RequiredPermissions
-            externalFunction.Impl context arguments)
+        let invalid part (error: EvalError) =
+            raise (EvalException { Span = callSpan; Message = $"Invalid {part} for '{externalFunction.Name}': {error.Message}" })
+        let validateResult =
+            try prepareCall definitions signature arguments
+            with EvalException error -> invalid "argument" error
+        fun result ->
+            try validateResult result
+            with EvalException error -> invalid "result" error
+
+    let invoke definitions (externalFunction: ExternalFunction) context arguments =
+        let validateResult = prepareExternalCall definitions span externalFunction arguments
+        context.CheckPermissions externalFunction.RequiredPermissions
+        externalFunction.Impl context arguments |> validateResult
 
     let (|RecordFields|_|) value =
         match value with

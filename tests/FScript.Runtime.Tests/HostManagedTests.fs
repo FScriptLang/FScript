@@ -134,3 +134,19 @@ type HostManagedTests() =
         Assert.That(call (VBounded(range,42L)) |> Pretty.valueToString, Is.EqualTo("42"))
         for bad in [VInt 42L; VBounded(range,256L); VBounded({ range with Name = None },42L)] do
             Assert.Throws<EvalException>(System.Action(fun () -> call bad |> ignore)) |> ignore
+
+    [<Test>]
+    member _.``A generic host must honor the result range even after partial application`` () =
+        let range = { Name = Some "byte"; Lower = 0L; Upper = 255L }
+        let loadResult value =
+            let host =
+                { Name = "Host.read"; RequiredPermissions = HostPermissions.None
+                  Scheme = Forall([0], TFun(TString, TFun(TUnit, TVar 0))); Arity = 2
+                  Impl = fun _ _ -> value }
+            ScriptHost.loadSourceWithRegistration { registration with Functions = [host] }
+                "type byte = 0..255\nlet read = Host.read \"port\"\nlet n: byte = read ()\n42"
+        Assert.That((loadResult (VBounded(range, 255L))).LastValue |> Pretty.valueToString, Is.EqualTo("42"))
+        for bad in [VBounded(range, 256L); VBounded({range with Name = Some "opacity"}, 42L); VInt 42L] do
+            let error = Assert.Throws<EvalException>(System.Action(fun () -> loadResult bad |> ignore)) |> nonNull
+            Assert.That(error.Data0.Span.Start.Line, Is.EqualTo(3))
+            Assert.That(error.Data0.Message, Does.Contain("Host.read").And.Contain("byte"))
