@@ -149,6 +149,7 @@ type ConformanceTests() =
     [<TestCase("[1; 2] = [1; 3]")>]
     [<TestCase("(1.5 < 2.0, 2.0 > 1.5, 1.5 <= 1.5, 2.0 >= 2.0)")>]
     [<TestCase("(1.0, [2.0], 1.0 / 0.0, 0.0 / 0.0)")>]
+    [<TestCase("type Distance = Distance of float\nlet double (Distance x) = Distance (x * 2.0)\nlet unwrap = fun (Distance x) -> x\nunwrap (double (Distance 3.0)) = 6.0")>]
     member _.``Legacy and LIR artifact results conform`` (source: string) =
         let expected = Harness.legacy source
         match Harness.lir source with

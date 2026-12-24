@@ -34,6 +34,7 @@ This document specifies type annotations for function parameters and returns in 
 
 ## Syntax rule
 - `()` is valid as a unit parameter in both let-bound functions and lambdas.
+- A [single-case union parameter](syntax-and-indentation.md#single-case-union-parameters) infers its type from the constructor. It can appear alongside annotations, as in `let scale (Distance x) (factor: float) : Distance = Distance (x * factor)`.
 - Annotated parameters use parenthesized form `(name: Type)`.
 - Let-bound function returns use `: Type` after all parameters and before `=`.
   - `let f x y : int = x + y`

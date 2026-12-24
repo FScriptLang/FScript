@@ -259,3 +259,12 @@ test("exported bounded parameters validate incoming JavaScript integers", () => 
   assert.equal(invoke(script, "echo", [255n]).value, 255n);
   assert.throws(() => invoke(script, "echo", [256n]), /byte/);
 });
+
+test("single-case parameters unwrap values in named functions and lambdas", () => {
+  const result = run(`type Distance = Distance of float
+let double (Distance x) = Distance (x * 2.0)
+let unwrap = fun (Distance x) -> x
+unwrap (double (Distance 3.0))`);
+  assert.equal(result.kind, "float");
+  assert.equal(result.value, 6);
+});

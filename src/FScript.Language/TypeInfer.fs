@@ -1460,7 +1460,11 @@ module TypeInfer =
                         sAcc <- compose sEq sAcc
                         Some (applyType sEq tPrev)
                 sAcc <- compose sBody (compose sPat sAcc)
-            MatchCoverage.check typeDefs (applyType sAcc tScrut) cases span
+            // A parameter match begins at its argument. Only underline that
+            // argument when reporting a missing union case.
+            let targetSpan = Ast.spanOfExpr scrutinee
+            let coverageSpan = if targetSpan.Start = span.Start then targetSpan else span
+            MatchCoverage.check typeDefs (applyType sAcc tScrut) cases coverageSpan
             let tRes = resultTypeOpt |> Option.defaultValue (Types.freshVar())
             sAcc, tRes, asTyped telemetry expr tRes
         | EList (items, span) ->

@@ -98,7 +98,12 @@ module CSharpBackend =
                 | None when (match definitions.TryFind name with Some(THostManaged _) -> true | _ -> false) ->
                     fail "FSC6003" $"Host-managed type '{name}' requires ClrBindings.bindType." None
                 | None when name.StartsWith("$generic", StringComparison.Ordinal) -> "Layout_" + ident name
-                | None -> ident name
+                | None ->
+                    // C# forbids a nested case with the enclosing type's name.
+                    match definitions.TryFind name with
+                    | Some (TUnion(_, cases)) when cases |> Map.exists (fun case _ -> ident case = ident name) ->
+                        "Union_" + ident name
+                    | _ -> ident name
             | (TRecord _ | TTuple _ | TUnion _) as value -> "Shape_" + hash value
             | value -> fail "FSC6004" $"Cannot represent open type '{Types.typeToString value}' in C#." None
         let nativeType t =

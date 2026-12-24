@@ -289,3 +289,16 @@ type DebugSessionTests() =
         Assert.That(completion.IsFaulted,Is.True)
         completion.Exception |> ignore
         Assert.That(thread.Join(1000),Is.True)
+
+    [<Test>]
+    member _.``Single-case parameter payload is visible in the function body``() =
+        let source = "type Box = Wrap of int\nlet read (Wrap x) =\n    x + 1\nread (Wrap 41)"
+        let session,events,completion,thread,path = create source false
+        use session = session
+        session.SetBreakpoints(path,[(3,5)]) |> ignore
+        thread.Start()
+        let stopped = nextStop events
+        let frame = session.StackTrace(stopped.TaskId)[0]
+        Assert.That(session.Evaluate(frame.Id,"x").Value,Is.EqualTo("41"))
+        session.Resume(stopped.TaskId,"continue",true)
+        Assert.That(completion.Wait(5000),Is.True)

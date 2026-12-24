@@ -1094,3 +1094,21 @@ type IntegerRangeTests() =
         let source = "let value: int = 2\nlet f x =\n    let bank: 0..15 = 3\n    let offset: byte = 40\n    Int.convert<int> (offset + x) + Int.convert<int> bank\nf 1 + value"
         Helpers.evalToString (prefix + source) |> should equal "46"
         (fun () -> Helpers.infer "let f x =\n    let y: bool = 1\n    y" |> ignore) |> should throw typeof<TypeException>
+
+    [<TestCase("type Choice = A of int | B\nlet read (A x) = x")>]
+    [<TestCase("type Choice = A of int | B\nfun (A x) -> x")>]
+    [<TestCase("type Flag = | Flag\nlet read (Flag x) = x")>]
+    [<TestCase("let read (Unknown x) = x")>]
+    [<TestCase("type Distance = Distance of float\nlet read (Distance x) = x\nread 3.0")>]
+    member _.``Single-case parameters reject unsafe bindings and invalid calls`` source =
+        (fun () -> Helpers.infer source |> ignore) |> should throw typeof<TypeException>
+
+    [<Test>]
+    member _.``Partial union parameters report the missing case at the parameter`` () =
+        try
+            Helpers.infer "type Choice = A of int | B\nlet read (A x) = x" |> ignore
+            Assert.Fail("Expected a non-exhaustive parameter error")
+        with TypeException error ->
+            Assert.That(error.Message, Does.Contain("Missing case: B"))
+            Assert.That(error.Span.Start, Is.EqualTo(Span.pos 2 10))
+            Assert.That(error.Span.End, Is.EqualTo(Span.pos 2 15))

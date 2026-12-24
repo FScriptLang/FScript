@@ -853,3 +853,10 @@ type ParserTests () =
                 Assert.That(span.Start.File, Is.EqualTo(Some "large.fss"))
                 Assert.That(span.Start.Line, Is.EqualTo(index + 1))
             | _ -> Assert.Fail("Expected an ordered literal declaration"))
+
+    [<TestCase("let f (x, y) = x")>]
+    [<TestCase("let f (Wrap (x,y)) = x")>]
+    [<TestCase("let f (Wrap x y) = x")>]
+    [<TestCase("fun (Wrap (Inner x)) -> x")>]
+    member _.``Union parameters require a single payload name`` source =
+        (fun () -> Helpers.parse source |> ignore) |> should throw typeof<ParseException>

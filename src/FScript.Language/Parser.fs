@@ -39,6 +39,35 @@ module Parser =
 
     let private mkSpanFrom a b = Span.merge a b
 
+    type private UnionParameter =
+        { CaseName: string
+          Binding: string
+          BindingSpan: Span
+          PatternSpan: Span }
+
+    // Keep the lambda chain intact for arity and return annotations. Match the
+    // arguments at body entry, in source order, preserving later shadowing.
+    let private bindParameters (parameters: ResizeArray<Param * UnionParameter option>) body =
+        let args = ResizeArray<Param>(parameters.Count)
+        for parameter, _ in parameters do args.Add parameter
+        let mutable result = body
+        for i = parameters.Count - 1 downto 0 do
+            let parameter, pattern = parameters.[i]
+            match pattern with
+            | None -> ()
+            | Some p ->
+                let mutable shadowed = false
+                for j = i + 1 to parameters.Count - 1 do
+                    let later, _ = parameters.[j]
+                    if later.Name = p.Binding then shadowed <- true
+                    if later.Name = parameter.Name then
+                        args.[i] <- { parameter with Name = $"{parameter.Name} #{i + 1}" }
+                let payload = if shadowed then PWildcard p.BindingSpan else PVar(p.Binding, p.BindingSpan)
+                let pattern = PUnionCase(None, p.CaseName, Some payload, p.PatternSpan)
+                let target = EVar(args.[i].Name, parameter.Span)
+                result <- EMatch(target, [pattern, None, result, p.PatternSpan], Span.merge parameter.Span (Ast.spanOfExpr result))
+        args, result
+
     let private isStartAtom (k: TokenKind) =
         match k with
         | Ident _ | IntLit _ | FloatLit _ | StringLit _ | InterpString _ | BoolLit _ | LParen | LBracket | LBrace | Let | Fun | If | Raise | For | Match | Typeof | Nameof -> true
@@ -382,18 +411,18 @@ module Parser =
             else
                 left
 
-        and parseParam () : Param =
+        and parseParam () : Param * UnionParameter option =
             stream.SkipNewlines()
             match stream.Peek().Kind with
             | Ident n ->
                 let tok = stream.Next()
-                { Name = n; Annotation = None; Span = tok.Span }
+                { Name = n; Annotation = None; Span = tok.Span }, None
             | LParen ->
                 let lp = stream.Next()
                 stream.SkipNewlines()
                 if stream.Match(RParen) then
                     let rp = stream.TokenAt(stream.Index - 1)
-                    { Name = "()"; Annotation = Some (TRName "unit"); Span = mkSpanFrom lp.Span rp.Span }
+                    { Name = "()"; Annotation = Some (TRName "unit"); Span = mkSpanFrom lp.Span rp.Span }, None
                 else
                     let nameTok = stream.ExpectIdent("Expected parameter name in annotated parameter")
                     let name =
@@ -401,14 +430,26 @@ module Parser =
                         | Ident n -> n
                         | _ -> ""
                     stream.SkipNewlines()
-                    stream.Expect(Colon, "Expected ':' in annotated parameter") |> ignore
-                    let anno = parseTypeRef()
-                    let rp = stream.Expect(RParen, "Expected ')' after annotated parameter")
-                    { Name = name; Annotation = Some anno; Span = mkSpanFrom lp.Span rp.Span }
+                    match stream.Peek().Kind with
+                    | Ident binding when isUpperIdent name && not (isUpperIdent binding) && binding <> "_" ->
+                        let payload = stream.Next()
+                        stream.SkipNewlines()
+                        let rp = stream.Expect(RParen, "Expected ')' after union parameter")
+                        let span = mkSpanFrom lp.Span rp.Span
+                        // Parentheses cannot occur in identifiers. Keep the source spelling
+                        // for signature help and debugger parameter display.
+                        let parameter = { Name = $"({name} {binding})"; Annotation = None; Span = span }
+                        parameter, Some { CaseName = name; Binding = binding; BindingSpan = payload.Span
+                                          PatternSpan = mkSpanFrom nameTok.Span payload.Span }
+                    | _ ->
+                        stream.Expect(Colon, "Expected ':' in annotated parameter") |> ignore
+                        let anno = parseTypeRef()
+                        let rp = stream.Expect(RParen, "Expected ')' after annotated parameter")
+                        { Name = name; Annotation = Some anno; Span = mkSpanFrom lp.Span rp.Span }, None
             | _ -> raise (ParseException { Message = "Expected parameter"; Span = stream.Peek().Span })
 
-        and parseParamsAligned () : ResizeArray<Param> =
-            let args = ResizeArray<Param>()
+        and parseParamsAligned () : ResizeArray<Param * UnionParameter option> =
+            let args = ResizeArray<Param * UnionParameter option>()
             let mutable argsDone = false
             let mutable firstParamColumn: int option = None
             while not argsDone do
@@ -420,13 +461,13 @@ module Parser =
                 match stream.Peek().Kind with
                 | Ident _
                 | LParen ->
-                    let param = parseParam()
+                    let param, pattern = parseParam()
                     match firstParamColumn with
                     | None -> firstParamColumn <- Some param.Span.Start.Column
                     | Some firstCol ->
                         if sawNewline && param.Span.Start.Column <> firstCol then
                             raise (ParseException { Message = "Multiline let parameter columns must align"; Span = param.Span })
-                    args.Add(param)
+                    args.Add(param, pattern)
                 | _ ->
                     argsDone <- true
             args
@@ -1320,7 +1361,7 @@ module Parser =
 
         and parseLambda () : Expr =
             let funTok = stream.Expect(Fun, "Expected 'fun'")
-            let parameters = ResizeArray<Param>()
+            let parameters = ResizeArray<Param * UnionParameter option>()
             let mutable doneParams = false
             while not doneParams do
                 stream.SkipNewlines()
@@ -1333,7 +1374,7 @@ module Parser =
                 raise (ParseException { Message = "Expected at least one lambda parameter"; Span = stream.Peek().Span })
             stream.SkipNewlines()
             stream.Expect(Arrow, "Expected '->' in lambda") |> ignore
-            let body = parseExprOrBlock()
+            let parameters, body = bindParameters parameters (parseExprOrBlock())
             Seq.foldBack
                 (fun param acc -> ELambda(param, acc, mkSpanFrom funTok.Span (Ast.spanOfExpr acc)))
                 parameters
@@ -1429,7 +1470,7 @@ module Parser =
                     match stream.Peek().Kind with
                     | LParen ->
                         let pattern = parseTupleLetPattern ()
-                        "", [], ResizeArray<Param>(), Some pattern, Ast.spanOfPattern pattern
+                        "", [], ResizeArray<Param * UnionParameter option>(), Some pattern, Ast.spanOfPattern pattern
                     | _ ->
                         let nameTok = stream.ExpectIdent("Expected identifier after 'let'")
                         let name = match nameTok.Kind with Ident n -> n | _ -> ""
@@ -1447,7 +1488,7 @@ module Parser =
                 raise (ParseException { Message = "Generic let bindings require a function argument"; Span = bindingSpan })
             let returnAnnotation = quantify typeParameters returnAnnotation
             stream.Expect(Equals, "Expected '=' in let binding") |> ignore
-            let value = parseExprOrBlock()
+            let args, value = bindParameters args (parseExprOrBlock())
             if isRec then
                 let bindings = ResizeArray<string * Param list * TypeRef option * Expr * Span>()
                 let firstSpan = mkSpanFrom bindingSpan (Ast.spanOfExpr value)
@@ -1471,7 +1512,7 @@ module Parser =
                         if stream.Peek().Kind = Colon then
                             raise (ParseException { Message = "Annotated parameters must be parenthesized as (x: T)"; Span = stream.Peek().Span })
                         stream.Expect(Equals, "Expected '=' in let binding") |> ignore
-                        let nextValue = parseExprOrBlock()
+                        let nextArgs, nextValue = bindParameters nextArgs (parseExprOrBlock())
                         let nextSpan = mkSpanFrom nextNameTok.Span (Ast.spanOfExpr nextValue)
                         bindings.Add(nextName, nextArgs |> Seq.toList, quantify nextTypeParameters nextReturnAnnotation, nextValue, nextSpan)
                     else
@@ -1639,7 +1680,7 @@ module Parser =
                         if isExported then
                             raise (ParseException { Message = "Exported let binding requires a single identifier, not a tuple pattern"; Span = stream.Peek().Span })
                         let pattern = parseTupleLetPattern ()
-                        "", [], ResizeArray<Param>(), Some pattern, Ast.spanOfPattern pattern
+                        "", [], ResizeArray<Param * UnionParameter option>(), Some pattern, Ast.spanOfPattern pattern
                     | _ ->
                         let nameTok = stream.ExpectIdent("Expected identifier after 'let'")
                         let name = match nameTok.Kind with Ident n -> n | _ -> ""
@@ -1657,7 +1698,7 @@ module Parser =
                 raise (ParseException { Message = "Generic let bindings require a function argument"; Span = bindingSpan })
             let returnAnnotation = quantify typeParameters returnAnnotation
             stream.Expect(Equals, "Expected '=' in let binding") |> ignore
-            let value = parseExprOrBlock()
+            let args, value = bindParameters args (parseExprOrBlock())
             if isRec then
                 let bindings = ResizeArray<string * Param list * TypeRef option * Expr * Span>()
                 let firstSpan = mkSpanFrom bindingSpan (Ast.spanOfExpr value)
@@ -1681,7 +1722,7 @@ module Parser =
                         if stream.Peek().Kind = Colon then
                             raise (ParseException { Message = "Annotated parameters must be parenthesized as (x: T)"; Span = stream.Peek().Span })
                         stream.Expect(Equals, "Expected '=' in let binding") |> ignore
-                        let nextValue = parseExprOrBlock()
+                        let nextArgs, nextValue = bindParameters nextArgs (parseExprOrBlock())
                         let nextSpan = mkSpanFrom nextNameTok.Span (Ast.spanOfExpr nextValue)
                         bindings.Add(nextName, nextArgs |> Seq.toList, quantify nextTypeParameters nextReturnAnnotation, nextValue, nextSpan)
                     else

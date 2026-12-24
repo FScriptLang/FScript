@@ -694,3 +694,26 @@ type EvalTests () =
     member _.``Integer literal operations agree with variable operands`` () =
         for op in ["+"; "-"; "*"; "/"; "%"; "="; "<"; ">"; "<="; ">="] do
             Helpers.eval $"let x = 7\nlet y = 2\n(x {op} 2) = (x {op} y)" |> assertBool true
+
+    [<Test>]
+    member _.``Single-case parameters unwrap named and anonymous functions`` () =
+        let source = """
+type Distance = Distance of float
+let double (Distance x) = Distance (x * 2.0)
+let unwrap = fun (Distance x) -> x
+unwrap (double (Distance 3.0))
+"""
+        Helpers.eval source |> assertFloat 6.0
+
+    [<TestCase("let add (Wrap x) (Wrap y) : int = x + y\nlet inc = add (Wrap 1)\ninc (Wrap 41)")>]
+    [<TestCase("let f (Wrap x) x = x\nf (Wrap 0) 42")>]
+    [<TestCase("let f (Wrap x) (Wrap x) = x\nf (Wrap 0) (Wrap 42)")>]
+    [<TestCase("let f n =\n    let read (Wrap x) = x + n\n    read (Wrap 40)\nf 2")>]
+    [<TestCase("let rec f (Wrap x) = if x = 42 then x else g (Wrap (x+1))\nand g (Wrap y) = f (Wrap y)\nf (Wrap 41)")>]
+    member _.``Single-case parameters preserve scope and currying`` source =
+        Helpers.eval ("type Box = Wrap of int\n" + source) |> assertInt 42L
+
+    [<Test>]
+    member _.``Single-case parameters bind a tuple payload whole`` () =
+        Helpers.evalToString "type Pair = Pair of (int * int)\nlet read (Pair p) = p\nread (Pair (1, 2))"
+        |> should equal "(1, 2)"

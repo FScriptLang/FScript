@@ -129,6 +129,22 @@ From highest to lowest:
   - closer must share a line with the last item
   - empty literals (`{}` and `[]`) remain valid
 
+### Single-case union parameters
+
+Named functions and lambdas accept `(Case name)` in any parameter position.
+The unqualified uppercase case must be the only case of a discriminated union
+and carry a payload. A single variable binds the whole payload, including a
+tuple or record. Nested patterns and partial cases are rejected. The argument
+has the union type and the variable has the payload type. A later parameter
+can shadow the binding. Ordinary currying and partial application apply.
+
+```fsharp
+type Distance = Distance of float
+let double (Distance x) = Distance (x * 2.0)
+let unwrap = fun (Distance x) -> x
+unwrap (double (Distance 3.0)) // 6.0
+```
+
 ### Let parameter alignment
 - Single-line function declarations remain valid:
   - `let f x y = expr`
