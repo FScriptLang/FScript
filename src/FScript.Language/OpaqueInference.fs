@@ -80,7 +80,9 @@ module internal OpaqueInference =
         visit body
 
     type InferenceEnv =
-        { Schemes: Map<string,Scheme>
+        { CanonicalDefinitions: Map<string, Type>
+          ProtectedRecords: Map<string, TypeDef>
+          Schemes: Map<string,Scheme>
           OpenSchemes: Map<string,Scheme>
           OpaqueEffects: Map<string,OpaqueEffect>
           Frames: ResizeArray<ResizeArray<OpaqueEffect>> }

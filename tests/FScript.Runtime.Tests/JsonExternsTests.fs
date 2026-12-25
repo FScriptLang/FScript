@@ -88,3 +88,18 @@ type JsonExternsTests () =
         match invoke JsonExterns.serialize [ VUnionCtor("Result", "Ok") ] with
         | VOption None -> ()
         | _ -> Assert.Fail("Expected None")
+
+    [<Test>]
+    member _.``Private fields stay hidden in nested JSON and generic decoding fails`` () =
+        let source = """type Person = { Name: string; private Age: int }
+let p = { Name = "Ada"; Age = 42 }
+let decode<'a> json : 'a option = Json.deserialize<'a> json
+let json = "{\"Name\":\"Ada\",\"Age\":42}"
+let inferred: Person option = Json.deserialize json
+(Json.serialize [p], decode<Person> json, inferred, $"{p}")"""
+        let functions = Registry.all { Permissions = HostPermissions.All; RootDirectory = System.IO.Directory.GetCurrentDirectory(); DeniedPathGlobs = [] }
+        match (ScriptHost.loadSource functions source).LastValue with
+        | VTuple [VOption(Some(VString json)); VOption None; VOption None; VString printed] ->
+            Assert.That(json, Is.EqualTo("[{\"Name\":\"Ada\"}]"))
+            Assert.That(printed, Is.EqualTo("{ Name = Ada }"))
+        | value -> Assert.Fail(Pretty.valueToString value)

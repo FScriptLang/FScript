@@ -33,6 +33,23 @@ materializes a named layout per reachable closed application, allocating its
 identity before substituting its fields or case payloads so recursive references
 can reuse the same layout. Compiled exports require a closed signature.
 
+## Module visibility
+
+The resolver qualifies declarations and references before combining files.
+Inference uses the source file on each declaration span to select the visible
+bindings, constructors and record fields. It checks public signatures after
+applying final substitutions. Private definitions stay in the program so
+functions can still capture them.
+
+A private field has a storage key that includes the declaring type and a
+separator outside the source identifier grammar. An importing module cannot
+supply that key through a literal or structural constraint. The interpreter and
+resolved IR retain these keys through record copies. When a structural helper
+is specialized, the compiler resolves its field reads and patterns against the
+concrete record so they use the same storage keys. Printers and encoders
+filter them recursively, while the decoder rejects the protected record.
+This keeps two unrelated fields with the same spelling independent.
+
 ## IR boundaries
 
 The parser uses an array-backed token stream for constant-time lookahead and backtracking;

@@ -178,7 +178,7 @@ type DebugSession(registration: ExtensionRegistration, program: Program, stopOnE
         match value with
         | VList items -> $"[{items.Length} items]"
         | VTuple items -> $"({items.Length} items)"
-        | VRecord fields -> $"record ({fields.Count} fields)"
+        | VRecord fields -> $"record ({(RecordField.visible fields).Count} fields)"
         | VHostManaged host -> $"{host.Descriptor.Name} ({(visibleFields host).Count} visible fields)"
         | VMap fields -> $"map ({fields.Count} items)"
         | VOption(Some _) -> "Some (…)"
@@ -195,7 +195,7 @@ type DebugSession(registration: ExtensionRegistration, program: Program, stopOnE
     let expand value =
         match value with
         | VList items | VTuple items -> true, (items |> Seq.mapi (fun i value -> string i,value))
-        | VRecord fields -> false, Map.toSeq fields
+        | VRecord fields -> false, Map.toSeq (RecordField.visible fields)
         | VHostManaged host -> false, Map.toSeq (visibleFields host)
         | VMap fields -> false, (fields |> Map.toSeq |> Seq.map (fun (key,value) -> sprintf "%A" key,value))
         | VTask handle -> false, seq {

@@ -80,6 +80,23 @@ module IntegerRange =
                 Error $"{op}: {range.Error result}"
             else Ok(int64 result)
 
+/// Compiler-only labels preserve the declaring record across structural operations.
+/// The separator cannot occur in a source identifier.
+module RecordField =
+    let private separator = "@private@"
+    let privateKey owner name = name + separator + owner
+    let isPrivate (key: string) = key.Contains separator
+    let visible fields = fields |> Map.filter (fun key _ -> not (isPrivate key))
+    let sourceName (key: string) =
+        let index = key.IndexOf(separator, System.StringComparison.Ordinal)
+        if index < 0 then key else key.Substring(0, index)
+    let storageKey fields name =
+        if Map.containsKey name fields then name
+        else
+            fields |> Map.toSeq |> Seq.tryPick (fun (key, _) ->
+                if sourceName key = name then Some key else None)
+            |> Option.defaultValue name
+
 module Types =
     let mutable private nextId = 0
 
@@ -226,6 +243,7 @@ module Types =
             | TRecordShape (_, fields, _) -> go (TRecord fields)
             | TRecord fields ->
                 fields
+                |> RecordField.visible
                 |> Map.toList
                 |> List.map (fun (name, t) -> sprintf "%s: %s" name (go t))
                 |> String.concat "; "

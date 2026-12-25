@@ -9,11 +9,14 @@ type TypeDef =
     { Name: string
       TypeParameters: string list
       IsRecursive: bool
+      IsPrivate: bool
+      PrivateFields: Set<string>
       Bounds: IntegerRange option
       Fields: (string * TypeRef) list
       Cases: (string * TypeRef option) list
       Import: BackendImport option
       Span: Span }
+    member d.QualifiedCasesOnly = d.IsPrivate && d.Name.Contains(".")
 
 and TypeRef =
     | TRRange of IntegerRange

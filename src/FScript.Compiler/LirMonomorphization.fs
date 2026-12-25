@@ -197,6 +197,12 @@ module LirMonomorphization =
 
             let typeDefinitions = program.Types |> List.map (fun declaration -> declaration.Name, declaration.Definition) |> Map.ofList
             let resolveType = Types.expand typeDefinitions
+            // The concrete record becomes known here for a structural helper.
+            // Source access was checked during inference in the caller's module.
+            let fieldKey typ name =
+                match resolveType typ with
+                | TRecord fields -> RecordField.storageKey fields name
+                | _ -> name
             let opaqueRepresentation typ =
                 match typ, resolveType typ with
                 | TApplied _, THostManaged _ -> closeUnusedTypeArguments typ
@@ -225,7 +231,7 @@ module LirMonomorphization =
                         | Lir.ListHead, TList item -> Some item
                         | Lir.ListTail, TList _ -> Some current
                         | Lir.TupleItem index, TTuple items when index >= 0 && index < items.Length -> Some items.[index]
-                        | Lir.RecordField name, TRecord fields -> Map.tryFind name fields
+                        | Lir.RecordField name, TRecord fields -> Map.tryFind (RecordField.storageKey fields name) fields
                         | Lir.OptionValue, TOption item -> Some item
                         | Lir.UnionPayload, TUnion(_, cases) ->
                             checks
@@ -236,6 +242,15 @@ module LirMonomorphization =
                     next |> Option.bind (fun item -> projectionType checks (traversed @ [ step ]) item rest)
 
             let rec transformPattern substitution environment expectedType (plan: Lir.PatternPlan) =
+                let key path name =
+                    projectionType plan.Checks [] expectedType path
+                    |> Option.map (fun typ -> fieldKey typ name)
+                    |> Option.defaultValue name
+                let path steps =
+                    steps |> List.mapi (fun index step ->
+                        match step with
+                        | Lir.RecordField name -> Lir.RecordField(key (List.take index steps) name)
+                        | _ -> step)
                 let mutable scoped = environment
                 let bindings =
                     plan.Bindings |> List.map (fun binding ->
@@ -247,11 +262,18 @@ module LirMonomorphization =
                             scoped |> Map.tryFind binding.Id |> Option.bind (Map.tryFind (bindingKey concrete))
                             |> Option.map snd |> Option.defaultWith (fun () -> freshSymbol state)
                         scoped <- bind binding.Id concrete replacement scoped
-                        { binding with Id = replacement; Type = concrete })
+                        { binding with Id = replacement; Type = concrete; Projection = path binding.Projection })
                 let checks =
                     plan.Checks |> List.map (function
-                        | Lir.TypeCheck(path, valueType) -> Lir.TypeCheck(path, NativeSpecialization.apply substitution valueType)
-                        | value -> value)
+                        | Lir.TypeCheck(p, valueType) -> Lir.TypeCheck(path p, NativeSpecialization.apply substitution valueType)
+                        | Lir.RecordFieldCheck(p, name) -> Lir.RecordFieldCheck(path p, key p name)
+                        | Lir.LiteralCheck(p, value) -> Lir.LiteralCheck(path p, value)
+                        | Lir.EmptyListCheck p -> Lir.EmptyListCheck(path p)
+                        | Lir.NonEmptyListCheck p -> Lir.NonEmptyListCheck(path p)
+                        | Lir.TupleArityCheck(p, n) -> Lir.TupleArityCheck(path p, n)
+                        | Lir.SomeCheck p -> Lir.SomeCheck(path p)
+                        | Lir.NoneCheck p -> Lir.NoneCheck(path p)
+                        | Lir.UnionCaseCheck(p, n, c, payload) -> Lir.UnionCaseCheck(path p, n, c, payload))
                 let maps =
                     plan.Maps |> List.map (fun mapPlan ->
                         let keyType, valueType, mapType =
@@ -270,7 +292,7 @@ module LirMonomorphization =
                                 let transformed, tailEnvironment = transformPattern substitution scoped mapType tail
                                 scoped <- tailEnvironment
                                 transformed)
-                        { mapPlan with Clauses = clauses; Tail = tail })
+                        { mapPlan with Projection = path mapPlan.Projection; Clauses = clauses; Tail = tail })
                 { plan with Checks = checks; Bindings = bindings; Maps = maps }, scoped
 
             and requestFunction _substitution environment original concrete span =
@@ -489,7 +511,9 @@ module LirMonomorphization =
                             let inferred = match NativeSpecialization.unifyInstantiation valueType itemType with Ok extra -> mergeSubstitution effectiveSubstitution extra | Error _ -> effectiveSubstitution
                             transform inferred environment value))
                     | Lir.Record fields -> Lir.Record(fields |> List.map (fun (name, value) -> name, recurse value))
-                    | Lir.FieldGet(target, name) -> Lir.FieldGet(recurse target, name)
+                    | Lir.FieldGet(target, name) ->
+                        let value = recurse target
+                        Lir.FieldGet(value, fieldKey value.Type name)
                     | Lir.SomeValue value -> Lir.SomeValue(recurse value)
                     | Lir.Cons(head, tail) -> Lir.Cons(recurse head, recurse tail)
                     | Lir.Append(left, right) -> Lir.Append(recurse left, recurse right)
@@ -557,7 +581,9 @@ module LirMonomorphization =
                                         Body = recurseInAs scoped concreteType item.Body })
                         Lir.DecisionTree(recurseAs targetType target, transformedCases)
                     | Lir.Range(first, last) -> Lir.Range(recurse first, recurse last)
-                    | Lir.RecordUpdate(target, fields) -> Lir.RecordUpdate(recurse target, fields |> List.map (fun (name, value) -> name, recurse value))
+                    | Lir.RecordUpdate(target, fields) ->
+                        let record = recurse target
+                        Lir.RecordUpdate(record, fields |> List.map (fun (name, value) -> fieldKey record.Type name, recurse value))
                     | Lir.RecordConvert(target, targetType) -> Lir.RecordConvert(recurse target, NativeSpecialization.apply effectiveSubstitution targetType)
                     | Lir.IndexGet(target, index) -> Lir.IndexGet(recurse target, recurse index)
                     | Lir.Interpolate parts -> Lir.Interpolate(parts |> List.map (function Lir.TextPart text -> Lir.TextPart text | Lir.ValuePart value -> Lir.ValuePart(recurse value)))

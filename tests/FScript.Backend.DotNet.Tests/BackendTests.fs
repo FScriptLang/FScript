@@ -480,6 +480,20 @@ let valueOr<'err, 'ok> (fallback: 'ok) (result: Outcome<Box<'ok>, 'err>) : 'ok =
         Assert.That(actual, Is.EqualTo(expected))
         Assert.That(actual, Is.EqualTo(Harness.legacy source))
 
+    [<Test>]
+    member _.``Private fields survive compiled updates but stay out of JSON and formatting`` () =
+        let source = """type Person = { Name: string; private Age: int }
+let private age = 42
+let private getAge p = p.Age
+let private matchAge p = match p with | { Age = a } -> a | _ -> 0
+let getName p = p.Name
+let p = { Name = "Ada"; Age = age }
+let q = { p with Name = "Bob" }
+(getName q, getAge q, matchAge q, q, Json.serialize q, Json.deserialize<Person> "{\"Name\":\"Ada\",\"Age\":42}")"""
+        let expected = "(\"Bob\", 42, 42, { Name = \"Bob\" }, Some \"{\\\"Name\\\":\\\"Bob\\\"}\", None)"
+        Assert.That(Harness.legacy source, Is.EqualTo(expected))
+        Assert.That(Harness.execute (Harness.compile source), Is.EqualTo(expected))
+
     [<TestCase("Json.serialize (Some {| Count=2; Name=\"Ada\" |})")>]
     [<TestCase("Json.serialize { [\"quote\\\"\"] = 1 }")>]
     [<TestCase("type Person = { Name: string; Age: int option }\nlet person (value: Person option) = value\nJson.deserialize<Person> \"{\\\"Name\\\":\\\"Ada\\\"}\" |> person")>]

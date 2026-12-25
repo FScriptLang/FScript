@@ -75,7 +75,7 @@ module internal HostDecode =
                 | Some key, Some v -> map <- map.Add(key, v)
                 | _ -> ok <- false
             if ok then Some (VMap map) else None
-        | TRecord fields when el.ValueKind = JsonValueKind.Object ->
+        | TRecord fields when el.ValueKind = JsonValueKind.Object && not (Map.exists (fun k _ -> RecordField.isPrivate k) fields) ->
             let mutable ok = true
             let mutable map = Map.empty<string, Value>
             for KeyValue(name, ft) in fields do
@@ -140,6 +140,7 @@ module internal HostDecode =
                 | Some key, Some v -> map <- map.Add(key, v)
                 | _ -> ok <- false
             if ok then Some (VMap map) else None
+        | TRecord fields when Map.exists (fun k _ -> RecordField.isPrivate k) fields -> None
         | TRecord fields ->
             let mutable ok = true
             let mutable map = Map.empty<string, Value>
@@ -198,6 +199,7 @@ module internal HostEncode =
         | VRecord fields
         | VHostManaged { Fields = fields } ->
             fields
+            |> RecordField.visible
             |> Map.toList
             |> List.map (fun (name, fieldValue) ->
                 match encodeJsonValue fieldValue with
@@ -258,7 +260,7 @@ module internal HostEncode =
         | VRecord fields
         | VHostManaged { Fields = fields } ->
             let mutable ok = true
-            for KeyValue(name, fieldValue) in fields do
+            for KeyValue(name, fieldValue) in RecordField.visible fields do
                 if ok then
                     match fieldValue with
                     | VOption None -> ()

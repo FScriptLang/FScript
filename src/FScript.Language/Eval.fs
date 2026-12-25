@@ -219,6 +219,7 @@ module Eval =
         | VRecord fields
         | VHostManaged { Fields = fields } ->
             fields
+            |> RecordField.visible
             |> Map.toList
             |> List.map (fun (name, value) -> sprintf "%s = %s" name (valueToInterpolationString value))
             |> String.concat "; "
@@ -499,7 +500,7 @@ module Eval =
         | PRecord (fields, _), RecordFields values ->
             (Some Map.empty, fields)
             ||> List.fold (fun accOpt (name, p) ->
-                match accOpt, values.TryFind name with
+                match accOpt, values.TryFind (RecordField.storageKey values name) with
                 | Some acc, Some value ->
                     match patternMatch typeDefs p value with
                     | Some next -> Some (Map.fold (fun state k v -> Map.add k v state) acc next)
@@ -888,6 +889,9 @@ module Eval =
         | VRecord fields ->
             let mutable result = fields
             for (name, expression) in updates do
+                // Adding a field to an open shape must never overwrite a
+                // private field that happens to have the same source name.
+                let name = if structural then name else RecordField.storageKey result name
                 if not structural && not (Map.containsKey name result) then
                     raise (EvalException { Message = sprintf "Record field '%s' not found" name; Span = span })
                 let! value = evalExpr runtime typeDefs env expression
@@ -1106,7 +1110,7 @@ module Eval =
                 let! value = evalExpr runtime typeDefs env target
                 match value with
                 | VRecord fields | VHostManaged { Fields = fields } ->
-                    match fields.TryFind field with
+                    match fields.TryFind (RecordField.storageKey fields field) with
                     | Some result -> return result
                     | None -> return raise (EvalException { Message = $"Record field '{field}' not found"; Span = span })
                 | _ -> return raise (EvalException { Message = "Field access requires a record value"; Span = span })
@@ -1369,7 +1373,7 @@ module Eval =
                         match payload with
                         | None -> VUnionCase(typeName, caseName, None)
                         | Some _ -> VUnionCtor(typeName, caseName)
-                    [ caseName, value
+                    [ if not def.QualifiedCasesOnly then caseName, value
                       $"{typeName}.{caseName}", value ]))
 
         let constructorValues =

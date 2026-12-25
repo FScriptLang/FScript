@@ -4,6 +4,8 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Keep top-level bindings, types and record fields private to a module with `private`.
+- Fix compilation of structural field readers such as `let name p = p.Name`.
 - Unwrap single-case unions directly in function and lambda parameters, as in `let double (Distance x) = Distance (x * 2.0)`.
 - Compile unions whose case has the same name as the type in both the C# and .NET backends.
 - Write hexadecimal integers with `$` and group decimal or hexadecimal digits with underscores, as in `1_000_000` and `$FF_FF`.

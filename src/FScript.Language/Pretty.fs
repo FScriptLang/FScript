@@ -33,6 +33,7 @@ module Pretty =
         | VRecord fields
         | VHostManaged { Fields = fields } ->
             fields
+            |> RecordField.visible
             |> Map.toList
             |> List.map (fun (name, value) -> sprintf "%s = %s" name (valueToString value))
             |> String.concat "; "

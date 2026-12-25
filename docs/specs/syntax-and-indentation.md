@@ -16,6 +16,33 @@ This document describes the concrete syntax accepted by the interpreter and the 
 
 Backend `Import` requires exactly a target module path and member name, a complete function signature, and no body. It cannot be combined with `export` and is not allowed in expression blocks. The legacy evaluator reports an explicit error if an imported function is called; compiled consumers use the retained target linkage.
 
+## Module visibility
+
+Each source file is a module. Declarations are public by default. Place the
+`private` keyword after `let` or `type` and after `rec` when present. It applies
+to all names in a tuple binding or mutually recursive group and to all cases of
+a private union. Local bindings cannot use the modifier. Combining `private` with
+`[<export>]` is an error.
+
+```fsharp
+let private offset = 2
+let rec private count n = if n = 0 then offset else count (n - 1)
+type private Status = | Active | Former
+type Person =
+    { Name: string
+      private Age: int }
+
+let create name = { Name = name; Age = 40 + count 1 }
+```
+
+A field modifier starts at the same column as the other fields. Existing brace
+and alignment rules apply. See [record visibility](supported-types.md#record-visibility).
+
+An import, including a second alias or a transitive import, gives no access to
+private declarations. Public declarations must not expose private types through
+parameters, results, public fields or union payloads. This includes nested types
+and inferred signatures. A public function can use private helpers internally.
+
 ## Integer literals
 
 Expressions, literal patterns and range endpoints accept decimal digits or a `$` prefix followed by hexadecimal digits (case insensitive). A single underscore may separate adjacent digits in the same integer, as in `12_34_56` or `$ff_ff`. Missing digits, leading, repeated or trailing separators after the prefix, and separators in floats are invalid. The prefix `$"` still starts an interpolated string.

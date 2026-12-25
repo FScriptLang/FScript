@@ -5,6 +5,9 @@ open FScript.Language
 module HirValidation =
     let rec private compatible left right =
         match left, right with
+        // Scheme quantifiers and expression witnesses are numbered independently.
+        | TRecordShape(_, left, lc), TRecordShape(_, right, rc) ->
+            lc = rc && compatible (TRecord left) (TRecord right)
         | TRecordShape _, TNamed _ | TNamed _, TRecordShape _ -> true
         | TRecordShape(_, left, _), TRecord right | TRecord right, TRecordShape(_, left, _) ->
             left |> Map.forall (fun name item -> right |> Map.tryFind name |> Option.exists (compatible item))

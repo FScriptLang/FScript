@@ -83,7 +83,7 @@ module LirInterpreter =
         | VTuple values -> "(" + (values |> List.map formatValue |> String.concat ", ") + ")"
         | VList values -> "[" + (values |> List.map formatValue |> String.concat ";") + "]"
         | VRecord fields ->
-            let rendered = fields |> Map.toList |> List.map (fun (name, value) -> name + " = " + formatValue value) |> String.concat "; "
+            let rendered = fields |> RecordField.visible |> Map.toList |> List.map (fun (name, value) -> name + " = " + formatValue value) |> String.concat "; "
             "{ " + rendered + " }"
         | VOption None -> "None" | VOption(Some value) -> $"Some {formatValue value}"
         | VUnion(_, caseName, None) -> caseName | VUnion(_, caseName, Some value) -> $"{caseName} {formatValue value}"

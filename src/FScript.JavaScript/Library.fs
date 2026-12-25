@@ -231,6 +231,7 @@ let rec private valueToTaggedWithContext context value : obj =
     | VRecord fields ->
         let fieldObject =
             fields
+            |> RecordField.visible
             |> Map.toList
             |> List.map (fun (name, fieldValue) -> name ==> valueToTagged fieldValue)
             |> propertiesObject

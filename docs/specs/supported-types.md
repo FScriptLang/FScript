@@ -126,6 +126,24 @@ Angle-bracket map type syntax is not supported.
 - Recursive record references use `type rec`.
 - Named record types and matching record shapes unify structurally.
 
+### Record visibility
+
+Only the declaring module can construct a record with private fields. Obtain
+instances through public bindings or functions. Importers may read, pattern
+match and copy public fields. For example, `{ p with Name = "Bob" }` preserves
+the private `Age` of the [example record](syntax-and-indentation.md#module-visibility).
+Accessing or changing `Age` outside the defining file fails during type checking.
+
+A helper such as `let name p = p.Name` can accept this record. A helper requiring
+`Age` cannot be applied to it from another module. Another record with the same
+field names cannot substitute for this type. Other records keep their usual
+structural compatibility.
+
+Automatic printing, interpolation and serialization omit private fields in all
+modules, including nested values. `Json.deserialize` returns `None` for a record
+with private fields even when the input supplies every field. A module can decode
+a separate public representation and construct its own record after validation.
+
 ## Discriminated union declarations
 - Top-level union declarations are supported:
   - `type Shape = | Point | Circle of int`

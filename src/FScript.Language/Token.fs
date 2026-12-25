@@ -15,6 +15,7 @@ type TokenKind =
     | BoolLit of bool
     | Let
     | Rec
+    | Private
     | And
     | Fun
     | Match

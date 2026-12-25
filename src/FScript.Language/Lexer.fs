@@ -69,6 +69,7 @@ module Lexer =
         | 'm' when matches "module" -> ValueSome Module
         | 'n' when matches "nameof" -> ValueSome TokenKind.Nameof
         | 'o' when matches "of" -> ValueSome TokenKind.Of
+        | 'p' when matches "private" -> ValueSome Private
         | 'r' when matches "raise" -> ValueSome Raise
         | 'r' when matches "rec" -> ValueSome Rec
         | 't' when matches "then" -> ValueSome Then

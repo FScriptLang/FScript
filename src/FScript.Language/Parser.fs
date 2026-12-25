@@ -475,6 +475,8 @@ module Parser =
         and parseTypeDecl (backendImport: Attribute option) : Stmt =
             let typeTok = stream.Expect(Type, "Expected 'type'")
             let isRec = stream.Match(Rec)
+            let isPrivate = stream.Match(Private)
+            let privateFields = ResizeArray<string>()
             let nameTok = stream.ExpectIdent("Expected identifier after 'type'")
             let name =
                 match nameTok.Kind with
@@ -502,6 +504,8 @@ module Parser =
                 let fields = ResizeArray<string * TypeRef>()
                 let parseField () =
                     stream.SkipNewlines()
+                    let start = stream.Peek()
+                    let hidden = stream.Match(Private)
                     let fieldTok = stream.ExpectIdent("Expected field name in type declaration")
                     let fieldName =
                         match fieldTok.Kind with
@@ -512,7 +516,8 @@ module Parser =
                     let fieldType = parseTypeRef()
                     addFieldLabel labels fieldTok
                     fields.Add(fieldName, fieldType)
-                    fieldTok.Span.Start.Column
+                    if hidden then privateFields.Add fieldName
+                    start.Span.Start.Column
                 let firstFieldColumn = parseField()
                 let mutable doneFields = false
                 while not doneFields do
@@ -530,7 +535,7 @@ module Parser =
                         if sawNewline then
                             match stream.Peek().Kind with
                             | RBrace -> doneFields <- true
-                            | Ident _ ->
+                            | Private | Ident _ ->
                                 let fieldColumn = parseField()
                                 if fieldColumn <> firstFieldColumn then
                                     raise (ParseException { Message = "Type declaration fields must align"; Span = stream.Peek().Span })
@@ -607,7 +612,7 @@ module Parser =
                     | _ -> raise (ParseException { Message = "Import requires module path and member name: [<Import(\"module/path\", \"Member\")>]"; Span = attribute.Span }))
             let span = mkSpanFrom typeTok.Span endSpan
             recordFieldLabels span labels
-            SType { Name = name; TypeParameters = typeParameters; IsRecursive = isRec; Bounds = bounds; Fields = fields; Cases = cases; Import = import; Span = span }
+            SType { Name = name; TypeParameters = typeParameters; IsRecursive = isRec; IsPrivate = isPrivate; PrivateFields = Set.ofSeq privateFields; Bounds = bounds; Fields = fields; Cases = cases; Import = import; Span = span }
 
         and parsePattern () : Pattern =
             stream.SkipNewlines()
@@ -1146,22 +1151,11 @@ module Parser =
                 parseFor()
             | Match ->
                 parseMatch()
-            | Typeof ->
+            | Typeof | Nameof ->
                 let t = stream.Next()
-                let nameTok = stream.ExpectIdent("Expected type name after 'typeof'")
-                let name =
-                    match nameTok.Kind with
-                    | Ident n -> n
-                    | _ -> ""
-                ETypeOf(name, mkSpanFrom t.Span nameTok.Span)
-            | Nameof ->
-                let t = stream.Next()
-                let nameTok = stream.ExpectIdent("Expected identifier after 'nameof'")
-                let name =
-                    match nameTok.Kind with
-                    | Ident n -> n
-                    | _ -> ""
-                ENameOf(name, mkSpanFrom t.Span nameTok.Span)
+                let name = parseQualifiedTypeName()
+                let span = mkSpanFrom t.Span (stream.TokenAt(stream.Index - 1).Span)
+                if t.Kind = Typeof then ETypeOf(name, span) else ENameOf(name, span)
             | Indent ->
                 raise (ParseException { Message = "Indentation error: unexpected indent in expression"; Span = t.Span })
             | Dedent ->
@@ -1604,7 +1598,7 @@ module Parser =
                 | Let ->
                     if blockStatementColumn.IsNone then
                         blockStatementColumn <- Some ((stream.Peek()).Span.Start.Column)
-                    statements.Add(parseLetStmt false)
+                    statements.Add(parseLetStmt false None)
                 | Import ->
                     raise (ParseException { Message = "'import' is only supported at top level"; Span = stream.Peek().Span })
                 | Hash when stream.PeekAt(1).Kind = Import || stream.PeekAt(1).Kind = Include ->
@@ -1653,9 +1647,18 @@ module Parser =
                     raise (ParseException { Message = "Attributes are only supported at top level"; Span = span })
             desugar (statements |> Seq.toList)
 
-        and parseLetStmt (isExported: bool) : Stmt =
+        and parseVisibility (attributes: ResizeArray<Attribute> option) exported =
+            let token = stream.Peek()
+            if stream.Match(Private) then
+                match attributes with
+                | None -> raise (ParseException { Message = "Only top-level declarations can be private"; Span = token.Span })
+                | Some _ when exported -> raise (ParseException { Message = "A private binding cannot be exported"; Span = token.Span })
+                | Some items -> items.Add { Name = "private"; Arguments = []; Metadata = None; Span = token.Span }
+
+        and parseLetStmt (isExported: bool) (attributes: ResizeArray<Attribute> option) : Stmt =
             let letTok = stream.Next()
             let isRec = stream.Match(Rec)
+            parseVisibility attributes isExported
             let parseTupleLetPattern () =
                 let pattern = parsePatternCons()
                 match pattern with
@@ -1836,8 +1839,9 @@ module Parser =
             stream.Expect(RBracket, "Expected ']' in attribute") |> ignore
             { Name = name; Arguments = arguments |> Seq.toList; Metadata = metadata; Span = nameTok.Span }
 
-        and parseBackendImport (attribute: Attribute) =
+        and parseBackendImport (attribute: Attribute) attributes =
             let letToken = stream.Expect(Let, "Expected 'let' after Import attribute")
+            parseVisibility (Some attributes) false
             let nameToken = stream.ExpectIdent("Expected imported binding name")
             let name = match nameToken.Kind with Ident value -> value | _ -> ""
             stream.Expect(Colon, "Imported binding requires a complete type signature") |> ignore
@@ -1922,8 +1926,8 @@ module Parser =
                 | Let ->
                     match backendImport with
                     | Some attribute when exported -> raise (ParseException { Message = "Export cannot be combined with Import"; Span = attribute.Span })
-                    | Some attribute -> parseBackendImport attribute
-                    | None -> parseLetStmt exported
+                    | Some attribute -> parseBackendImport attribute structuredAttributes
+                    | None -> parseLetStmt exported (Some structuredAttributes)
                 | _ when hasAttributes ->
                     raise (ParseException { Message = "Attributes must be followed by a top-level declaration"; Span = stream.Peek().Span })
                 | _ ->

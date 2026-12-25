@@ -7,6 +7,8 @@ module BuiltinTypes =
         { Name = "Environment"
           TypeParameters = []
           IsRecursive = false
+          IsPrivate = false
+          PrivateFields = Set.empty
           Bounds = None
           Fields =
               [ "ScriptName", TRPostfix(TRName "string", "option")

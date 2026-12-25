@@ -345,47 +345,6 @@ module IncludeResolver =
         | TRStructuralRecord fields ->
             TRStructuralRecord (fields |> List.map (fun (name, t) -> name, rewriteTypeRef aliases selfPrefix selfTypeNames t))
 
-    let rec private rewritePattern (aliases: Map<string, string>) (selfPrefix: string option) (selfTypeNames: Set<string>) (pat: Pattern) : Pattern =
-        match pat with
-        | PWildcard _
-        | PLiteral _
-        | PNil _
-        | PNone _
-        | PVar _ -> pat
-        | PCons (head, tail, span) ->
-            PCons(rewritePattern aliases selfPrefix selfTypeNames head, rewritePattern aliases selfPrefix selfTypeNames tail, span)
-        | PTuple (patterns, span) ->
-            PTuple(patterns |> List.map (rewritePattern aliases selfPrefix selfTypeNames), span)
-        | PRecord (fields, span) ->
-            PRecord(fields |> List.map (fun (name, p) -> name, rewritePattern aliases selfPrefix selfTypeNames p), span)
-        | PMap (clauses, tailPattern, span) ->
-            PMap(
-                clauses
-                |> List.map (fun (k, v) -> rewritePattern aliases selfPrefix selfTypeNames k, rewritePattern aliases selfPrefix selfTypeNames v),
-                tailPattern |> Option.map (rewritePattern aliases selfPrefix selfTypeNames),
-                span)
-        | PSome (inner, span) ->
-            PSome(rewritePattern aliases selfPrefix selfTypeNames inner, span)
-        | PUnionCase (qualifier, caseName, payload, span) ->
-            PUnionCase(
-                rewriteTypeQualifier aliases selfPrefix selfTypeNames qualifier,
-                caseName,
-                payload |> Option.map (rewritePattern aliases selfPrefix selfTypeNames),
-                span)
-        | PTypeRef (tref, span) ->
-            PTypeRef(rewriteTypeRef aliases selfPrefix selfTypeNames tref, span)
-
-    let private tryFlattenExprPath (expr: Expr) : string list option =
-        let rec loop acc current =
-            match current with
-            | EVar (name, _) ->
-                let parts = parseDotted name
-                Some (parts @ acc)
-            | EFieldGet (target, fieldName, _) ->
-                loop (fieldName :: acc) target
-            | _ -> None
-        loop [] expr
-
     let private rewriteModuleScopedStatements (selfPrefix: string option) (aliases: Map<string, string>) (statements: Stmt list) : Stmt list =
         let rec unwrap = function
             | SAttributed(_, statement, _) -> unwrap statement
@@ -393,7 +352,7 @@ module IncludeResolver =
         let topLevelValueNames =
             statements
                 |> List.collect (unwrap >> function
-                | SLet(name, _, _, _, _, _, _) -> [ name ]
+                | SLet(name, _, _, _, _, _, _) | SBackendImport(name, _, _, _) -> [ name ]
                 | SLetPattern(pattern, _, _, _) -> collectPatternBindings pattern |> Set.toList
                 | SLetRecGroup(bindings, _, _) -> bindings |> List.map (fun (name, _, _, _, _) -> name)
                 | _ -> [])
@@ -404,12 +363,51 @@ module IncludeResolver =
             |> List.choose (unwrap >> function | SType def -> Some def.Name | _ -> None)
             |> Set.ofList
 
+        // A private case never participates in another file's unqualified
+        // constructor lookup, even if both files declare the same case.
+        let privateCases =
+            statements |> List.collect (unwrap >> function
+                | SType d when d.IsPrivate && selfPrefix.IsSome -> d.Cases |> List.map (fun (n,_) -> n,d.Name)
+                | _ -> [])
+            |> Map.ofList
+
+        let rec rewritePattern rename (pat: Pattern) : Pattern =
+            match pat with
+            | PWildcard _
+            | PLiteral _
+            | PNil _
+            | PNone _ -> pat
+            | PVar(name, span) -> PVar(rename name, span)
+            | PCons (head, tail, span) ->
+                PCons(rewritePattern rename head, rewritePattern rename tail, span)
+            | PTuple (patterns, span) ->
+                PTuple(patterns |> List.map (rewritePattern rename), span)
+            | PRecord (fields, span) ->
+                PRecord(fields |> List.map (fun (name, p) -> name, rewritePattern rename p), span)
+            | PMap (clauses, tailPattern, span) ->
+                PMap(
+                    clauses
+                    |> List.map (fun (k, v) -> rewritePattern rename k, rewritePattern rename v),
+                    tailPattern |> Option.map (rewritePattern rename),
+                    span)
+            | PSome (inner, span) ->
+                PSome(rewritePattern rename inner, span)
+            | PUnionCase (qualifier, caseName, payload, span) ->
+                PUnionCase(
+                    rewriteTypeQualifier aliases selfPrefix topLevelTypeNames (Option.orElseWith (fun () -> privateCases.TryFind caseName) qualifier),
+                    caseName,
+                    payload |> Option.map (rewritePattern rename),
+                    span)
+            | PTypeRef (tref, span) ->
+                PTypeRef(rewriteTypeRef aliases selfPrefix topLevelTypeNames tref, span)
+
         let rewriteValueName boundNames name =
-            let aliasRewritten = rewriteNameWithAliases aliases name
-            if aliasRewritten <> name then
-                aliasRewritten
-            else
-                rewriteNameWithSelfPrefix selfPrefix topLevelValueNames boundNames name
+            match privateCases.TryFind name with
+            | Some owner when not (Set.contains name boundNames || topLevelValueNames.Contains name) ->
+                rewriteTypeName aliases selfPrefix topLevelTypeNames owner + "." + name
+            | _ ->
+                rewriteNameWithAliases aliases name
+                |> rewriteNameWithSelfPrefix selfPrefix topLevelValueNames boundNames
 
         let rec rewriteExpr (boundNames: Set<string>) (expr: Expr) : Expr =
             match expr with
@@ -443,7 +441,7 @@ module IncludeResolver =
                 let rewrittenCases =
                     cases
                     |> List.map (fun (pattern, guard, body, caseSpan) ->
-                        let rewrittenPattern = rewritePattern aliases selfPrefix topLevelTypeNames pattern
+                        let rewrittenPattern = rewritePattern id pattern
                         let boundWithPattern = Set.union boundNames (collectPatternBindings rewrittenPattern)
                         rewrittenPattern, guard |> Option.map (rewriteExpr boundWithPattern), rewriteExpr boundWithPattern body, caseSpan)
                 EMatch(rewriteExpr boundNames scrutinee, rewrittenCases, span)
@@ -456,7 +454,7 @@ module IncludeResolver =
                 else
                     ELet(name, rewriteExpr boundNames valueExpr, rewriteExpr (Set.add name boundNames) bodyExpr, false, rewrittenReturnAnnotation, arity, span)
             | ELetPattern (pattern, valueExpr, bodyExpr, span) ->
-                let rewrittenPattern = rewritePattern aliases selfPrefix topLevelTypeNames pattern
+                let rewrittenPattern = rewritePattern id pattern
                 let boundWithPattern = Set.union boundNames (collectPatternBindings rewrittenPattern)
                 ELetPattern(rewrittenPattern, rewriteExpr boundNames valueExpr, rewriteExpr boundWithPattern bodyExpr, span)
             | ELetRecGroup (bindings, body, span) ->
@@ -496,10 +494,13 @@ module IncludeResolver =
             | EStructuralRecordUpdate (target, updates, span) ->
                 EStructuralRecordUpdate(rewriteExpr boundNames target, updates |> List.map (fun (name, valueExpr) -> name, rewriteExpr boundNames valueExpr), span)
             | EFieldGet (target, fieldName, span) ->
-                match tryFlattenExprPath target with
-                | Some (root :: rest) when aliases.ContainsKey root ->
-                    let rewritten = aliases[root] + "." + joinDotted (rest @ [ fieldName ])
-                    EVar(rewritten, span)
+                // Resolve just the module member. Further dots may project fields
+                // whose visibility depends on the type of the imported value.
+                match target with
+                | EVar(root, _) when aliases.ContainsKey root && not (boundNames.Contains root) ->
+                    EVar(aliases[root] + "." + fieldName, span)
+                | EVar(root, _) when topLevelTypeNames.Contains root && not (boundNames.Contains root) ->
+                    EFieldGet(EVar(rewriteTypeName aliases selfPrefix topLevelTypeNames root, Ast.spanOfExpr target), fieldName, span)
                 | _ ->
                     EFieldGet(rewriteExpr boundNames target, fieldName, span)
             | EIndexGet (target, keyExpr, span) ->
@@ -574,7 +575,7 @@ module IncludeResolver =
                 let bodyBound = if isRec then Set.add rewrittenName bound else bound
                 SLet(rewrittenName, rewrittenArgs, rewrittenReturnAnnotation, rewriteExpr bodyBound valueExpr, isRec, isExported, span)
             | SLetPattern(pattern, valueExpr, isExported, span) ->
-                let rewrittenPattern = rewritePattern aliases selfPrefix topLevelTypeNames pattern
+                let rewrittenPattern = rewritePattern qualifySelfName pattern
                 SLetPattern(rewrittenPattern, rewriteExpr Set.empty valueExpr, isExported, span)
             | SLetRecGroup(bindings, isExported, span) ->
                 let names = bindings |> List.map (fun (name, _, _, _, _) -> qualifySelfName name) |> Set.ofList

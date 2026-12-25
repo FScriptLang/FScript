@@ -1176,7 +1176,7 @@ module CSharpBackend =
                         "\"(\" + " + (items |> List.mapi (fun i t -> $"{fmtName t}(value.Item{i})") |> String.concat " + \", \" + ") + " + \")\""
                     | TRecord fields | THostManaged(_,fields) ->
                         let checks = fields |> Map.toList |> List.map (fun (field,ft) -> $"{eqName ft}({readField t field aCode},{readField t field bCode})") |> joinChecks
-                        let parts = fields |> Map.toList |> List.map (fun (field,ft) -> quote (field+" = ") + " + " + fmtName ft + "(" + readField t field "value" + ")")
+                        let parts = fields |> RecordField.visible |> Map.toList |> List.map (fun (field,ft) -> quote (field+" = ") + " + " + fmtName ft + "(" + readField t field "value" + ")")
                         checks, "\"{ \" + " + (if parts.IsEmpty then "\"\"" else String.concat " + \"; \" + " parts) + " + \" }\""
                     | TMap(k,v) ->
                         $"a.Entries.Length == b.Entries.Length && !a.Entries.Where((e,i) => !{eqName k}(e.Key,b.Entries[i].Key) || !{eqName v}(e.Value,b.Entries[i].Value)).Any()",
@@ -1229,12 +1229,13 @@ module CSharpBackend =
                         let decoded=items |> List.mapi (fun i t -> $"{jsonDecodeName t}(value[{i}])") |> String.concat comma
                         $"\"[\" + {encoded} + \"]\"",$"(value.GetArrayLength()=={items.Length} ? new {csType t}({decoded}) : throw new InvalidOperationException())"
                     | TRecord fields | THostManaged(_,fields) ->
-                        let encoded=fields |> Map.toList |> List.map (fun (name,ft) -> quote (quote name+":") + " + " + jsonEncodeName ft + "("+readField t name valueCode+")") |> String.concat " + \",\" + "
+                        let visible = RecordField.visible fields
+                        let encoded=visible |> Map.toList |> List.map (fun (name,ft) -> quote (quote name+":") + " + " + jsonEncodeName ft + "("+readField t name valueCode+")") |> String.concat " + \",\" + "
                         let decoded=fields |> Map.toList |> List.mapi (fun i (name,ft) ->
                             let missing=match ft with TOption _ -> "default" | _ -> "throw new InvalidOperationException()"
                             $"(value.TryGetProperty({quote name},out var field{i}) ? {jsonDecodeName ft}(field{i}) : {missing})") |> String.concat comma
-                        let encode=if fields.IsEmpty then quote "{}" else $"\"{{\" + {encoded} + \"}}\""
-                        let decode=match resolve t with THostManaged _ -> unsupported | _ -> $"new {csType t}({decoded})"
+                        let encode=if visible.IsEmpty then quote "{}" else $"\"{{\" + {encoded} + \"}}\""
+                        let decode=match resolve t with THostManaged _ -> unsupported | _ when visible.Count <> fields.Count -> unsupported | _ -> $"new {csType t}({decoded})"
                         encode,decode
                     | TMap(k,v) ->
                         let keyText,keyParse =

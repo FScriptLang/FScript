@@ -8,7 +8,7 @@ open FScript.Language
 
 [<TestFixture>]
 type IncludeResolverTests () =
-    let withTempDir (test: string -> unit) =
+    let withTempDir (test: string -> 'a) =
         let path = Path.Combine(Path.GetTempPath(), $"fscript-include-tests-{Guid.NewGuid():N}")
         Directory.CreateDirectory(path) |> ignore
         try
@@ -270,3 +270,119 @@ type IncludeResolverTests () =
             match typed |> List.last with
             | TypeInfer.TSExpr expr -> expr.Type |> should equal TString
             | _ -> Assert.Fail("Expected expression"))
+
+    member private _.PrivacyProgram body =
+        withTempDir (fun dir ->
+            let people = """type private Status = | Active | Former
+type private Secret = { Code: int }
+type Person =
+    { Name: string
+      private Age: int }
+let private (offset, status) = (2, Active)
+let private secret = { Code = 40 }
+let rec private count n = if n = 0 then offset else count (n - 1)
+let create name = { Name = name; Age = secret.Code + count 1 }
+let age (p: Person) = p.Age
+let example = create "test"
+let active = match status with | Active -> true | Former -> false"""
+            File.WriteAllText(Path.Combine(dir, "people.fss"), people)
+            let source = "import \"people.fss\" as People\nlet p = People.create \"Ada\"\n" + body
+            let program = IncludeResolver.parseProgramFromSourceWithIncludes dir (Path.Combine(dir,"main.fss")) source
+            program |> TypeInfer.inferResolvedProgram |> ignore
+            program |> TypeInfer.inferProgram |> Eval.evalProgram |> Pretty.valueToString)
+
+    [<Test>]
+    member this.``Private helpers remain available and public updates preserve hidden fields`` () =
+        let result = this.PrivacyProgram """let getName x = x.Name
+let renamed = { p with Name = "Bob" }
+(getName renamed, People.age renamed, renamed)"""
+        result |> should equal "(\"Bob\", 42, { Name = \"Bob\" })"
+
+    [<Test>]
+    member this.``Private field identity is independent of unrelated records and public case names`` () =
+        let result = this.PrivacyProgram """type Other = { Age: int }
+type PublicStatus = | Active
+let getAge x = x.Age
+(People.example.Name, People.active, getAge { Age = 5 }, Active)"""
+        result |> should equal "(\"test\", true, 5, Active)"
+
+    [<Test>]
+    member this.``Explicit public structural readers accept protected records`` () =
+        this.PrivacyProgram """let read (x: {| Name: string |}) = x.Name
+(read p, p |> read)""" |> should equal "(\"Ada\", \"Ada\")"
+
+    [<Test>]
+    member _.``Local field constraints can read a private field without printing it`` () =
+        let declaration = "type Person = { Name: string; private Age: int }\n"
+        Helpers.evalToString (declaration + """let read x = x.Age
+let p = { Name = "Ada"; Age = 42 }
+(read p, p)""") |> should equal "(42, { Name = \"Ada\" })"
+        let forge () = Helpers.infer (declaration + """let p: Person = {| Name = "Ada"; Age = 42 |}""") |> ignore
+        forge |> should throw typeof<TypeException>
+
+    [<TestCase("People.age {| Name = \"Bob\" |}")>]
+    [<TestCase("let forged: People.Person = {| Name = \"Bob\" |}")>]
+    [<TestCase("People.offset")>]
+    [<TestCase("People.example.Age")>]
+    [<TestCase("let f (x: {| Age: int |}) = x.Age\nf p")>]
+    [<TestCase("type Copy = { Name: string; Age: int }\nPeople.age { Name = \"Bob\"; Age = 0 }")>]
+    [<TestCase("People.count 1")>]
+    [<TestCase("nameof People.secret")>]
+    [<TestCase("typeof People.Secret")>]
+    [<TestCase("let f (x: People.Secret) = 1")>]
+    [<TestCase("Active")>]
+    [<TestCase("People.Status.Active")>]
+    [<TestCase("p.Age")>]
+    [<TestCase("{ p with Age = 0 }")>]
+    [<TestCase("{| p with Age = 0 |}")>]
+    [<TestCase("{ Name = \"Bob\"; Age = 0 }")>]
+    [<TestCase("People.age {| Name = \"Bob\"; Age = 0 |}")>]
+    [<TestCase("let read x = x.Age\nread p")>]
+    [<TestCase("match p with | { Age = a } -> a | _ -> 0")>]
+    member this.``Private names and fields cannot be recovered by importers`` source =
+        let act () = this.PrivacyProgram source |> ignore
+        act |> should throw typeof<TypeException>
+
+    [<TestCase("let leak = { Code = 1 }")>]
+    [<TestCase("let leak: Secret = {| Code = 1 |}")>]
+    [<TestCase("let leak x = Some [{ Code = x }]")>]
+    [<TestCase("let leak (x: Secret) = x.Code")>]
+    [<TestCase("type Wrapper = { Item: Secret }")>]
+    member _.``Private types cannot escape public signatures`` source =
+        let act () = Parser.parseProgram ("type private Secret = { Code: int }\n" + source) |> TypeInfer.inferProgram |> ignore
+        act |> should throw typeof<TypeException>
+
+    [<TestCase("[<export>] let private x = 1")>]
+    [<TestCase("let f x =\n    let private y = x\n    y")>]
+    member _.``Private modifiers reject exports and local declarations`` source =
+        let act () = Parser.parseProgram source |> ignore
+        act |> should throw typeof<ParseException>
+
+
+    [<Test>]
+    member _.``Private groups stay hidden across repeated and transitive imports`` () =
+        withTempDir (fun dir ->
+            let common = """let rec private even x = if x = 0 then true else odd (x - 1)
+and odd x = if x = 0 then false else even (x - 1)
+let check x = even x"""
+            File.WriteAllText(Path.Combine(dir,"common.fss"), common)
+            File.WriteAllText(Path.Combine(dir,"middle.fss"), "import \"common.fss\" as Inner\nlet check = Inner.check")
+            let parse body =
+                let imports = "import \"middle.fss\" as Middle\nimport \"common.fss\" as A\nimport \"./common.fss\" as B\n"
+                IncludeResolver.parseProgramFromSourceWithIncludes dir (Path.Combine(dir,"main.fss")) (imports + body)
+                |> TypeInfer.inferProgram
+            parse "(A.check 2, B.check 1, Middle.check 0)" |> Eval.evalProgram |> Pretty.valueToString |> should equal "(true, false, true)"
+            for call in ["A.even 1"; "B.odd 2"; "__imp2.even 1"] do
+                (fun () -> parse call |> ignore) |> should throw typeof<TypeException>)
+
+    [<Test>]
+    member _.``Private recursive generic types and bounded integers stay local`` () =
+        let declarations = """type private Small = 0..10
+type rec private Node<'a> = { Value: 'a; Next: Node<'a> option }
+let private node = { Value = 4; Next = None }
+let private count: Small = 1
+"""
+        Helpers.evalToString (declarations + "node.Value") |> should equal "4"
+        for name in ["count"; "node"] do
+            let leak = declarations + "let leak = " + name
+            (fun () -> Helpers.infer leak |> ignore) |> should throw typeof<TypeException>
