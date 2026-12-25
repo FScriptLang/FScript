@@ -255,3 +255,17 @@ do not select an overload. An untyped record reader such as `let read r = r.valu
 continues to infer a record shape. An accessible field and an extension with
 the same name on the same receiver cause an ambiguity at the dot expression.
 An ordinary function with the same name does not participate in lookup.
+
+### Generic receivers
+
+Lookup first checks the exact static receiver type, including type arguments.
+If there is no exact match, it looks for the same member on the same type
+constructor with all arguments expressed as type variables. A bare type
+variable such as `(this x: 'a)` cannot declare an extension.
+
+`Box<int>.kind` and `Box<'a>.kind` are distinct declarations. Once both are
+visible, a call on `Box<int>` selects the exact match in either declaration
+order. A call on `Box<string>` uses the generic fallback. A call inside
+`let describe (x: Box<'a>) = x.kind()` binds to the generic declaration
+when the body is checked. Passing a `Box<int>` to `describe` later does
+not repeat member lookup.

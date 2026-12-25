@@ -4,6 +4,7 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Document how an exact receiver type takes precedence over a generic extension.
 - Declare dot-only extension functions with `this`, including private members and curried calls.
 - Keep top-level bindings, types and record fields private to a module with `private`.
 - Fix compilation of structural field readers such as `let name p = p.Name`.

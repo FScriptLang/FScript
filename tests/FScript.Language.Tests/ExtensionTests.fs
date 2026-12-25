@@ -41,6 +41,23 @@ type ExtensionTests() =
     member _.``Extensions preserve ordinary parameter application and field behavior`` (source, expected: string) =
         Assert.That(evaluate source, Is.EqualTo(expected))
 
+    [<TestCase(true)>]
+    [<TestCase(false)>]
+    member _.``Exact receiver wins in either order and generic callers keep their static target`` (genericFirst: bool) =
+        let generic = "let kind (this x: Box<'a>) = \"generic\""
+        let specific = "let kind (this x: Box<int>) = \"int\""
+        let first, second = if genericFirst then generic, specific else specific, generic
+        let source =
+            String.concat "\n"
+                [ "type Box<'item> = Box of 'item"
+                  first
+                  second
+                  "let describe (x: Box<'a>) = x.kind()"
+                  "let a = Box 42"
+                  "let b = Box \"hello\""
+                  "(a.kind(), b.kind(), describe a)" ]
+        Assert.That(evaluate source, Is.EqualTo("(\"int\", \"generic\", \"generic\")"))
+
     [<TestCase("let bump (this x: int) = x\n(1).bump", "requires invocation")>]
     [<TestCase("let bump (this x: int) = x\nbump 1", "Unbound")>]
     [<TestCase("let bump (this x: int) y = x\nlet bump (this x: int) = x", "Duplicate extension")>]
