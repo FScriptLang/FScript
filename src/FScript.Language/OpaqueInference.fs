@@ -79,12 +79,20 @@ module internal OpaqueInference =
             | TUnit | TInt | TBounded _ | TIntegerLiteral _ | TFloat | TString | TBool | TTypeToken | TNamed _ | THostManaged _ -> false
         visit body
 
+    type ExtensionMember =
+        { Implementation: string
+          ReceiverOnly: bool
+          Declaration: Span }
+
     type InferenceEnv =
         { CanonicalDefinitions: Map<string, Type>
           ProtectedRecords: Map<string, TypeDef>
           Schemes: Map<string,Scheme>
           OpenSchemes: Map<string,Scheme>
           OpaqueEffects: Map<string,OpaqueEffect>
+          Members: Map<Type * string, ExtensionMember>
+          Rewrites: System.Collections.Generic.Dictionary<Expr, Expr>
+          UnitCall: Expr option
           Frames: ResizeArray<ResizeArray<OpaqueEffect>> }
         member env.ContainsKey name = env.Schemes.ContainsKey name
         member env.TryFind name = env.Schemes.TryFind name

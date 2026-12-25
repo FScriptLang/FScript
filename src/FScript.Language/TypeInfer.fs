@@ -1143,6 +1143,37 @@ module TypeInfer =
             | _ -> ()
         loop t
 
+    // A type variable in a generic receiver is a parameter, not part of
+    // declaration identity. Keep concrete type arguments and nominal names.
+    let private receiverKey typ =
+        match typ with
+        | TIntegerLiteral _ -> TInt
+        | _ ->
+            let variables = Types.ftvType typ |> Set.toList
+            if variables.IsEmpty then typ
+            else instantiateWith (variables |> List.mapi (fun i id -> id, TVar(-1-i)) |> Map.ofList) typ
+
+    let private tryMember (env: InferenceEnv) receiver name =
+        if env.Members.IsEmpty then None else
+        match receiver with
+        | TVar _ | TRecordShape _ | TNumeric _ -> None
+        | _ ->
+            let key = receiverKey receiver
+            match env.Members.TryFind(key, name) with
+            | Some found -> Some found
+            | None ->
+                // An open receiver can be instantiated by an ordinary call.
+                match receiver with
+                | Types.TypeApplication(head, arguments) ->
+                    env.Members |> Map.tryPick (fun (typ, memberName) memberInfo ->
+                        match typ with
+                        | Types.TypeApplication(candidate, parameters)
+                            when candidate = head && name = memberName &&
+                                 parameters.Length = arguments.Length &&
+                                 parameters |> List.forall (function TVar _ -> true | _ -> false) -> Some memberInfo
+                        | _ -> None)
+                | _ -> None
+
     let rec private inferExpr (telemetry: InferenceTelemetry option) (typeDefs: Map<string, Type>) (constructors: Map<string, ConstructorSig>) (scope: AnnotationScope) (env: InferenceEnv) (expr: Expr) : Subst * Type * InferredExpr =
         let expressionStart = match telemetry with Some t -> t.ExpressionTypes.Count | None -> 0
         let children=ResizeArray<OpaqueEffect>()
@@ -1170,7 +1201,7 @@ module TypeInfer =
                     match value.Opaque with
                     | Some effect -> effect
                     | None ->
-                        match expr with
+                        match value.Typed.Expr with
                         | EApply _ when children.Count=2 -> call children[0] children[1]
                         | EBinOp("|>",_,_,_) when children.Count=2 -> call children[1] children[0]
                         | EIf _ when children.Count=3 ->
@@ -1291,16 +1322,24 @@ module TypeInfer =
             let effect={Live=live;Latent=(if created.IsEmpty then latent else Map.add 1 created latent);FactoryDelay=factoryDelay knownForwarders body}
             s1,tFun,asTyped telemetry expr tFun |> withOpaqueEffect effect
         | EApply (fn, arg, span) ->
-            let s1, t1, _ = inferExpr telemetry typeDefs constructors scope env fn
-            let env2 = applyEnv s1 env
-            let s2, t2, _ = inferExpr telemetry typeDefs constructors scope env2 arg
-            let tv = Types.freshVar()
-            let s3 = unifyCall env typeDefs (applyType s2 t1) t2 tv span
-            let combined = compose s3 (compose s2 s1)
-            let keySubst = constrainMapKeyTypes typeDefs span (applyType combined (TFun(t2, tv)))
-            let s = compose keySubst combined
-            let tRes = applyType s tv
-            s, tRes, asTyped telemetry expr tRes
+            let fnEnv =
+                match fn, arg with
+                | EFieldGet _, EUnit _ when not env.Members.IsEmpty -> { env with UnitCall = Some expr }
+                | _ -> env
+            let s1, t1, fnValue = inferExpr telemetry typeDefs constructors scope fnEnv fn
+            if env.Rewrites.Count > 0 && env.Rewrites.ContainsKey expr then
+                // The receiver-only invocation consumed these parentheses.
+                s1, t1, fnValue
+            else
+                let env2 = applyEnv s1 env
+                let s2, t2, _ = inferExpr telemetry typeDefs constructors scope env2 arg
+                let tv = Types.freshVar()
+                let s3 = unifyCall env typeDefs (applyType s2 t1) t2 tv span
+                let combined = compose s3 (compose s2 s1)
+                let keySubst = constrainMapKeyTypes typeDefs span (applyType combined (TFun(t2, tv)))
+                let s = compose keySubst combined
+                let tRes = applyType s tv
+                s, tRes, asTyped telemetry expr tRes
         | EIf (cond, tExpr, fExpr, span) ->
             let s1, tCond, _ = inferExpr telemetry typeDefs constructors scope env cond
             let sBool = unify typeDefs tCond TBool span
@@ -1698,6 +1737,39 @@ module TypeInfer =
                     s, applyType s tField
                 | _ -> raise (TypeException { Message = "Field access requires a record value"; Span = span })
 
+            let inferMember () =
+                let s1, tTarget, _ = inferExpr telemetry typeDefs constructors scope env target
+                let receiver = applyType s1 tTarget
+                match tryMember env receiver fieldName with
+                | None ->
+                    let sField, tField = inferRecordField s1 tTarget
+                    sField, tField, asTyped telemetry expr tField
+                | Some memberInfo ->
+                    match Types.expand typeDefs receiver with
+                    | TRecord fields | THostManaged(_, fields) when fields.ContainsKey fieldName ->
+                        let line = memberInfo.Declaration.Start.Line
+                        raise (TypeException { Message = $"Ambiguous member '{fieldName}': both a field and an extension declared at line {line}"; Span = span })
+                    | _ -> ()
+                    let site =
+                        match memberInfo.ReceiverOnly, env.UnitCall with
+                        | false, _ -> expr
+                        | true, Some (EApply(fn, _, _) as call) when obj.ReferenceEquals(fn, expr) -> call
+                        | _ -> raise (TypeException { Message = $"Extension '{fieldName}' requires invocation. Use .{fieldName}()"; Span = span })
+                    // The generated call spans the whole selection. Only the
+                    // member token belongs to the implementation reference.
+                    let start = { span.End with Column = span.End.Column - fieldName.Length }
+                    let fn = EVar(memberInfo.Implementation, Span.mk start span.End)
+                    let _, signature, _ = inferExpr telemetry typeDefs constructors scope (applyEnv s1 env) fn
+                    // Inference visited the receiver first. Restore ordinary call
+                    // order for opaque value tracking and the lowered expression.
+                    env.Frames[env.Frames.Count - 1].Reverse()
+                    let result = Types.freshVar()
+                    let s2 = unifyCall env typeDefs signature receiver result span
+                    let combined = compose s2 s1
+                    let typ = applyType combined result
+                    let application = EApply(fn, target, Ast.spanOfExpr site)
+                    env.Rewrites[site] <- application
+                    combined, typ, asTyped telemetry application typ
             let rec qualifiedTarget = function
                 // Env combines runtime data with this reserved runtime operation.
                 | EVar ("Env", _) when fieldName="setExitCode" -> Some "Env"
@@ -1713,14 +1785,8 @@ module TypeInfer =
                 | Some scheme ->
                     let t, effect = instantiateValue env qualifiedName scheme
                     emptySubst, t, asTyped telemetry expr t |> withOpaqueEffect effect
-                | None ->
-                    let s1, tTarget, _ = inferExpr telemetry typeDefs constructors scope env target
-                    let sField, tField = inferRecordField s1 tTarget
-                    sField, tField, asTyped telemetry expr tField
-            | _ ->
-                let s1, tTarget, _ = inferExpr telemetry typeDefs constructors scope env target
-                let sField, tField = inferRecordField s1 tTarget
-                sField, tField, asTyped telemetry expr tField
+                | None -> inferMember ()
+            | _ -> inferMember ()
         | EIndexGet (target, keyExpr, span) ->
             let s1, tTarget, _ = inferExpr telemetry typeDefs constructors scope env target
             let env2 = applyEnv s1 env
@@ -1882,10 +1948,14 @@ module TypeInfer =
 
     let private topLevelBindingNames (program: Program) : string list =
         program
-        |> List.collect (unwrapStatementAttributes >> snd >> function
-            | SLet(name, _, _, _, _, _, _) -> [ name ]
+        |> List.collect (fun statement ->
+            let attributes, inner = unwrapStatementAttributes statement
+            let ordinary name args =
+                if (Ast.extensionName attributes args).IsSome then None else Some name
+            match inner with
+            | SLet(name, args, _, _, _, _, _) -> ordinary name args |> Option.toList
             | SLetPattern(pat, _, _, _) -> patternBindingNames pat
-            | SLetRecGroup(bindings, _, _) -> bindings |> List.map (fun (name, _, _, _, _) -> name)
+            | SLetRecGroup(bindings, _, _) -> bindings |> List.choose (fun (name, args, _, _, _) -> ordinary name args)
             | _ -> [])
 
     /// Checks and materializes data syntax without invoking the evaluator or any host function.
@@ -2007,6 +2077,182 @@ module TypeInfer =
                 | _ -> ()
             | TSExpr _ -> ()
 
+    let private mapTypedExpressions annotate program =
+        program |> List.map (function
+            | TSLet(name, value, typ, recursive, exported, span) -> TSLet(name, annotate value, typ, recursive, exported, span)
+            | TSLetPattern(pattern, value, bindings, exported, span) -> TSLetPattern(pattern, annotate value, bindings, exported, span)
+            | TSLetRecGroup(bindings, exported, span) ->
+                TSLetRecGroup(bindings |> List.map (fun (name, value, typ, at) -> name, annotate value, typ, at), exported, span)
+            | TSExpr value -> TSExpr { value with Expr = annotate value.Expr }
+            | statement -> statement)
+
+    let private mapExpressionChildren (keyFor: Expr -> string -> string) annotate expr =
+        let fields = List.map (fun (name, value) -> name, annotate value)
+        match expr with
+        | ELambda(parameter, body, span) -> ELambda(parameter, annotate body, span)
+        | ETypeApply(value, args, span) -> ETypeApply(annotate value, args, span)
+        | EParen(value, span) -> EParen(annotate value, span)
+        | EApply(fn, value, span) -> EApply(annotate fn, annotate value, span)
+        | EIf(condition, yes, no, span) -> EIf(annotate condition, annotate yes, annotate no, span)
+        | ERaise(value, span) -> ERaise(annotate value, span)
+        | EFor(name, source, body, span) -> EFor(name, annotate source, annotate body, span)
+        | EMatch(value, cases, span) ->
+            EMatch(annotate value, cases |> List.map (fun (pattern, guard, body, at) -> pattern, Option.map annotate guard, annotate body, at), span)
+        | ELet(name, value, body, recursive, result, count, span) ->
+            ELet(name, annotate value, annotate body, recursive, result, count, span)
+        | ELetPattern(pattern, value, body, span) -> ELetPattern(pattern, annotate value, annotate body, span)
+        | ELetRecGroup(bindings, body, span) ->
+            ELetRecGroup(bindings |> List.map (fun (n, ps, t, e, at) -> n, ps, t, annotate e, at), annotate body, span)
+        | EList(items, span) -> EList(List.map annotate items, span)
+        | ERange(first, last, span) -> ERange(annotate first, annotate last, span)
+        | ETuple(items, span) -> ETuple(List.map annotate items, span)
+        | ERecord(items, span) ->
+            let key = keyFor expr
+            ERecord(items |> List.map (fun (n,v) -> key n, annotate v), span)
+        | EStructuralRecord(items, span) -> EStructuralRecord(fields items, span)
+        | EMap(entries, span) ->
+            EMap(entries |> List.map (function
+                | MEKeyValue(key, value) -> MEKeyValue(annotate key, annotate value)
+                | MESpread value -> MESpread(annotate value)), span)
+        | ERecordUpdate(value, items, span) -> ERecordUpdate(annotate value, fields items, span)
+        | EStructuralRecordUpdate(value, items, span) ->
+            let key = keyFor value
+            EStructuralRecordUpdate(annotate value, items |> List.map (fun (n,v) -> key n, annotate v), span)
+        | EFieldGet(value, field, span) -> EFieldGet(annotate value, field, span)
+        | EIndexGet(value, key, span) -> EIndexGet(annotate value, annotate key, span)
+        | ECons(head, tail, span) -> ECons(annotate head, annotate tail, span)
+        | EAppend(left, right, span) -> EAppend(annotate left, annotate right, span)
+        | EBinOp(op, left, right, span) -> EBinOp(op, annotate left, annotate right, span)
+        | ESome(value, span) -> ESome(annotate value, span)
+        | EInterpolatedString(parts, span) ->
+            EInterpolatedString(parts |> List.map (function IPExpr value -> IPExpr(annotate value) | text -> text), span)
+        | _ -> expr
+
+    // The compiler consumes the resolved tree. Keep interpreter evidence on its
+    // copy of the AST so closures retain it across tasks and REPL submissions.
+    let private annotateEvaluation (expressions: ResolvedExpressionType list) (program: TypedProgram) =
+        let records = program |> List.choose (function TSType d when not d.PrivateFields.IsEmpty -> Some(d.Name,d) | _ -> None) |> Map.ofList
+        let types = expressions |> List.map (fun item -> item.Expr, item.Type) |> Map.ofList
+        let keyFor expr =
+            match types.TryFind expr with
+            | Some(TNamed name) | Some(TApplied(name,_)) ->
+                records.TryFind name |> Option.map fieldKey |> Option.defaultValue id
+            | _ -> id
+        let rec annotate expr =
+            let typ = Map.tryFind expr types
+            let mapped =
+                match expr with
+                | ELambda(parameter, body, span) ->
+                    let body = annotate body
+                    let body =
+                        match typ with
+                        | Some signature when not (Types.ftvType signature).IsEmpty -> EClosureSignature(body, signature)
+                        | _ -> body
+                    ELambda(parameter, body, span)
+                | ETypeApply _ -> expr
+                | ELetRecGroup(bindings, body, span) ->
+                    let bindings =
+                        bindings |> List.map (fun (name, parameters, result, value, at) ->
+                            let lambda = List.foldBack (fun parameter inner -> ELambda(parameter, inner, at)) parameters value
+                            name, [], result, annotate lambda, at)
+                    ELetRecGroup(bindings, annotate body, span)
+                | EFieldGet(value, field, span) ->
+                    // Keep qualified lookup paths intact.
+                    let rec qualified = function EVar _ -> true | EFieldGet(parent, _, _) -> qualified parent | _ -> false
+                    EFieldGet((if qualified value then value else annotate value), field, span)
+                | _ -> mapExpressionChildren keyFor annotate expr
+            match mapped, typ with
+            | ELiteral(LInt _, _), Some (TBounded _ as t) -> EEvaluationType(mapped, t)
+            | ELambda _, _ -> mapped
+            | _, Some (TFun _ as signature) -> EEvaluationType(mapped, signature)
+            | _ -> mapped
+        mapTypedExpressions annotate program
+
+    // Each file owns its own member table. The ordinary environment only
+    // stores unspellable implementation names, even for public members.
+    type private MemberScope() =
+        let mutable tables : Map<string option, Map<Type * string, ExtensionMember>> = Map.empty
+        let mutable origins = Map.empty
+        let mutable nextId = 0
+        let table file = tables |> Map.tryFind file |> Option.defaultValue Map.empty
+        let add file key implementation = tables <- tables.Add(file, (table file).Add(key, implementation))
+        member _.ForFile file = table file
+
+        member _.Prepare (definitions: Map<string, Type>) (constructors: Map<string, ConstructorSig>) (attrs: Attribute list) stmt =
+            let pending = ResizeArray<_>()
+            let prepare name (args: Param list) body (span: Span) =
+                match Ast.extensionName attrs args with
+                | None -> name
+                | Some memberName ->
+                    let first = args.Head
+                    let receiver =
+                        match first.Annotation, body with
+                        | Some tref, _ -> scopedAnnotation (AnnotationScope()) definitions first.Span tref
+                        | None, EMatch(_, [PUnionCase(qualifier, caseName, _, _), _, _, _], _) ->
+                            let key = match qualifier with Some q -> q + "." + caseName | None -> caseName
+                            match constructors.TryFind key with
+                            | Some signature -> signature.Result
+                            | None -> raise (TypeException { Message = $"Unknown union case '{key}'"; Span = first.Span })
+                        | _ -> raise (TypeException { Message = "Expected an explicitly typed receiver or a union parameter"; Span = first.Span })
+                    match receiver with
+                    | TVar _ | TNumeric _ ->
+                        raise (TypeException { Message = "An extension requires a concrete receiver type"; Span = first.Span })
+                    | _ -> ()
+                    let key = receiverKey receiver, memberName
+                    let owner = span.Start.File
+                    let display = Types.typeToString receiver + "." + memberName
+                    nextId <- nextId + 1
+                    let info =
+                        { Implementation = $"#this#{nextId}#{memberName}"
+                          ReceiverOnly = args.Length = 1
+                          Declaration = span }
+                    pending.Add(fun () ->
+                        match (table owner).TryFind key with
+                        | Some previous when previous.Declaration.Start.File = owner ->
+                            raise (TypeException { Message = $"Duplicate extension '{display}' (first declared at line {previous.Declaration.Start.Line})"; Span = span })
+                        | _ -> add owner key info
+                        if not (attrs |> List.exists (fun a -> a.Name = "private")) then
+                            for edge in attrs do
+                                if edge.Name = Ast.importedByAttribute then
+                                    let importer = edge.Span.Start.File
+                                    match (table importer).TryFind key with
+                                    | Some previous when previous.Implementation = info.Implementation -> ()
+                                    | Some _ ->
+                                        let original = Map.find (importer, key) origins
+                                        let earlier, later = min original edge.Span, max original edge.Span
+                                        raise (TypeException { Message = $"Conflicting imports for extension '{display}' (first imported at line {earlier.Start.Line})"; Span = later })
+                                    | None ->
+                                        origins <- Map.add (importer, key) edge.Span origins
+                                        add importer key info)
+                    info.Implementation
+            let rewritten, recursive =
+                match stmt with
+                | SLet(name, args, result, body, recursive, exported, span) ->
+                    let binding = prepare name args body span
+                    SLet(binding, args, result, body, recursive, exported && binding = name, span), recursive
+                | SLetRecGroup(bindings, exported, span) ->
+                    let items = bindings |> List.map (fun (n, ps, t, e, at) -> prepare n ps e at, ps, t, e, at)
+                    SLetRecGroup(items, exported && pending.Count = 0, span), true
+                | _ -> stmt, false
+            let publish () = for commit in pending do commit()
+            if recursive then publish()
+            rewritten, (fun () -> if not recursive then publish())
+
+    let private rewriteApplications (rewrites: System.Collections.Generic.Dictionary<Expr, Expr>) typed (expressions: ResolvedExpressionType list) =
+        if rewrites.Count = 0 then typed, expressions
+        else
+            // Share the rewritten nodes with expression telemetry used by HIR.
+            let cache = System.Collections.Generic.Dictionary<Expr, Expr>(HashIdentity.Reference)
+            let rec rewrite expr =
+                match cache.TryGetValue expr with
+                | true, result -> result
+                | _ ->
+                    let node = match rewrites.TryGetValue expr with true, replacement -> replacement | _ -> expr
+                    let result = mapExpressionChildren (fun _ -> id) rewrite node
+                    cache[expr] <- result
+                    result
+            mapTypedExpressions rewrite typed, expressions |> List.map (fun item -> { item with Expr = rewrite item.Expr })
+
     let private inferProgramWithExternsRawAndLocals (captureTelemetry: bool) (registration: ExtensionRegistration) (program: Program) : TypedProgram * LocalVariableTypeInfo list * ResolvedExpressionType list =
         let attributes, program = unwrapProgramAttributes program
         let externs = registration.Functions
@@ -2098,7 +2344,18 @@ module TypeInfer =
                             if ext.Arity = 0 then { noOpaque with Live = produced }
                             else { noOpaque with Latent = Map.ofList [ext.Arity, produced] }
                         Map.add ext.Name effect effects) constructorEffects
-        let mutable env = { CanonicalDefinitions = typeDefs; ProtectedRecords = protectedRecords; Schemes = initialSchemes; OpenSchemes = Map.filter (fun _ -> needsSubstitution) initialSchemes; OpaqueEffects = hostEffects; Frames = ResizeArray() }
+        let members = MemberScope()
+        let rewrites = System.Collections.Generic.Dictionary<Expr, Expr>(HashIdentity.Reference)
+        let mutable env =
+            { Members = Map.empty
+              Rewrites = rewrites
+              UnitCall = None
+              CanonicalDefinitions = typeDefs
+              ProtectedRecords = protectedRecords
+              Schemes = initialSchemes
+              OpenSchemes = Map.filter (fun _ -> needsSubstitution) initialSchemes
+              OpaqueEffects = hostEffects
+              Frames = ResizeArray() }
 
         // REPL submissions and host signatures can carry ranges without a
         // declaration in the current syntax tree.
@@ -2152,6 +2409,11 @@ module TypeInfer =
                     for name, scheme in constructorSchemes do
                         if scopedConstructors.ContainsKey name && not (env.ContainsKey name) then env <- env.Add(name, scheme)
                     privateNames <- Set.empty
+                let stmt, publish =
+                    if attrs |> List.exists (fun a -> a.Name = Ast.receiverAttribute) then
+                        members.Prepare scopedDefinitions scopedConstructors attrs stmt
+                    else stmt, ignore
+                env <- { env with Members = members.ForFile file }
                 if isPrivateBinding attrs then
                     match stmt with
                     | SBackendImport(name,_,_,_) -> privateNames <- Set.add name privateNames
@@ -2341,6 +2603,8 @@ module TypeInfer =
                     env <- applyEnv s env
                     typed.Add(TSExpr { typedExpr.Typed with Type = applyType s t1 })
 
+                publish()
+
             if not laterSubstitutions.IsEmpty then
                 applySubstToCapturedLocals telemetry 0 laterSubstitutions
                 applySubstToCapturedExpressions telemetry 0 laterSubstitutions
@@ -2362,88 +2626,10 @@ module TypeInfer =
                     value.ExpressionTypes |> Seq.map (fun entry -> { entry with Type = finishLiterals entry.Type }) |> Seq.toList
                 | Some value -> value.ExpressionTypes |> Seq.toList
                 | None -> []
-            typed |> Seq.toList, capturedLocalVariableTypes telemetry, expressionTypes
+            let lowered, types = rewriteApplications rewrites (Seq.toList typed) expressionTypes
+            lowered, capturedLocalVariableTypes telemetry, types
         with _ ->
             reraise ()
-
-    // The compiler consumes the resolved tree. Keep interpreter evidence on its
-    // copy of the AST so closures retain it across tasks and REPL submissions.
-    let private annotateEvaluation (expressions: ResolvedExpressionType list) (program: TypedProgram) =
-        let records = program |> List.choose (function TSType d when not d.PrivateFields.IsEmpty -> Some(d.Name,d) | _ -> None) |> Map.ofList
-        let types = expressions |> List.map (fun item -> item.Expr, item.Type) |> Map.ofList
-        let keyFor expr =
-            match types.TryFind expr with
-            | Some(TNamed name) | Some(TApplied(name,_)) ->
-                records.TryFind name |> Option.map fieldKey |> Option.defaultValue id
-            | _ -> id
-        let rec annotate expr =
-            let typ = Map.tryFind expr types
-            let fields = List.map (fun (name, value) -> name, annotate value)
-            let mapped =
-                match expr with
-                | ELambda(parameter, body, span) ->
-                    let body = annotate body
-                    let body =
-                        match typ with
-                        | Some signature when not (Types.ftvType signature).IsEmpty -> EClosureSignature(body, signature)
-                        | _ -> body
-                    ELambda(parameter, body, span)
-                | ETypeApply _ -> expr
-                | EParen(value, span) -> EParen(annotate value, span)
-                | EApply(fn, value, span) -> EApply(annotate fn, annotate value, span)
-                | EIf(condition, yes, no, span) -> EIf(annotate condition, annotate yes, annotate no, span)
-                | ERaise(value, span) -> ERaise(annotate value, span)
-                | EFor(name, source, body, span) -> EFor(name, annotate source, annotate body, span)
-                | EMatch(value, cases, span) ->
-                    EMatch(annotate value, cases |> List.map (fun (pattern, guard, body, at) -> pattern, Option.map annotate guard, annotate body, at), span)
-                | ELet(name, value, body, recursive, result, count, span) ->
-                    ELet(name, annotate value, annotate body, recursive, result, count, span)
-                | ELetPattern(pattern, value, body, span) -> ELetPattern(pattern, annotate value, annotate body, span)
-                | ELetRecGroup(bindings, body, span) ->
-                    let bindings =
-                        bindings |> List.map (fun (name, parameters, result, value, at) ->
-                            let lambda = List.foldBack (fun parameter inner -> ELambda(parameter, inner, at)) parameters value
-                            name, [], result, annotate lambda, at)
-                    ELetRecGroup(bindings, annotate body, span)
-                | EList(items, span) -> EList(List.map annotate items, span)
-                | ERange(first, last, span) -> ERange(annotate first, annotate last, span)
-                | ETuple(items, span) -> ETuple(List.map annotate items, span)
-                | ERecord(items, span) ->
-                    let key = keyFor expr
-                    ERecord(items |> List.map (fun (n,v) -> key n, annotate v), span)
-                | EStructuralRecord(items, span) -> EStructuralRecord(fields items, span)
-                | EMap(entries, span) ->
-                    EMap(entries |> List.map (function
-                        | MEKeyValue(key, value) -> MEKeyValue(annotate key, annotate value)
-                        | MESpread value -> MESpread(annotate value)), span)
-                | ERecordUpdate(value, items, span) -> ERecordUpdate(annotate value, fields items, span)
-                | EStructuralRecordUpdate(value, items, span) ->
-                    let key = keyFor value
-                    EStructuralRecordUpdate(annotate value, items |> List.map (fun (n,v) -> key n, annotate v), span)
-                | EFieldGet(value, field, span) ->
-                    // Keep qualified lookup paths intact.
-                    let rec qualified = function EVar _ -> true | EFieldGet(parent, _, _) -> qualified parent | _ -> false
-                    EFieldGet((if qualified value then value else annotate value), field, span)
-                | EIndexGet(value, key, span) -> EIndexGet(annotate value, annotate key, span)
-                | ECons(head, tail, span) -> ECons(annotate head, annotate tail, span)
-                | EAppend(left, right, span) -> EAppend(annotate left, annotate right, span)
-                | EBinOp(op, left, right, span) -> EBinOp(op, annotate left, annotate right, span)
-                | ESome(value, span) -> ESome(annotate value, span)
-                | EInterpolatedString(parts, span) ->
-                    EInterpolatedString(parts |> List.map (function IPExpr value -> IPExpr(annotate value) | text -> text), span)
-                | _ -> expr
-            match mapped, typ with
-            | ELiteral(LInt _, _), Some (TBounded _ as t) -> EEvaluationType(mapped, t)
-            | ELambda _, _ -> mapped
-            | _, Some (TFun _ as signature) -> EEvaluationType(mapped, signature)
-            | _ -> mapped
-        program |> List.map (function
-            | TSLet(name, value, typ, recursive, exported, span) -> TSLet(name, annotate value, typ, recursive, exported, span)
-            | TSLetPattern(pattern, value, bindings, exported, span) -> TSLetPattern(pattern, annotate value, bindings, exported, span)
-            | TSLetRecGroup(bindings, exported, span) ->
-                TSLetRecGroup(bindings |> List.map (fun (name, value, typ, at) -> name, annotate value, typ, at), exported, span)
-            | TSExpr value -> TSExpr { value with Expr = annotate value.Expr }
-            | statement -> statement)
 
     let private requiresEvaluationEvidence registration =
         registration.Functions |> List.exists (fun ext -> ext.Name = JsonDeserialization.name)
@@ -2821,7 +3007,8 @@ module TypeInfer =
             let reference =
                 match expression with
                 | ETypeApply (target, _, _) -> referenceAt target
-                | _ -> referenceAt expression
+                | EVar _ | ENameOf _ | ETypeOf _ | EFieldGet _ -> referenceAt expression
+                | _ -> None
             let primitive =
                 match expression with
                 | EBinOp(op, left, _, _) ->
@@ -3047,7 +3234,7 @@ module TypeInfer =
                     | TSLetRecGroup(_, _, span) | TSBackendImport(_, _, _, span) -> span
                     | TSExpr expression -> expression.Span
                   Attributes =
-                    declaredAttributes @ attributes
+                    (declaredAttributes |> List.filter (fun a -> a.Name <> Ast.importedByAttribute)) @ attributes
                     |> List.sortBy (fun attribute -> attribute.Span.Start.Line, attribute.Span.Start.Column)
                   Export = export
                   Node = node

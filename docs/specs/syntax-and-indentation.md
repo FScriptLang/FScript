@@ -325,3 +325,36 @@ let dispatch context = context
 ```
 
 Export attributes support a newline before the declaration. Metadata nodes retain source spans. LSP completion inside metadata offers constructors and data literals rather than executable functions; incomplete attributes preserve preceding declarations for completion. Hover describes the export contract, and metadata constructor occurrences participate in navigation and references. Attributed function bodies retain ordinary symbol, parameter-hint, and navigation behavior.
+
+## Extension functions
+
+```fsharp
+type Distance = Distance of float
+let double (this Distance x) = Distance (x * 2.0)
+let scale (this Distance x) factor = Distance (x * factor)
+let private triple (this d: Distance) = d.scale 3.0
+let d = Distance 1.0
+let times = d.double().scale
+let result = times 3.0
+```
+
+The contextual keyword `this` marks the first parenthesized parameter of a named
+top-level function. Use a single-case union parameter or an explicitly typed
+receiver. The marker is invalid in lambdas, nested declarations and subsequent
+parameters. `(this: int)` still declares an ordinary parameter named `this`.
+
+Only dot syntax selects an extension. No ordinary or module-qualified value
+binding is introduced. If the receiver is the sole declared parameter, the
+call requires `()`, even when the result is a function. Otherwise the remaining
+parameters follow ordinary application, including an explicit unit argument.
+An adjacent empty call binds before a following dot. Partial application
+captures the receiver once and produces an ordinary function.
+
+Extensions are visible from their declaration onward, with the usual recursive
+group rules. A direct import attaches public members regardless of alias.
+Private and indirectly imported extensions stay in their respective modules.
+A local declaration may override an imported member for subsequent calls.
+A second local declaration or second distinct import of the same receiver
+type and member name is an error at that declaration or import. Importing the
+same declaration twice through aliases introduces one member. See
+[member selection](supported-types.md#extension-member-selection).

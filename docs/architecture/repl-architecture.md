@@ -88,3 +88,11 @@ Behavior:
 ## Runtime context
 
 REPL builds `HostContext` with the resolved root directory (`-r/--root` or default current directory) and loads externs from `Registry.all`, matching normal CLI execution behavior.
+
+## Extension declarations
+
+An ordinary external signature cannot reconstruct a receiver declaration.
+Sessions containing extensions infer the retained declarations and new input
+together to preserve member visibility and stable implementation identities.
+For a submission without new types the evaluator runs only the new suffix
+against the previous state. A failed submission leaves the previous session intact.

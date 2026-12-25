@@ -268,3 +268,13 @@ unwrap (double (Distance 3.0))`);
   assert.equal(result.kind, "float");
   assert.equal(result.value, 6);
 });
+
+test("dot-only extensions retain receivers across submissions", () => {
+  const session = createSession();
+  submit(session, "type Distance = Distance of float");
+  submit(session, "let scale (this Distance x) k = Distance (x * k)");
+  submit(session, "let value (this Distance x) = x");
+  submit(session, "let times = (Distance 2.0).scale");
+  assert.equal(submit(session, "(times 3.0).value()").value.value, 6);
+  assert.throws(() => submit(session, "scale (Distance 2.0) 3.0"));
+});

@@ -71,6 +71,10 @@ module Interactive =
     let submit session program =
         let retainedRev = appendRetained session.RetainedProgramRev program
         let retainedCount = retainedRev.Length
+        let hasMembers =
+            retainedRev |> List.exists (function
+                | SAttributed(attrs, _, _) -> attrs |> List.exists (fun a -> a.Name = Ast.receiverAttribute)
+                | _ -> false)
         let containsTypeDeclaration =
             program
             |> List.exists (function
@@ -106,6 +110,17 @@ module Interactive =
                     EvaluationState = Some state }
             { Session = nextSession
               TypedProgram = submittedTyped
+              State = state
+              RetainedCount = retainedCount }
+        | Some previousState when hasMembers ->
+            // Reconstruct source-order visibility and stable implementation IDs.
+            // Evaluate only new statements so existing closures keep their state.
+            let candidate = List.rev session.RetainedProgramRev @ program
+            let typed = TypeInfer.inferProgramWithRegistration session.Registration candidate
+            let submitted = List.skip session.RetainedProgramRev.Length typed
+            let state = Eval.evalProgramFromState previousState submitted
+            { Session = { session with RetainedProgramRev = retainedRev; EvaluationState = Some state }
+              TypedProgram = submitted
               State = state
               RetainedCount = retainedCount }
         | Some previousState ->

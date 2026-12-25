@@ -324,3 +324,17 @@ type HirTests() =
         match specialized |> LirSimplification.optimize |> LirValidation.validate with
         | Ok _ -> ()
         | Error errors -> Assert.Fail(string errors)
+
+    [<Test>]
+    member _.``A partial extension call lowers to the selected declaration symbol`` () =
+        let source = "let times (this x: int) k = x*k\nlet times x = x\nlet twice = (2).times\ntwice 3"
+        match Compiler.compile { Program = Parser.parseProgram source; Externs = [] } with
+        | Error diagnostics -> Assert.Fail(System.String.Join("; ", diagnostics |> List.map _.Message))
+        | Ok compiled ->
+            let impl = compiled.Hir.Declarations |> List.find (fun d -> d.Attributes |> List.exists (fun a -> a.Name = Ast.receiverAttribute))
+            let twice = compiled.Hir.Declarations |> List.find (fun d -> d.Name = "twice")
+            match twice.Value.Node with
+            | Hir.Apply({ Node = Hir.Reference id; Span = span }, _) ->
+                Assert.That(id, Is.EqualTo(impl.Id))
+                Assert.That(span.Start.Column, Is.EqualTo(17))
+            | _ -> Assert.Fail("Expected a direct application of the selected implementation")

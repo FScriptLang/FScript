@@ -245,3 +245,13 @@ Host registrations may also supply nominal, script-constructible unions through 
 
 
 List literal inference accumulates substitutions from every preceding element before unifying the next element. This also enforces homogeneous task-result types: `[Task.fromResult 1; Task.fromResult "text"]` is a type error. A task callback may return another task; `Task.continueWith` and related operations preserve the resulting nested `TTask(TTask item)` type.
+
+## Extension member selection
+
+[Extension functions](syntax-and-indentation.md#extension-functions) are selected
+by the statically known receiver type and member name. Different named types
+retain their identities even when their record fields match. Remaining arguments
+do not select an overload. An untyped record reader such as `let read r = r.value`
+continues to infer a record shape. An accessible field and an extension with
+the same name on the same receiver cause an ambiguity at the dot expression.
+An ordinary function with the same name does not participate in lookup.

@@ -4,6 +4,7 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Declare dot-only extension functions with `this`, including private members and curried calls.
 - Keep top-level bindings, types and record fields private to a module with `private`.
 - Fix compilation of structural field readers such as `let name p = p.Name`.
 - Unwrap single-case unions directly in function and lambda parameters, as in `let double (Distance x) = Distance (x * 2.0)`.

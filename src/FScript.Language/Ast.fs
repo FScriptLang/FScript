@@ -130,6 +130,23 @@ and Stmt =
 type Program = Stmt list
 
 module Ast =
+    // Internal syntax markers use names that cannot be spelled as source attributes.
+    [<Literal>]
+    let receiverAttribute = "#this"
+    [<Literal>]
+    let internal importedByAttribute = "#importedBy"
+
+    // A receiver marker spans the declaration name through the this token.
+    // The end identifies its parameter even in a mutually recursive group.
+    let extensionName (attributes: Attribute list) (parameters: Param list) =
+        match parameters with
+        | [] -> None
+        | first :: _ ->
+            attributes |> List.tryPick (fun a ->
+                match a.Name, a.Arguments with
+                | "#this", [name] when first.Span.Start <= a.Span.End && a.Span.End <= first.Span.End -> Some name
+                | _ -> None)
+
     // Ordinary scripts can still infer literals as TInt immediately and run
     // without collecting expression types for the evaluator.
     let usesIntegerRanges (program: Program) =

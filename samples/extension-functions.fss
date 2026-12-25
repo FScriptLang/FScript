@@ -1,0 +1,11 @@
+type Distance = Distance of float
+
+let double (this Distance x) = Distance (x * 2.0)
+let scale (this Distance x) factor = Distance (x * factor)
+let magnitude (this Distance x) = x
+
+let d1 = Distance 1.0
+let d2 = d1.double()
+let times = d2.scale
+let d3 = times 3.0
+Console.writeLine $"Distance: {d3.magnitude()}"

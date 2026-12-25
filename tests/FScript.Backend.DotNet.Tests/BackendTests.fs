@@ -290,9 +290,9 @@ let valueOr<'err, 'ok> (fallback: 'ok) (result: Outcome<Box<'ok>, 'err>) : 'ok =
     member _.``Expanded library compiles to native CLR`` (source: string,expected: string) =
         Assert.That(Harness.compile source |> Harness.execute,Is.EqualTo(expected))
 
-    [<Test>]
-    member _.``Single-case parameters compile to standalone CSharp`` () =
-        let source = "type Distance = Distance of float\nlet double (Distance x) = Distance (x * 2.0)\nlet unwrap = fun (Distance x) -> x\nunwrap (double (Distance 3.0)) = 6.0"
+    [<TestCase("type Distance = Distance of float\nlet double (this Distance x) = Distance (x * 2.0)\nlet scale (this Distance x) k = Distance (x*k)\nlet raw (this Distance x) = x\nlet compute (d: Distance) =\n    let scale n = n+1\n    let times = d.double().scale\n    (times 3.0).raw()\ncompute (Distance 1.0) = 6.0")>]
+    [<TestCase("type Distance = Distance of float\nlet double (Distance x) = Distance (x * 2.0)\nlet unwrap = fun (Distance x) -> x\nunwrap (double (Distance 3.0)) = 6.0")>]
+    member _.``Single-case parameters compile to standalone CSharp`` (source: string) =
         let assembly = Harness.csharpAssembly [] (Harness.compile source)
         let typ = assembly.GetType("Generated.Program") |> nonNull
         let value = (typ.GetMethod("Run") |> nonNull).Invoke(null,[||])
@@ -465,6 +465,7 @@ let valueOr<'err, 'ok> (fallback: 'ok) (result: Outcome<Box<'ok>, 'err>) : 'ok =
     [<TestCase("true || raise \"unreachable\"", "true")>]
     [<TestCase("match Some (1,2) with | Some (a,b) when a=1 -> a+b | _ -> 0", "3")>]
     [<TestCase("type Choice = Number of int | Text of string\nmatch Text \"ok\" with | Number n -> Int.toString n | Text s -> s", "\"ok\"")>]
+    [<TestCase("type Distance = Distance of float\nlet double (this Distance x) = Distance (x * 2.0)\nlet scale (this Distance x) k = Distance (x*k)\nlet raw (this Distance x) = x\nlet compute (d: Distance) =\n    let scale n = n+1\n    let times = d.double().scale\n    (times 3.0).raw()\ncompute (Distance 1.0) = 6.0", "true")>]
     [<TestCase("type Distance = Distance of float\nlet double (Distance x) = Distance (x * 2.0)\nlet unwrap = fun (Distance x) -> x\nunwrap (double (Distance 3.0)) = 6.0", "true")>]
     [<TestCase("type Color = Red | Blue\nmatch Red with | Red -> 1 | Blue -> 2", "1")>]
     [<TestCase("let m = { [true] = 1; [false] = 2 }\nm[false]", "Some 2")>]

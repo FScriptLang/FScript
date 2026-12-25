@@ -411,7 +411,7 @@ module Parser =
             else
                 left
 
-        and parseParam () : Param * UnionParameter option =
+        and parseParam (receiver: (Span -> unit) option) : Param * UnionParameter option =
             stream.SkipNewlines()
             match stream.Peek().Kind with
             | Ident n ->
@@ -424,6 +424,16 @@ module Parser =
                     let rp = stream.TokenAt(stream.Index - 1)
                     { Name = "()"; Annotation = Some (TRName "unit"); Span = mkSpanFrom lp.Span rp.Span }, None
                 else
+                    // Contextual: (this: T) still binds an ordinary parameter named this.
+                    if stream.Peek().Kind = Ident "this" then
+                        let mark = stream.Mark()
+                        let marker = stream.Next()
+                        stream.SkipNewlines()
+                        match stream.Peek().Kind, receiver with
+                        | Ident _, Some register -> register marker.Span
+                        | Ident _, None ->
+                            raise (ParseException { Message = "'this' requires the first parameter of a top-level function"; Span = marker.Span })
+                        | _ -> stream.Restore mark
                     let nameTok = stream.ExpectIdent("Expected parameter name in annotated parameter")
                     let name =
                         match nameTok.Kind with
@@ -448,7 +458,7 @@ module Parser =
                         { Name = name; Annotation = Some anno; Span = mkSpanFrom lp.Span rp.Span }, None
             | _ -> raise (ParseException { Message = "Expected parameter"; Span = stream.Peek().Span })
 
-        and parseParamsAligned () : ResizeArray<Param * UnionParameter option> =
+        and parseParamsAligned receiver : ResizeArray<Param * UnionParameter option> =
             let args = ResizeArray<Param * UnionParameter option>()
             let mutable argsDone = false
             let mutable firstParamColumn: int option = None
@@ -461,7 +471,7 @@ module Parser =
                 match stream.Peek().Kind with
                 | Ident _
                 | LParen ->
-                    let param, pattern = parseParam()
+                    let param, pattern = parseParam (if args.Count = 0 then receiver else None)
                     match firstParamColumn with
                     | None -> firstParamColumn <- Some param.Span.Start.Column
                     | Some firstCol ->
@@ -1173,6 +1183,12 @@ module Parser =
                         | Ident n -> n
                         | _ -> ""
                     expr <- EFieldGet(expr, fieldName, mkSpanFrom (Ast.spanOfExpr expr) fieldTok.Span)
+                elif stream.Peek().Kind = LParen && stream.PeekAt(1).Kind = RParen
+                     && stream.Peek().Span.Start = (Ast.spanOfExpr expr).End
+                     && (stream.PeekAt(2).Kind = Dot || (match expr with EFieldGet _ -> true | _ -> false)) then
+                    // Bind an adjacent unit call before projecting the next member.
+                    let argument = parsePrimary()
+                    expr <- EApply(expr, argument, mkSpanFrom (Ast.spanOfExpr expr) (Ast.spanOfExpr argument))
                 elif stream.Peek().Kind = Less
                      && stream.Peek().Span.Start = (Ast.spanOfExpr expr).End
                      && (match expr with EVar _ | EFieldGet _ -> true | _ -> false) then
@@ -1361,7 +1377,7 @@ module Parser =
                 stream.SkipNewlines()
                 match stream.Peek().Kind with
                 | Ident _ | LParen ->
-                    parameters.Add(parseParam())
+                    parameters.Add(parseParam None)
                 | _ ->
                     doneParams <- true
             if parameters.Count = 0 then
@@ -1456,7 +1472,7 @@ module Parser =
                     let nameTok = stream.ExpectIdent("Expected identifier after 'let'")
                     let name = match nameTok.Kind with Ident n -> n | _ -> ""
                     let typeParameters = parseTypeParameters ()
-                    let args = parseParamsAligned()
+                    let args = parseParamsAligned None
                     if args.Count = 0 then
                         raise (ParseException { Message = "'let rec' requires at least one function argument"; Span = nameTok.Span })
                     name, typeParameters, args, None, nameTok.Span
@@ -1469,7 +1485,7 @@ module Parser =
                         let nameTok = stream.ExpectIdent("Expected identifier after 'let'")
                         let name = match nameTok.Kind with Ident n -> n | _ -> ""
                         let typeParameters = parseTypeParameters ()
-                        name, typeParameters, parseParamsAligned(), None, nameTok.Span
+                        name, typeParameters, parseParamsAligned None, None, nameTok.Span
             stream.SkipNewlines()
             let returnAnnotation =
                 if stream.Match(Colon) then
@@ -1494,7 +1510,7 @@ module Parser =
                         let nextNameTok = stream.ExpectIdent("Expected identifier after 'and'")
                         let nextName = match nextNameTok.Kind with Ident n -> n | _ -> ""
                         let nextTypeParameters = parseTypeParameters ()
-                        let nextArgs = parseParamsAligned()
+                        let nextArgs = parseParamsAligned None
                         if nextArgs.Count = 0 then
                             raise (ParseException { Message = "'let rec ... and ...' requires function arguments for each binding"; Span = nextNameTok.Span })
                         stream.SkipNewlines()
@@ -1659,6 +1675,11 @@ module Parser =
             let letTok = stream.Next()
             let isRec = stream.Match(Rec)
             parseVisibility attributes isExported
+            let parameters name nameSpan =
+                let receiver =
+                    attributes |> Option.map (fun items span ->
+                        items.Add { Name = Ast.receiverAttribute; Arguments = [name]; Metadata = None; Span = Span.merge nameSpan span })
+                parseParamsAligned receiver
             let parseTupleLetPattern () =
                 let pattern = parsePatternCons()
                 match pattern with
@@ -1673,7 +1694,7 @@ module Parser =
                     let nameTok = stream.ExpectIdent("Expected identifier after 'let'")
                     let name = match nameTok.Kind with Ident n -> n | _ -> ""
                     let typeParameters = parseTypeParameters ()
-                    let args = parseParamsAligned()
+                    let args = parameters name nameTok.Span
                     if args.Count = 0 then
                         raise (ParseException { Message = "'let rec' requires at least one function argument"; Span = nameTok.Span })
                     name, typeParameters, args, None, nameTok.Span
@@ -1688,7 +1709,7 @@ module Parser =
                         let nameTok = stream.ExpectIdent("Expected identifier after 'let'")
                         let name = match nameTok.Kind with Ident n -> n | _ -> ""
                         let typeParameters = parseTypeParameters ()
-                        name, typeParameters, parseParamsAligned(), None, nameTok.Span
+                        name, typeParameters, parameters name nameTok.Span, None, nameTok.Span
             stream.SkipNewlines()
             let returnAnnotation =
                 if stream.Match(Colon) then
@@ -1713,7 +1734,7 @@ module Parser =
                         let nextNameTok = stream.ExpectIdent("Expected identifier after 'and'")
                         let nextName = match nextNameTok.Kind with Ident n -> n | _ -> ""
                         let nextTypeParameters = parseTypeParameters ()
-                        let nextArgs = parseParamsAligned()
+                        let nextArgs = parameters nextName nextNameTok.Span
                         if nextArgs.Count = 0 then
                             raise (ParseException { Message = "'let rec ... and ...' requires function arguments for each binding"; Span = nextNameTok.Span })
                         stream.SkipNewlines()

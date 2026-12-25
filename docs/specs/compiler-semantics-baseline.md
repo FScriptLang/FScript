@@ -121,3 +121,12 @@ check. The initial subset and replay contract are documented in
 ## Bounded integer execution
 
 All execution paths preserve [range identity and checks](supported-types.md#bounded-integers). Each arithmetic operation checks its result before narrowing to signed 64-bit storage. A failed operation or conversion remains observable even when its result is unused. An unreachable operation must not fail. Serialized IR retains both endpoints and the optional declaration name. Readers reject reversed ranges, unknown names, inconsistent bounds and invalid bounded constants.
+
+## Extension calls
+
+Resolve each [extension](syntax-and-indentation.md#extension-functions) at its
+use site. Apply the selected implementation to the receiver once before
+evaluating subsequent arguments. For a receiver-only declaration, consume
+the invocation parentheses without passing an extra unit. Preserve closures
+from earlier declarations across module overrides. All backends must agree
+with the evaluator, including when a partial application is reused.

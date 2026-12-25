@@ -596,7 +596,21 @@ module IncludeResolver =
             | SImport _ -> failwith "Unexpected unresolved import directive"
         statements |> List.map rewriteStatement
 
+    // Flattening loses direct import edges. Retain them only on receiver
+    // declarations, including repeat imports of an already emitted module.
+    let private attachImportSites (sites: ResizeArray<string * Span>) program =
+        let byPath = sites |> Seq.groupBy fst |> Map.ofSeq
+        program |> List.map (function
+            | SAttributed(attrs, inner, span) when attrs |> List.exists (fun a -> a.Name = Ast.receiverAttribute) ->
+                let edges =
+                    span.Start.File |> Option.bind byPath.TryFind |> Option.defaultValue Seq.empty
+                    |> Seq.map (fun (_, site) ->
+                        { Name = Ast.importedByAttribute; Arguments = []; Metadata = None; Span = site })
+                SAttributed(attrs @ List.ofSeq edges, inner, span)
+            | other -> other)
+
     let private expandProgram
+        (sites: ResizeArray<string * Span>)
         (rootDirectoryWithSeparator: string)
         (fileSpan: string -> Span)
         (getOrCreatePrefix: string -> string)
@@ -637,6 +651,7 @@ module IncludeResolver =
             |> Seq.toList
             |> List.collect (fun (alias, importPath, span) ->
                 let resolvedPath = resolveImportPath currentFile importPath rootDirectoryWithSeparator span
+                sites.Add(resolvedPath, span)
                 let childPrefix = aliasMappings[alias]
                 loadFileRef.Value stack false resolvedPath (Some childPrefix))
 
@@ -672,7 +687,7 @@ module IncludeResolver =
                 |> List.head
             raise (ParseException { Message = "Embedded source does not support 'import'"; Span = importSpan })
         let prefix = tryGetSourceModulePrefix sourceName
-        expandProgram dummyRoot fileSpan getOrCreatePrefix loadRef [] false sourceName prefix program
+        expandProgram (ResizeArray()) dummyRoot fileSpan getOrCreatePrefix loadRef [] false sourceName prefix program
 
     let parseProgramFromFile (rootDirectory: string) (entryFile: string) : Program =
 #if FABLE_COMPILER
@@ -695,6 +710,7 @@ module IncludeResolver =
                 let prefix = nextPrefixSegment ()
                 pathPrefixes[path] <- prefix
                 prefix
+        let sites = ResizeArray<string * Span>()
         let emittedFiles = makeStringHashSet ()
 
         let rec loadFile (stack: string list) (isMainFile: bool) (filePath: string) (prefix: string option) : Program =
@@ -716,9 +732,9 @@ module IncludeResolver =
                 let source = File.ReadAllText(sandboxedPath)
                 let program = Parser.parseProgramWithSourceName (Some sandboxedPath) source
                 let loadRef = ref loadFile
-                expandProgram rootDirectoryWithSeparator fileSpan getOrCreatePrefix loadRef (sandboxedPath :: stack) isMainFile sandboxedPath prefix program
+                expandProgram sites rootDirectoryWithSeparator fileSpan getOrCreatePrefix loadRef (sandboxedPath :: stack) isMainFile sandboxedPath prefix program
 
-        loadFile [] true entryFile None
+        loadFile [] true entryFile None |> attachImportSites sites
 #endif
 
     let private parseProgramFromSourceWithIncludesCore
@@ -745,6 +761,7 @@ module IncludeResolver =
                 let prefix = nextPrefixSegment ()
                 pathPrefixes[path] <- prefix
                 prefix
+        let sites = ResizeArray<string * Span>()
         let emittedFiles = makeStringHashSet ()
 
         let entryFullPath = normalizeFilePath entryFile
@@ -786,9 +803,9 @@ module IncludeResolver =
 #endif
                 let program = parseSource (Some sandboxedPath) source
                 let loadRef = ref loadFile
-                expandProgram rootDirectoryWithSeparator fileSpan getOrCreatePrefix loadRef (sandboxedPath :: stack) isMainFile sandboxedPath prefix program
+                expandProgram sites rootDirectoryWithSeparator fileSpan getOrCreatePrefix loadRef (sandboxedPath :: stack) isMainFile sandboxedPath prefix program
 
-        let program = loadFile [] true entrySandboxedPath None
+        let program = loadFile [] true entrySandboxedPath None |> attachImportSites sites
         program, (pathPrefixes |> Seq.map (fun pair -> pair.Key,pair.Value) |> Map.ofSeq)
 
     let parseProgramFromSourceWithIncludes (rootDirectory: string) (entryFile: string) (entrySource: string) : Program =

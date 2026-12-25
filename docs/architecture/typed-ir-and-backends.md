@@ -309,3 +309,15 @@ environment before the body runs. Tail calls replace the current frame.
 Inference resolves signed literals against the enclosing binding and retains the range on each checked literal. Named ranges use the resolved declaration name. Anonymous ranges compare by endpoints. The reference evaluator and LIR interpreter carry the range with the integer so calls through polymorphic closures can check the actual operand type. The compiler tracks bounds in semantic types through specialization and artifact serialization.
 
 C# and .NET use signed 64-bit storage and check arithmetic in a wider intermediate representation. Both bounds are tested before narrowing. The optimizer treats potentially failing bounded arithmetic as observable. Conversion intrinsics carry the checked destination through their function signatures.
+
+## Extension functions
+
+The parser records a contextual receiver marker on the declaration. Import
+expansion retains direct import sites for member visibility. Type inference
+tracks members per source module in declaration order. It gives each
+implementation a unique internal name that source identifiers cannot spell.
+
+The type checker records the selected application on the original expression
+and rewrites the typed program and expression type evidence together before
+symbol resolution. The evaluator and HIR lowering therefore consume ordinary
+applications. No backend lookup or runtime member registry is required.
