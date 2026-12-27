@@ -25,6 +25,14 @@ type CseTests() =
     let validated p=match LirValidation.validate p with Ok _ -> () | Error errors -> Assert.Fail(string errors)
 
     [<Test>]
+    member _.``Wide expressions eliminate single-use temporaries without overflowing the stack`` () =
+        let values = [for i in 1L..800L -> add (number i) (number 1L)]
+        let program = empty (tuple values)
+        let optimized = optimize program
+        Assert.That(Lir.format optimized, Is.EqualTo(Lir.format program))
+        validated optimized
+
+    [<Test>]
     member _.``Repeated nested expressions share one evaluation despite different spans`` () =
         let first=add (number 1L) (number 2L)
         let second={first with Span=Span.mk (Span.pos 2 1) (Span.pos 2 4)}
@@ -62,6 +70,28 @@ type CseTests() =
         let optimized=optimize original
         Assert.That(count "call-closure" optimized,Is.EqualTo(if isPure then 1 else 2))
         validated optimized
+
+    [<TestCase("(if n>0 then String.toLower s else s, String.toLower s)", 1)>]
+    [<TestCase("let first = if n>0 then String.toLower s else s\n    (first,String.toLower s)", 1)>]
+    [<TestCase("(if n>0 then String.toLower s else s, if n>1 then String.toLower s else s)", 2)>]
+    [<TestCase("(String.toLower s,Console.writeLine s,String.toLower s)", 2)>]
+    [<TestCase("(String.toLower s,Console.writeLine s,String.toUpper s)", 3)>]
+    member _.``Scalar reuse requires the same stable input and guaranteed demand`` (body:string,expected:int) =
+        let source="let f (n:int) (s:string) =\n    "+body+"\nf 42 \"X\""
+        let original=compile [] PurityContracts.empty source
+        let optimized=optimize original
+        validated optimized
+        let calls (p:Lir.Program) =
+            p.Functions |> List.sumBy (fun fn ->
+                let mutable total=0
+                let rec visit (v:Lir.Expression) =
+                    match v.Node with
+                    | Lir.CallClosure _ | Lir.TailCallClosure _ -> total<-total+1
+                    | _ -> ()
+                    LirTraversal.mapChildren (fun child -> visit child;child) v |> ignore
+                visit fn.Body
+                total)
+        Assert.That(calls optimized,Is.EqualTo(expected))
 
     [<Test>]
     member _.``Observable work is a reuse barrier`` () =

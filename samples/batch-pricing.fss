@@ -1,0 +1,15 @@
+// A valid order has a positive integer seat count.
+let trySeats text =
+    match Int.tryParse text with
+    | Some n when n > 0 -> Some n
+    | _ -> None
+
+let quote seats =
+    let pricePerSeat = if seats >= 10 then 19 else 29
+    seats * pricePerSeat
+
+let orders = ["12"; "invalid"; "3"; "0"; "10"]
+let seats = orders |> List.choose trySeats
+let prices = seats |> List.map quote
+let total = prices |> List.fold (fun sum price -> sum + price) 0
+(seats, prices, total)

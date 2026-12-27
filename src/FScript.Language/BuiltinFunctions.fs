@@ -148,10 +148,7 @@ module BuiltinFunctions =
         | _ -> false
 
     let private distinctValues (values: Value list) =
-        let folder acc value =
-            if acc |> List.exists (fun existing -> valueEquals existing value) then acc else value :: acc
-
-        values |> List.fold folder [] |> List.rev
+        List.filter (SupportCollections.firstOccurrence valueEquals) values
 
     let private builtinIgnore : ExternalFunction =
         { RequiredPermissions = FScript.Language.HostPermissions.None; Name = "ignore"
@@ -438,7 +435,7 @@ module BuiltinFunctions =
         { RequiredPermissions = FScript.Language.HostPermissions.None; Name = "List.length"
           Scheme = scheme "List.length"
           Arity = 1
-          Impl = (fun _ args -> expectList "List.length" args |> List.length |> int64 |> VInt) }
+          Impl = (fun _ args -> expectList "List.length" args |> ListAccess.length |> int64 |> VInt) }
 
     let private builtinListTryFind : ExternalFunction =
         resumable "List.tryFind" 2 (fun apply args -> execution {
@@ -484,13 +481,7 @@ module BuiltinFunctions =
             (fun _ args ->
                 match args with
                 | [ VInt index; VList values ] ->
-                    let rec loop remaining current =
-                        match remaining with
-                        | [] -> None
-                        | head :: tail ->
-                            if current = index then Some head else loop tail (current + 1L)
-
-                    if index < 0L then VOption None else loop values 0L |> VOption
+                    VOption(ListAccess.tryItem index values)
                 | _ -> fail "List.tryItem expects (index, values)") }
 
     let private builtinListTryHead : ExternalFunction =
@@ -724,8 +715,8 @@ module BuiltinFunctions =
 
     let private supportExterns =
         SupportLibrary.signatures |> List.map (fun (name,_,parameters) ->
-            resumable name parameters.Length (fun apply arguments -> execution {
-                try return! SupportCollections.invoke valueEquals apply name arguments
+            resumableWithPair name parameters.Length (fun apply applyPair arguments -> execution {
+                try return! SupportCollections.invoke valueEquals apply applyPair name arguments
                 with
                 | :? System.ArgumentException as error -> return fail $"{name}: {error.Message}"
                 | :? System.OverflowException -> return fail $"{name}: integer overflow."
@@ -783,3 +774,10 @@ module BuiltinFunctions =
           builtinMapMap
           builtinMapIter
           builtinMapRemove ] @ supportExterns
+
+    let private canonical =
+        let descriptors = Collections.Generic.HashSet<ExternalFunction>(HashIdentity.Reference)
+        for descriptor in builtinExterns do descriptors.Add descriptor |> ignore
+        descriptors
+
+    let internal isCanonical descriptor = canonical.Contains descriptor

@@ -94,6 +94,9 @@ FScript.Runtime registers the default Console and filesystem functions. Use `Reg
   - tuples do not have a native indexer
 
 ## List
+
+Distinct and grouping operations retain first-seen key order. Key projections run once per element. Indexes must preserve FScript equality, including structural comparisons and non-reflexive floating-point NaN. Sorting is stable. A suspended comparison resumes without replaying earlier comparisons.
+
 - `List.empty : 'a list`
 - `List.map : ('a -> 'b) -> 'a list -> 'b list`
 - `List.iter : ('a -> unit) -> 'a list -> unit`

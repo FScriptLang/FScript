@@ -38,6 +38,22 @@ Use this when:
 - You want to embed the language in another .NET application.
 - You need language processing independently from default runtime extern catalog.
 
+### Interpreter list access
+
+The AST interpreter recognizes the original built-in descriptors by reference.
+A typed script call to one of these descriptors skips the generic host argument
+and result walks. Permission checks still run before dispatch. Copied descriptors,
+host functions and direct host applications of built-ins retain validation.
+
+`ListAccess` keys metadata by list head identity using a .NET
+`ConditionalWeakTable` or a JavaScript `WeakMap`. The interpreter caches the
+length on demand. Reads below index 32 walk the list directly. On the third
+deeper lookup, the interpreter starts recording a reference to every 32nd tail
+up to the requested position. At 4,096 references it drops every other entry
+and doubles the stride. This bounds storage per indexed head. A first lookup
+can still take linear time. Each .NET entry has its own lock, held only while
+reading or extending metadata and traversing immutable list cells.
+
 ### Runtime property validation
 
 `FScript.Runtime.Tests` has friend access to Runtime's internal codec modules so

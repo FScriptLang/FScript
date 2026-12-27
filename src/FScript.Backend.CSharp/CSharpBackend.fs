@@ -291,6 +291,11 @@ module CSharpBackend =
                     let parameter = fresh "argument"
                     $"(({csType current})(({csType argument} {parameter}) => {curryApplied (remaining-1) [] result (args @ [parameter]) build}))"
                 | _ -> invalidOp "External function arity exceeds its signature."
+        // CLR equality matches FScript for these immutable keys. Float NaN,
+        // and structural values need FScript comparisons.
+        let clrEquality = function
+            | TInt | TBounded _ | TBool | TString -> true
+            | _ -> false
         let rec intrinsic (name: string) signature supplied =
             if name.StartsWith("Task.",StringComparison.Ordinal) then usesTaskRuntime <- true
             let build body = curryApplied (externalArity (Lir.Intrinsic name) signature) supplied signature [] body
@@ -348,22 +353,53 @@ module CSharpBackend =
             | "List.isEmpty", _ -> build (fun a r -> $"({a.[0]}.Length == 0)")
             | "List.forall", _ -> build (fun a r -> $"{a.[1]}.All(item => {a.[0]}(item))")
             | "List.mapi", _ -> build (fun a r -> $"{a.[1]}.Select((item, index) => {a.[0]}((long)index)(item)).ToArray()")
-            | "List.indexed", _ -> build (fun a r -> match r with TList pair -> $"{a.[0]}.Select((item,index) => new {csType pair}((long)index,item)).ToArray()" | _ -> invalidOp "Expected list.")
             | "List.init", _ -> build (fun a _ -> $"FsPure.Init({a.[0]}, {a.[1]})")
             | "List.take", _ -> build (fun a r -> $"FsPure.Take({a.[0]}, {a.[1]})")
             | "List.skip", _ -> build (fun a r -> $"FsPure.Skip({a.[0]}, {a.[1]})")
             | "List.takeWhile", _ -> build (fun a r -> $"{a.[1]}.TakeWhile(item => {a.[0]}(item)).ToArray()")
             | "List.skipWhile", _ -> build (fun a r -> $"{a.[1]}.SkipWhile(item => {a.[0]}(item)).ToArray()")
             | "List.partition", _ -> build (fun a r -> wrap (csType r) $"var parts=FsPure.Partition({a.[0]}, {a.[1]}); return new {csType r}(parts.Yes,parts.No);")
-            | "List.zip", _ -> build (fun a r -> match r with TList pair -> $"FsPure.Zip({a.[0]}, {a.[1]}).Select(pair => new {csType pair}(pair.Left,pair.Right)).ToArray()" | _ -> invalidOp "Expected list.")
-            | "List.unzip", _ -> build (fun a r -> wrap (csType r) $"var pairs={a.[0]}.ToArray(); return new {csType r}(pairs.Select(pair => pair.Item0).ToArray(),pairs.Select(pair => pair.Item1).ToArray());")
+            | ("List.zip" | "List.indexed"),_ ->
+                build (fun a r ->
+                    let pair = csType (arrayType r)
+                    let index = fresh "index"
+                    let output = fresh "pairs"
+                    let check,first,second =
+                        match a with
+                        | [left;right] ->
+                            $"if ({left}.Length!={right}.Length) throw new ArgumentException(\"Zip requires equal list lengths.\");",
+                            $"{left}[{index}]", $"{right}[{index}]"
+                        | [source] -> "", $"(long){index}", $"{source}[{index}]"
+                        | _ -> invalidOp "Expected zip or indexed arguments."
+                    wrap (csType r) $"{check} var {output}=FsPure.Allocate<{pair}>({a.[0]}.Length); for (int {index}=0; {index}<{output}.Length; ++{index}) {{ {output}[{index}]=new {pair}({first},{second}); }} return {output};")
+            | "List.unzip",_ ->
+                build (fun a r ->
+                    match r with
+                    | TTuple [left;right] ->
+                        let index = fresh "index"
+                        let x,y = fresh "left",fresh "right"
+                        let source = a.[0]
+                        wrap (csType r) $"var {x}=FsPure.Allocate<{csType (arrayType left)}>({source}.Length); var {y}=FsPure.Allocate<{csType (arrayType right)}>({source}.Length); for (int {index}=0; {index}<{source}.Length; ++{index}) {{ var pair={source}[{index}]; {x}[{index}]=pair.Item0; {y}[{index}]=pair.Item1; }} return new {csType r}({x},{y});"
+                    | _ -> invalidOp "Expected unzip result.")
             | "List.chunkBySize", _ -> build (fun a r -> $"FsPure.Chunk({a.[0]}, {a.[1]})")
             | "List.scan", _ -> build (fun a r -> $"FsPure.Scan({a.[0]}, {a.[1]}, {a.[2]})")
             | "List.sortWith", _ -> build (fun a r -> $"FsPure.SortWith({a.[0]}, {a.[1]})")
             | "List.sortBy", _ -> build (fun a r -> $"FsPure.SortBy({a.[0]}, {a.[1]})")
-            | "List.distinctBy", _ -> build (fun a r -> let key = match parameters.[0] with TFun(_,key) -> key | _ -> invalidOp "Expected projection." in $"FsPure.Groups({a.[0]}, {a.[1]}, {eqName key}).Select(group => group.Items[0]).ToArray()")
-            | "List.groupBy", _ -> build (fun a r -> let key = match parameters.[0] with TFun(_,key) -> key | _ -> invalidOp "Expected projection." in match r with TList pair -> $"FsPure.Groups({a.[0]}, {a.[1]}, {eqName key}).Select(group => new {csType pair}(group.Key,group.Items)).ToArray()" | _ -> invalidOp "Expected list.")
-            | "List.countBy", _ -> build (fun a r -> let key = match parameters.[0] with TFun(_,key) -> key | _ -> invalidOp "Expected projection." in match r with TList pair -> $"FsPure.Groups({a.[0]}, {a.[1]}, {eqName key}).Select(group => new {csType pair}(group.Key,(long)group.Items.Length)).ToArray()" | _ -> invalidOp "Expected list.")
+            | ("List.distinctBy" | "List.groupBy" | "List.countBy"),TFun(TFun(_,key),_) ->
+                build (fun a r ->
+                    let groups = $"FsPure.Groups({a.[0]}, {a.[1]}, {eqName key})"
+                    match name,r with
+                    | ("List.groupBy" | "List.countBy"),TList pair ->
+                        let source,items =
+                            match clrEquality key,name with
+                            | true,"List.groupBy" -> $"Enumerable.GroupBy({a.[1]}, {a.[0]})", "group.ToArray()"
+                            | true,_ -> $"Enumerable.GroupBy({a.[1]}, {a.[0]})", "group.LongCount()"
+                            | false,"List.groupBy" -> groups, "group.Items"
+                            | false,_ -> groups, "(long)group.Items.Length"
+                        $"{source}.Select(group => new {csType pair}(group.Key,{items})).ToArray()"
+                    | _ ->
+                        if clrEquality key then $"FsPure.DistinctKeys({a.[1]}, {a.[0]})"
+                        else $"{groups}.Select(group => group.Items[0]).ToArray()")
             | "Map.keys", _ -> build (fun a r -> $"{a.[0]}.Entries.Select(entry => entry.Key).ToArray()")
             | "Map.values", _ -> build (fun a r -> $"{a.[0]}.Entries.Select(entry => entry.Value).ToArray()")
             | "Map.toList", _ -> build (fun a r -> match r with TList pair -> $"{a.[0]}.Entries.Select(entry => new {csType pair}(entry.Key,entry.Value)).ToArray()" | _ -> invalidOp "Expected list.")
@@ -429,9 +465,16 @@ module CSharpBackend =
             | "List.choose", _ -> build (fun a _ -> $"{a.[1]}.Select(item => {a.[0]}(item)).Where(item => item.HasValue).Select(item => item.Value).ToArray()")
             | "List.collect", _ -> build (fun a _ -> $"{a.[1]}.SelectMany(item => {a.[0]}(item)).ToArray()")
             | "List.exists", _ -> build (fun a _ -> $"{a.[1]}.Any(item => {a.[0]}(item))")
-            | "List.contains", _ -> build (fun a _ -> $"{a.[1]}.Any(item => {equal parameters.[0] a.[0] itemCode})")
+            | "List.contains", _ ->
+                build (fun a _ ->
+                    if clrEquality parameters.[0] then $"Enumerable.Contains({a.[1]}, {a.[0]})"
+                    else $"{a.[1]}.Any(item => {equal parameters.[0] a.[0] itemCode})")
             | "List.rev", _ -> build (fun a _ -> $"{a.[0]}.Reverse().ToArray()")
-            | "List.distinct", _ -> build (fun a _ -> $"FsRuntime.Distinct({a.[0]}, {eqName (arrayType parameters.[0])})")
+            | "List.distinct",_ ->
+                build (fun a _ ->
+                    let item = arrayType parameters.[0]
+                    if clrEquality item then $"FsPure.DistinctKeys({a.[0]}, item => item)"
+                    else $"FsRuntime.Distinct({a.[0]}, {eqName item})")
             | "List.fold", _ -> build (fun a _ -> $"FsRuntime.Fold({a.[0]}, {a.[1]}, {a.[2]})")
             | "List.filter", _ -> build (fun a _ -> $"FsRuntime.Filter({a.[0]}, {a.[1]})")
             | "List.length", _ -> build (fun a _ -> $"{a.[0]}.LongLength")
@@ -762,9 +805,17 @@ module CSharpBackend =
                         | _ -> 0
                     let collectionCallback=
                         match rootNode,List.tryItem callbackIndex args with
-                        | Lir.Intrinsic name,Some(_,callback) when List.contains name ["List.init";"List.map";"List.iter";"List.filter";"List.choose";"List.collect";"List.exists";"List.tryFind";"List.tryGet";"List.fold"] ->
+                        | Lir.Intrinsic name,Some(_,callback) ->
+                            let arity =
+                                match name with
+                                | "List.init" | "List.map" | "List.iter" | "List.filter" | "List.choose"
+                                | "List.collect" | "List.exists" | "List.tryFind" | "List.tryGet"
+                                | "List.forall" -> 1
+                                | "List.sortWith" | "List.scan" | "List.fold" -> 2
+                                | _ -> 0
                             match knownNode callback with
-                            | Lir.MakeClosure(id,captures) when (functionChain Set.empty id).Length=(if name="List.fold" then 2 else 1) -> Some(name,id,captures)
+                            | Lir.MakeClosure(id,captures) when arity > 0 && (functionChain Set.empty id).Length=arity ->
+                                Some(name,id,captures)
                             | _ -> None
                         | _ -> None
                     let callbackCaptures=
@@ -782,7 +833,7 @@ module CSharpBackend =
                             let sourceIndex =
                                 match name with
                                 | "List.init" -> 0
-                                | "List.fold" -> 2
+                                | "List.fold" | "List.scan" -> 2
                                 | _ -> 1
                             let sourceValue=if name="List.init" then $"FsPure.Count({arguments.[sourceIndex]})" else arguments.[sourceIndex]
                             let source=fresh "callbackSource"
@@ -796,20 +847,32 @@ module CSharpBackend =
                                 | "List.init",TInt -> TInt
                                 | _,TList t -> t
                                 | _ -> invalidOp "Expected collection argument."
-                            let values=if name="List.fold" then [state;item] else [item]
-                            let inputTypes=if name="List.fold" then [parameters.[1];itemType] else [itemType]
-                            let inputs=List.map3 (fun code actual (parameter: Lir.Function) -> coerce actual parameter.ParameterType code) values inputTypes chain
-                            let rawCall= $"Native{funName id}({String.concat comma ((List.map snd callbackCaptures) @ inputs)})"
-                            let expectedReturn=
-                                match name,value.Type with
-                                | ("List.init" | "List.map"),TList output -> output
-                                | "List.collect",TList output -> TList output
-                                | "List.choose",TList output -> TOption output
-                                | "List.fold",_ -> value.Type
-                                | _ -> (List.last chain).ReturnType
+                            let inputs =
+                                match name with
+                                | "List.fold" | "List.scan" -> [state,parameters.[1]; item,itemType]
+                                | "List.sortWith" -> [state,itemType; item,itemType]
+                                | _ -> [item,itemType]
+                            let inputs=List.map2 (fun (code,actual) (parameter: Lir.Function) -> coerce actual parameter.ParameterType code) inputs chain
+                            let callbackArgs=String.concat comma ((List.map snd callbackCaptures) @ inputs)
+                            let rawCall= $"Native{funName id}({callbackArgs})"
+                            // The callback signature determines the expected result even
+                            // when the collection operation returns a different shape.
+                            let expectedReturn =
+                                (parameters.[callbackIndex],chain)
+                                ||> List.fold (fun signature _ ->
+                                    match signature with
+                                    | TFun(_,result) -> result
+                                    | _ -> invalidOp "Expected collection callback.")
                             let call=coerce (List.last chain).ReturnType expectedReturn rawCall
                             let body=
                                 match name,value.Type with
+                                | "List.sortWith",_ ->
+                                    $"return FsPure.MergeSort({source}.ToArray(), ({state},{item}) => {call});"
+                                | "List.scan",_ ->
+                                    let t = csType parameters.[1]
+                                    $"var {result}=FsPure.Allocate<{t}>(checked({source}.Length+1)); {t} {state}={arguments.[1]}; {result}[0]={state}; for (int {index}=0; {index}<{source}.Length; {index}++) {{ var {item}={source}[{index}]; {state}={call}; {result}[{index}+1]={state}; }} return {result};"
+                                | "List.forall",_ ->
+                                    $"foreach (var {item} in {source}) {{ if (!({call})) return false; }} return true;"
                                 | "List.init",TList output -> $"if ({source}==0) return System.Array.Empty<{csType output}>(); var {result}=new {csType output}[{source}]; for (int {index}=0; {index}<{result}.Length; {index}++) {{ long {item}={index}; {result}[{index}]={call}; }} return {result};"
                                 | "List.map",TList output -> $"var {result}=new {csType output}[{source}.Length]; for (int {index}=0; {index}<{source}.Length; {index}++) {{ var {item}={source}[{index}]; {result}[{index}]={call}; }} return {result};"
                                 | "List.iter",_ -> $"foreach (var {item} in {source}) {{ _={call}; }} return default;"

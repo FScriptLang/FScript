@@ -5,13 +5,7 @@
 [![NuGet Language](https://img.shields.io/nuget/v/MagnusOpera.FScript.Language?label=NuGet%20Language)](https://www.nuget.org/packages/MagnusOpera.FScript.Language)
 [![NuGet Runtime](https://img.shields.io/nuget/v/MagnusOpera.FScript.Runtime?label=NuGet%20Runtime)](https://www.nuget.org/packages/MagnusOpera.FScript.Runtime)
 
-FScript is a lightweight, embeddable interpreter with an F#/ML-style language.
-
-It is designed for host applications that need:
-- a concise functional scripting language,
-- strong static checks (Hindley-Milner type inference),
-- controlled host extensibility,
-- and a clear sandbox/security boundary.
+FScript is a statically typed scripting language for automation, standalone tools and rules embedded in applications. Run a script directly, compile it to .NET or call it from a host.
 
 ## Why FScript
 
@@ -19,6 +13,22 @@ It is designed for host applications that need:
 - **Interpreter pipeline**: lexer -> parser -> type inference -> evaluator.
 - **Host-first extensibility**: add external functions with explicit type schemes and runtime implementations.
 - **Security-aware embedding**: script capabilities are defined by what the host exposes.
+
+## Your first script
+
+Save this as `pricing.fss`. A function takes space-separated arguments and returns its last expression. Indentation groups its body.
+
+```fsharp
+let quote seats =
+    let price = if seats >= 10 then 19 else 29
+    seats * price
+
+quote 12
+```
+
+[Install the CLI](#installation) and run `fscript pricing.fss`. The interpreter checks the types and prints `228`. No project or permission grant is required.
+
+Try [batch pricing](samples/batch-pricing.fss) to process several orders with lists and options. See the [sample guide](samples/README.md) for run commands, permissions and expected results.
 
 ## Compilation
 
@@ -82,7 +92,7 @@ FScript has a first-party VS Code extension with syntax highlighting and Languag
 - Open VSX: `https://open-vsx.org/extension/MagnusOpera/fscript`
 
 The extension uses automatic .NET runtime acquisition via `.NET Install Tool` and falls back to `dotnet` from `PATH` when needed.
-Source, extension tests, VSIX packaging, and marketplace publication live in [FScriptLang/vscode-extension](https://github.com/FScriptLang/vscode-extension). The language server and CLI debugger remain in this repository.
+Source, extension tests, VSIX packaging, and marketplace publication live in [FScriptLang/vscode-extension](https://github.com/FScriptLang/vscode-extension). The [language server](https://github.com/FScriptLang/LanguageServer) ships separately. This repository owns the CLI debugger.
 
 ## Repository Development
 
@@ -208,16 +218,16 @@ Each extern declares:
 - implementation.
 
 Built-in host extern families include `Fs.*`, `Console.*`, `Json.*`, `Xml.*`, `Regex.*`, hashing, and GUID helpers.
-`Task.*`, `List.*`, `Map.*`, and `Option.*` are provided by the embedded stdlib prelude.
+`Task.*` requires runtime registration and the `Threading` grant. `List.*`, `Map.*` and `Option.*` are part of the core language library.
 
 For details and extension workflow, see [`docs/specs/external-functions.md`](docs/specs/external-functions.md).
 
 ## Sandbox and Security
 
 FScript runs in-process. Security is capability-based:
-- scripts can only do what exposed externs allow,
-- core language evaluation is deterministic over in-memory values,
-- side effects and external I/O are controlled at host extern boundaries.
+- the interpreter checks permissions for external operations,
+- trusted providers can run arbitrary host code,
+- compiled programs run with operating-system privileges.
 
 Operational controls (timeouts, cancellation, resource limits, process/container isolation) are host responsibilities.
 

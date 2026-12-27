@@ -4,6 +4,17 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Speed up interpreted calls to built-in functions on large collections.
+- Reuse list lengths and accelerate repeated indexed reads in the .NET and JavaScript interpreters.
+- Share repeated formatting and normalization across .NET list callbacks, including callbacks that build a result list.
+- Reuse stable scalar calculations across unrelated effects and pure branches with an unconditional later use.
+- Compute repeated formatting and string normalization once per eligible .NET fold or search.
+- Avoid intermediate lists in compiled size checks, pure .NET range folds, counts and short-circuit searches.
+- Compile generic list pipelines whose final result hides the intermediate element type.
+- Compile wide expressions with less memory and preserve evaluation order across inlined calls.
+- Speed up list grouping, deduplication, stable sorting, scans, membership, indexing and zip operations.
+- Reduce interpreter allocations for paired callbacks in List, Map and Option functions.
+- Learn FScript with a batch pricing sample, a sample guide and corrected map matching examples.
 - Document how an exact receiver type takes precedence over a generic extension.
 - Declare dot-only extension functions with `this`, including private members and curried calls.
 - Keep top-level bindings, types and record fields private to a module with `private`.

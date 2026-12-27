@@ -72,12 +72,6 @@ internal static class FsPure
         foreach(var item in source) (predicate(item) ? yes : no).Add(item);
         return (yes.ToArray(),no.ToArray());
     }
-    public static (A Left,B Right)[] Zip<A,B>(IEnumerable<A> left,IEnumerable<B> right)
-    {
-        var a=left.ToArray(); var b=right.ToArray();
-        if(a.Length!=b.Length) throw new ArgumentException("Zip requires equal list lengths.");
-        return a.Zip(b,(x,y)=>(x,y)).ToArray();
-    }
     public static T[][] Chunk<T>(long size,IEnumerable<T> source)
     {
         int n=Count(size); if(n==0) throw new ArgumentException("Chunk size must be positive.");
@@ -89,38 +83,58 @@ internal static class FsPure
         foreach(var item in source) { state=folder(state)(item); result.Add(state); }
         return result.ToArray();
     }
-    // Same bottom-up stable merge order as the evaluator, including callback calls.
-    public static T[] SortWith<T>(Func<T,Func<T,long>> comparer,IEnumerable<T> source)
+    internal static T[] Allocate<T>(int length) => new T[length];
+
+    // The input is a private snapshot. Alternate buffers between passes
+    // without changing the order or number of observable comparisons.
+    internal static T[] MergeSort<T>(T[] input,Func<T,T,long> compare)
     {
-        var runs=source.Select(item=>new[]{item}).ToList();
-        while(runs.Count>1)
+        int n = input.Length;
+        if (n < 2) return input;
+        var output = new T[n];
+        for (int width = 1; width < n; width += Math.Min(width, n - width))
         {
-            var next=new List<T[]>();
-            for(int index=0;index<runs.Count;index+=2)
+            for (int start = 0; start < n;)
             {
-                if(index+1==runs.Count) { next.Add(runs[index]); continue; }
-                var a=runs[index]; var b=runs[index+1]; var merged=new T[a.Length+b.Length];
-                int i=0,j=0,k=0;
-                while(i<a.Length && j<b.Length) merged[k++]=comparer(a[i])(b[j])<=0 ? a[i++] : b[j++];
-                while(i<a.Length) merged[k++]=a[i++];
-                while(j<b.Length) merged[k++]=b[j++];
-                next.Add(merged);
+                int middle = start + Math.Min(width, n - start);
+                int end = middle + Math.Min(width, n - middle);
+                int left = start, right = middle, dest = start;
+                while (left < middle && right < end)
+                    output[dest++] = compare(input[left], input[right]) <= 0 ? input[left++] : input[right++];
+                while (left < middle) output[dest++] = input[left++];
+                while (right < end) output[dest++] = input[right++];
+                start = end;
             }
-            runs=next;
+            (input, output) = (output, input);
         }
-        return runs.Count==0 ? Array.Empty<T>() : runs[0];
+        return input;
     }
-    private static long CompareScalar<K>(K left,K right) => (left,right) switch
+    public static T[] SortWith<T>(Func<T,Func<T,long>> comparer,IEnumerable<T> source) =>
+        MergeSort(source.ToArray(), (a,b) => comparer(a)(b));
+
+    private static long CompareScalar<K>(K left,K right)
     {
-        (string a,string b)=>Math.Sign(string.CompareOrdinal(a,b)),
-        (long a,long b)=>a.CompareTo(b), (double a,double b)=>a.CompareTo(b),
-        (bool a,bool b)=>a.CompareTo(b), (Unit,Unit)=>0,
-        _=>throw new ArgumentException("List.sortBy requires scalar keys; use List.sortWith for composite keys.")
-    };
+        if (typeof(K) == typeof(long) || typeof(K) == typeof(double) || typeof(K) == typeof(bool))
+            return Comparer<K>.Default.Compare(left,right);
+        if (left is string a && right is string b) return Math.Sign(string.CompareOrdinal(a,b));
+        if (typeof(K) == typeof(Unit)) return 0;
+        throw new ArgumentException("List.sortBy requires scalar keys; use List.sortWith for composite keys.");
+    }
     public static T[] SortBy<T,K>(Func<T,K> projection,IEnumerable<T> source)
     {
         var decorated=source.Select(value=>{ var key=projection(value); CompareScalar(key,key); return (Key:key,Value:value); }).ToArray();
-        return SortWith<(K Key,T Value)>(a=>b=>CompareScalar(a.Key,b.Key),decorated).Select(pair=>pair.Value).ToArray();
+        var sorted = MergeSort(decorated, (a,b) => CompareScalar(a.Key,b.Key));
+        var result = new T[sorted.Length];
+        for (int i=0; i<result.Length; i++) result[i] = sorted[i].Value;
+        return result;
+    }
+    public static T[] DistinctKeys<T,K>(IEnumerable<T> source, Func<T,K> projection)
+    {
+        var seen = new HashSet<K>();
+        var result = new List<T>();
+        foreach (var item in source)
+            if (seen.Add(projection(item))) result.Add(item);
+        return result.ToArray();
     }
     public static (K Key,T[] Items)[] Groups<T,K>(Func<T,K> projection,IEnumerable<T> source,Func<K,K,bool> equal)
     {

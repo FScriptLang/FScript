@@ -284,6 +284,17 @@ The explicit `Value map[Key]` syntax corresponds to `TMap(Key, Value)`; supporte
 
 ## Runtime values
 
+Lists use immutable linked cells. Prepending an element and taking the tail
+preserve sharing. The interpreter may reuse lengths and partial indexes for
+the same list head. These caches do not keep an otherwise unreachable list
+alive. Both `xs[i]` and `List.tryItem i xs` return `None` for negative or
+out-of-range indices.
+
+The interpreter relies on static typing for script calls to its own built-ins.
+Host functions, including FFI registrations, still undergo argument and result
+validation. Direct host calls to built-ins through `ExternalCallContext.Apply`
+also retain validation. Permission checks apply on both paths.
+
 Evaluation returns `Value`:
 
 - `VUnit`

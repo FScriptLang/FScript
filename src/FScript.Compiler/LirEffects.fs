@@ -10,12 +10,12 @@ module LirEffects =
     let private totalIntrinsics =
         set [ "ignore"; "Int.tryParse"; "Float.tryParse"; "Bool.tryParse"; "Int.toString"; "Float.toString"; "Bool.toString"
               "String.replace"; "String.indexOf"; "String.toLower"; "String.toUpper"; "String.substring"; "String.concat"; "String.split"; "String.endsWith"
-              "List.empty"; "List.contains"; "List.rev"; "List.distinct"; "List.length"; "List.tryItem"; "List.tryHead"; "List.append"
+              "List.empty"; "List.isEmpty"; "List.indexed"; "List.unzip"; "List.contains"; "List.rev"; "List.distinct"; "List.length"; "List.tryItem"; "List.tryHead"; "List.append"
               "Option.defaultValue"; "Option.isNone"; "Option.isSome"
               "Map.empty"; "Map.tryGet"; "Map.containsKey"; "Map.add"; "Map.ofList"; "Map.count"; "Map.remove" ]
         |> Set.union SupportLibrary.totalFunctions
 
-    let higherOrder = set ["List.map";"List.iter";"List.choose";"List.collect";"List.exists";"List.fold";"List.filter";"List.tryFind";"List.tryGet";"Option.defaultWith";"Option.map";"Map.fold";"Map.filter";"Map.choose";"Map.map";"Map.iter"]
+    let higherOrder = set ["List.mapi";"List.forall";"List.scan";"List.map";"List.iter";"List.choose";"List.collect";"List.exists";"List.fold";"List.filter";"List.tryFind";"List.tryGet";"Option.defaultWith";"Option.map";"Map.fold";"Map.filter";"Map.choose";"Map.map";"Map.iter"]
 
     let create (program: Lir.Program) =
         let declarations = program.Declarations |> List.map (fun value -> value.Id,value) |> Map.ofList

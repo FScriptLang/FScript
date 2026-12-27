@@ -52,7 +52,7 @@ let message = { [High] = "now"; [Low] = "later" } |> describe
 ```
 
 ### Guarded key checks
-Use `when` for key equality checks (instead of pinning syntax):
+A guard checks the extracted entry. Do not rely on the guard to search the entire map for a supplied key. Use `Map.tryGet key values` for a lookup.
 
 ```fsharp
 | { [current] = v; ..rest } when current = key -> ...
@@ -79,10 +79,9 @@ For exhaustiveness, `{}` covers the empty map. A single unconstrained entry such
 
 ### Remove one key
 ```fsharp
-let remove key values =
-  match values with
-  | { [current] = _; ..rest } when current = key -> rest
-  | _ -> values
+let remove key values = values |> Map.remove key
+let scores = { ["a"] = 1; ["b"] = 2 }
+remove "b" scores
 ```
 
 ### Match two required keys

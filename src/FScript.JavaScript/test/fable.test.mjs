@@ -28,6 +28,14 @@ test("run returns tagged primitive values", () => {
   assert.equal(result.value, 42n);
 });
 
+test("list indexes retain first-seen key order and stable ties", () => {
+  const values = run(`let xs = [3; 2; 1; 4]
+let key x = x % 2
+(List.distinctBy key xs, List.groupBy key xs, List.sortWith (fun a b -> key a - key b) xs)`);
+  assert.equal(formatValue(values), "([3;2], [(1, [3;1]);(0, [2;4])], [2;4;3;1])");
+  assert.equal(run("List.length (List.distinct (List.init 12000 (fun i -> i)))").value, 12000n);
+});
+
 test("sandbox Values demo runs collection callbacks in programs and sessions", () => {
   const source = `let add x y = x + y
 let numbers = [1; 2; 3; 4]
@@ -277,4 +285,12 @@ test("dot-only extensions retain receivers across submissions", () => {
   submit(session, "let times = (Distance 2.0).scale");
   assert.equal(submit(session, "(times 3.0).value()").value.value, 6);
   assert.throws(() => submit(session, "scale (Distance 2.0) 3.0"));
+});
+
+test("list lookups share sparse checkpoints and keep tails independent", () => {
+  const values = run(`let xs = [0..500]
+let item i = List.tryItem i xs |> Option.defaultValue (-1)
+let ys = List.tail xs
+[item 90; item 75; item 400; xs[64] |> Option.defaultValue (-1); item 501; item 4294967296; List.length xs; List.length ys; ys[64] |> Option.defaultValue (-1)]`);
+  assert.equal(formatValue(values), "[90;75;400;64;-1;-1;501;500;65]");
 });

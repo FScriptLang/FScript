@@ -19,7 +19,8 @@ These passes run automatically. There is no FScript CLI optimization-level switc
 | Proven self-tail calls converted to loops | No | Yes |
 | Typed loops for known collection callbacks | No | Yes |
 | Propagate compatible record layouts through known collection consumers | No | Yes |
-| Fuse proven-pure map/filter/fold pipelines and range producers | No | Yes |
+| Simplify length and emptiness checks after size-preserving operations | Yes | Yes |
+| Fuse pure list pipelines with folds, counts and searches | No | Yes |
 | Eliminate local tuple temporaries and use small value-type tuple carriers | No | Yes |
 | Traverse native list tails through array views | No | Yes |
 | Fill `List.init` results in a single indexed loop | Yes | Yes |
@@ -107,7 +108,22 @@ A scalar returned by FFI stays dynamic, including when the provider declares the
 
 Known list callbacks can lower to typed loops and direct calls for mapping, iteration, folding, filtering, choosing, collecting, existence tests, and searches. This avoids some delegate machinery; operations that create changed immutable collections still allocate their results.
 
+### How list operations use storage
+
+`List.distinct`, `List.distinctBy`, `List.groupBy` and `List.countBy` use a hash index for integer, bounded integer, Boolean and string keys. This takes linear time on average and preserves first-seen order. Structural keys and floats use FScript equality. In particular, two NaNs remain distinct.
+
+```fsharp
+["red"; "blue"; "sky"] |> List.countBy String.length
+// [(3, 2);(4, 1)]
+```
+
+Stable sorting alternates two buffers. `List.sortBy` computes a key once per input. `List.sortWith` preserves comparison order, including when a callback suspends in the interpreter.
+
+The compiler can call known `List.scan`, `List.forall` and `List.sortWith` callbacks directly. A scan includes its initial state, even for an empty list. A failing predicate stops `forall` immediately. Compiled `List.zip` and `List.indexed` fill the output directly, and `List.unzip` fills both outputs in one pass. `List.contains` uses platform equality only for compatible scalar types.
+
 ## Common-subexpression elimination
+
+A wide expression, such as a tuple with hundreds of fields, can introduce a long chain of temporary bindings. The compiler counts uses and substitutes single-use pure values without rebuilding that chain for each temporary. It preserves evaluation order across observable operations, including calls introduced by inlining.
 
 Both compiled targets reuse a proven-pure computation when the same typed expression has already been evaluated on every path reaching the later use:
 
@@ -118,7 +134,9 @@ let score n =
 
 The addition and multiplication can each execute once per call to `score`. The pass also handles repeated intrinsic calls, explicitly pure FFI calls, immutable aggregates, and field observations backed by pure external-type contracts. It follows immutable aliases and preserves concrete types, lexical identities, and floating-point bits, including signed zero.
 
-Reuse starts at the first evaluation; the compiler does not move branch-local work ahead of its condition. A value computed before a branch can serve either arm, but values computed inside an arm do not escape into another arm or the continuation. Short-circuit operands, pattern guards, and loop bodies retain their conditional execution. Observable operations invalidate available computations; unmarked external values and potentially failing or nonterminating computations remain conservative.
+An observable operation usually ends reuse. One exception is applying the same formatting or normalization function to the same immutable scalar binding. For example, after `let snapshot = Ref.get state`, changing `state` leaves `String.toLower snapshot` unchanged. The compiler can reuse that result across the write. A fresh `Ref.get state` still observes the update.
+
+Both compiled targets can also share this work between a pure `if` arm and the next expression when that expression always needs it. The condition runs first. A calculation needed only in a skipped arm, pattern guard or short-circuit operand stays conditional.
 
 Shared values are ordinary local bindings or previously initialized globals. Function invocations and loop iterations have separate local evaluations. No runtime lookup table, persistent cache, or memoization is introduced. Computations that are not shared retain their original expression shape after temporary cleanup.
 
@@ -203,10 +221,63 @@ Public returns, escaping/captured collection bindings, imported records, and unk
 
 ## Pure collection pipeline fusion
 
-The assembly backend fuses single-consumer `List.map` and `List.filter` chains ending in `List.fold` when the complete region is proven pure and total. It evaluates callback setup once, constructs a bounded tail-recursive loop in private LIR, and reuses native call reduction, scalar replacement, and tail-loop lowering. Intermediate arrays disappear; nonescaping mapped records can disappear as well. Shared or escaping producer bindings remain materialized.
+Both compiled targets can read the original list's size for `List.length` and `List.isEmpty` after `List.rev`, `List.indexed`, or a proven pure and total `List.map` or `List.mapi`. A total callback always returns a value without failing. The compiler keeps the original source evaluation.
 
-Range sources can feed the loop directly, including descending ranges. The last endpoint is processed before deciding whether to increment, avoiding overflow at signed integer limits. Other list sources are evaluated once and indexed with a checked, typed option decision. Unknown calls, I/O, tasks, possible failures and incomplete matches prevent fusion; their existing stage order remains intact. The shared effect analysis proves unguarded exhaustive union matches and irrefutable typed tuple/record patterns total, while retaining guards and repeated-binding checks as possible failures. No public IR node or serialization change is needed.
+```fsharp
+let size (xs: int list) =
+    xs |> List.map (fun x -> x + 1) |> List.length
 
+let evenCount (xs: int list) =
+    xs |> List.filter (fun x -> x % 2 = 0) |> List.length
+
+let firstLarge (xs: int list) =
+    xs |> List.map (fun x -> x + 1) |> List.tryFind (fun x -> x > 10)
+
+let sumTo (n: int) =
+    [1..n] |> List.fold (fun total x -> total + x) 0
+
+(size [3; 7], evenCount [1; 2; 4], firstLarge [1; 10; 20], sumTo 4)
+// (2, 2, Some 11, 10)
+```
+
+The .NET assembly backend can also combine a single-use chain of maps and filters with its consumer. In `evenCount` the loop counts matches without building the filtered list. In `firstLarge` it stops at the first match and returns the mapped value. In `sumTo` it folds directly over the inclusive range. Descending ranges work too.
+
+Eligible consumers are `List.fold`, `List.length`, `List.isEmpty`, `List.exists`, `List.forall`, `List.tryHead`, and `List.tryFind`. Shared or escaping lists keep their normal representation. Two successive reversals can cancel inside a fused traversal.
+
+FScript evaluates lists eagerly. A mapper that prints, reads a reference, calls an unknown provider, or might fail must still run in source order, even if a later search would stop early. For example, mapping `fun x -> 10 / x` over `[1; 0]` before `List.tryHead` must still fail on the second item. The compiler requires proof that each skipped or reordered operation is pure and total. An FFI purity declaration covers the declared call only. Arguments, callback invocations and accesses to returned objects require their own checks.
+
+### Calculations that stay the same throughout a loop
+
+The .NET assembly compiler can move repeated formatting and string normalization outside a fold or search. For example, only the row changes as the search progresses.
+
+```fsharp
+let containsToken (token: string) (rows: string list) =
+    rows |> List.exists (fun row -> String.contains (String.toLower token) row)
+
+containsToken "SALE" ["regular"; "summer sale"]
+// true
+```
+
+Here the compiler can lowercase the token once per search. It must still check each visited row. A new search with a different token computes a new value.
+
+This optimization covers integer and float formatting, lowercasing, uppercasing, trimming, and the length of those results. It applies to known, pure scalar callbacks in eligible folds, searches and map/filter stages. A calculation that uses the current item or accumulator stays inside the loop. Branches, short-circuit conditions, FFI calls and possible failures prevent this transformation.
+
+### Sharing work between callbacks
+
+The .NET assembly compiler can share a calculation even when a pipeline returns a list. This example creates labels and discards those with an empty name.
+
+```fsharp
+let labels (prefix: string) (names: string list) =
+    names
+    |> List.map (fun name -> $"{String.toLower prefix}-{name}")
+    |> List.filter (fun label ->
+        String.length label > String.length (String.toLower prefix) + 1)
+
+labels "TEAM" ["Ada"; ""; "Sam"]
+// ["team-Ada";"team-Sam"]
+```
+
+Both callbacks use the same lowercase prefix. The compiler can compute it once per call to `labels`. The output still needs storage, and each name still gets its own label. This optimization does not keep a cache between calls.
 
 ## Native tuple temporaries
 

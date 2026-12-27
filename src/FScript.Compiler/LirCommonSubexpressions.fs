@@ -2,13 +2,14 @@ namespace FScript.Compiler
 
 open FScript.Language
 
-/// Dominance-based value numbering. No expression is moved ahead of its first evaluation.
+/// Dominance-based value numbering with limited sharing at pure branch joins.
 module LirCommonSubexpressions =
     // Spans are deliberately absent. Float bits retain signed zero and NaN payloads.
     type private Key = Key of Type * string * string list * Key list
     type private Environment =
         { Available: Map<Key, Lir.Expression>
-          Values: Map<Lir.SymbolId, Key> }
+          Values: Map<Lir.SymbolId, Key>
+          Stable: Map<string * Lir.SymbolId, Lir.Expression> }
 
     let optimize (program: Lir.Program) =
         let classify = LirEffects.create program
@@ -137,7 +138,39 @@ module LirCommonSubexpressions =
                     node "map" labels inputs
                 | _ -> None
             build value
-        let empty = {Available=Map.empty;Values=Map.empty}
+        // A lexical scalar snapshot is stable across effects. Use its actual
+        // symbol, never the value number of a getter or provider that produced it.
+        let stableCall (value: Lir.Expression) =
+            match value.Node with
+            | Lir.CallClosure(fn,arg) | Lir.PipeClosure(arg,fn)
+            | Lir.TailCallClosure(fn,arg) | Lir.TailPipeClosure(arg,fn) ->
+                let target =
+                    match fn.Node with
+                    | Lir.Load id -> Map.tryFind id definitions |> Option.map _.Node
+                    | node -> Some node
+                match target,arg.Node,arg.Type with
+                | Some(Lir.Intrinsic (("String.toLower" | "String.toUpper" | "String.trim" | "String.trimStart" | "String.trimEnd") as name)),Lir.Load id,TString
+                | Some(Lir.Intrinsic ("Int.toString" as name)),Lir.Load id,TInt
+                | Some(Lir.Intrinsic ("Float.toString" as name)),Lir.Load id,TFloat -> Some(name,id)
+                | _ -> None
+            | _ -> None
+        // Stop at scopes and conditional operands. A strict occurrence in
+        // the continuation guarantees demand even when the other arm wins.
+        let strictCalls (value: Lir.Expression) =
+            let mutable calls=Map.empty
+            let rec visit (value: Lir.Expression) =
+                match stableCall value with
+                | Some key -> calls <- Map.add key value calls
+                | None ->
+                    match value.Node with
+                    | Lir.Operation((Lir.BooleanAnd | Lir.BooleanOr),_) -> ()
+                    | Lir.Operation _ | Lir.Tuple _ | Lir.Interpolate _
+                    | Lir.CallClosure _ | Lir.PipeClosure _ | Lir.TailCallClosure _ | Lir.TailPipeClosure _ ->
+                        children (fun child -> visit child;child) value |> ignore
+                    | _ -> ()
+            visit value
+            calls
+        let empty = {Available=Map.empty;Values=Map.empty;Stable=Map.empty}
         let barrier environment = {environment with Available=Map.empty}
         let candidate (value: Lir.Expression) =
             match value.Node,value.Type with
@@ -149,7 +182,9 @@ module LirCommonSubexpressions =
         let rec rewrite environment (value: Lir.Expression) continuation =
             let bind environment rewritten reusable =
                 let signature = if reusable then key environment rewritten else None
-                match signature |> Option.bind (fun signature -> Map.tryFind signature environment.Available) with
+                let stable=if reusable then stableCall rewritten else None
+                let existing=signature |> Option.bind (fun signature -> Map.tryFind signature environment.Available)
+                match existing |> Option.orElseWith (fun () -> stable |> Option.bind (fun k -> Map.tryFind k environment.Stable)) with
                 | Some existing -> continuation environment {existing with Span=value.Span}
                 | None when atom rewritten -> continuation environment rewritten
                 | None ->
@@ -160,6 +195,10 @@ module LirCommonSubexpressions =
                         match signature with
                         | Some signature -> {environment with Available=Map.add signature load environment.Available; Values=Map.add id signature environment.Values}
                         | None -> environment
+                    let environment=
+                        match stable with
+                        | Some k -> {environment with Stable=Map.add k load environment.Stable}
+                        | None -> environment
                     let body=continuation environment load
                     {value with Type=body.Type; Node=Lir.Let(id,"$cse",false,rewritten,body)}
             let completed environment rewritten =
@@ -167,10 +206,25 @@ module LirCommonSubexpressions =
             let rec operands environment values continuation =
                 match values with
                 | [] -> continuation environment []
-                | first::rest -> rewrite environment first (fun environment first -> operands environment rest (fun environment rest -> continuation environment (first::rest)))
+                | first::rest ->
+                    rewriteBefore environment first rest (fun environment first ->
+                        operands environment rest (fun environment rest -> continuation environment (first::rest)))
+            and rewriteBefore environment (first: Lir.Expression) following continuation =
+                match first.Node,following with
+                | Lir.Branch(condition,left,right),next::_ when effect first=LirEffects.Pure ->
+                    let required=strictCalls next
+                    if required.IsEmpty || effect next<>LirEffects.Pure then rewrite environment first continuation else
+                    let a,b=strictCalls left,strictCalls right
+                    let shared=required |> Map.toList |> List.choose (fun (k,v) ->
+                        if (Map.containsKey k a || Map.containsKey k b) && candidate v then Some v else None)
+                    if shared.IsEmpty then rewrite environment first continuation else
+                    rewrite environment condition (fun environment test ->
+                        operands environment shared (fun environment _ ->
+                            rewrite environment {first with Node=Lir.Branch(test,left,right)} continuation))
+                | _ -> rewrite environment first continuation
             match value.Node with
             | Lir.Let(id,name,false,binding,body) ->
-                rewrite environment binding (fun environment binding ->
+                rewriteBefore environment binding [body] (fun environment binding ->
                     let scoped=match key environment binding with Some signature -> {environment with Values=Map.add id signature environment.Values} | None -> environment
                     let body=rewrite scoped body continuation
                     {value with Type=body.Type; Node=Lir.Let(id,name,false,binding,body)})
@@ -212,6 +266,15 @@ module LirCommonSubexpressions =
                     let rewritten=children (fun _ -> let child=List.head remaining in remaining<-List.tail remaining;child) value
                     completed environment rewritten)
         // Drop unshared administrative temporaries; retained ones are ordinary lexical lets.
+        // An inlined function can introduce source lets between two operands.
+        // Sinking a single-use read across one of those writes changes the value.
+        let rec preservesOrder id (body: Lir.Expression) =
+            match body.Node with
+            | Lir.Let(_,_,false,binding,rest) ->
+                Set.contains id (LirOptimization.loadedSymbols binding)
+                || (effect binding = LirEffects.Pure && preservesOrder id rest)
+            | Lir.LetRecursiveGroup _ | Lir.Let(_,_,true,_,_) -> false
+            | _ -> true
         let cleanup value =
             let rec substitute id (binding: Lir.Expression) (value: Lir.Expression) =
                 match value.Node with Lir.Load found when found=id -> {binding with Span=value.Span} | _ -> children (substitute id binding) value
@@ -221,23 +284,43 @@ module LirCommonSubexpressions =
                 changed<-false
                 let counts=System.Collections.Generic.Dictionary<Lir.SymbolId,int>()
                 let captured=System.Collections.Generic.HashSet<Lir.SymbolId>()
+                // A wide tuple or collection becomes a long chain of lets.
+                // Walk its spine in tail position and avoid rebuilding it just
+                // to count loads.
                 let rec count (value: Lir.Expression) =
                     match value.Node with
+                    | Lir.Let(_,_,_,binding,body) -> count binding; count body
                     | Lir.Load id -> counts.[id]<-(match counts.TryGetValue id with true,n -> n | _ -> 0)+1
                     | Lir.MakeClosure(_,captures) -> for id in captures do captured.Add id |> ignore
-                    | _ -> ()
-                    children (fun child -> count child;child) value |> ignore
+                    | _ -> children (fun child -> count child;child) value |> ignore
                 count result
-                let rec clean value =
-                    let value=children clean value
+                // Single-use pure bindings can be replaced at their load in
+                // one pass. Keep order-sensitive substitution bottom-up.
+                let rec clean (replacements: Map<Lir.SymbolId,Lir.Expression>) (value: Lir.Expression) =
                     match value.Node with
-                    | Lir.Let(id,_,false,binding,body) when generated.Contains id && not (captured.Contains id) ->
+                    | Lir.Load id ->
+                        match Map.tryFind id replacements with
+                        | Some binding -> {binding with Span=value.Span}
+                        | None -> value
+                    | Lir.Let(id,name,false,binding,body) when generated.Contains id && not (captured.Contains id) ->
+                        let binding = clean replacements binding
                         match counts.TryGetValue id with
-                        | true,1 -> changed<-true;substitute id binding body
-                        | false,_ when pureGenerated.Contains id -> changed<-true;body
-                        | _ -> value
-                    | _ -> value
-                result<-clean result
+                        | true,1 when effect binding = LirEffects.Pure ->
+                            changed <- true
+                            clean (Map.add id binding replacements) body
+                        | false,_ when pureGenerated.Contains id ->
+                            changed <- true
+                            clean replacements body
+                        | uses ->
+                            let body = clean replacements body
+                            if uses=(true,1) && preservesOrder id body then
+                                changed <- true
+                                substitute id binding body
+                            else {value with Node=Lir.Let(id,name,false,binding,body)}
+                    | Lir.Let(id,name,recursive,binding,body) ->
+                        {value with Node=Lir.Let(id,name,recursive,clean replacements binding,clean replacements body)}
+                    | _ -> children (clean replacements) value
+                result<-clean Map.empty result
             result
         let optimizeExpression environment value = rewrite environment value finish |> cleanup
         let functions=program.Functions |> List.map (fun fn -> {fn with Body=optimizeExpression empty fn.Body})

@@ -11,6 +11,30 @@ module internal SupportCollections =
         | VString x -> MKString x | VInt x -> MKInt x | VBounded(r,x) -> MKBounded(r,x) | VBool x -> MKBool x
         | VUnionCase(t,c,None) -> MKUnionCase(t,c)
         | _ -> invalidArg "key" "Unsupported map key."
+    // The index is local to one traversal. Never hash a mutable key, or a
+    // float whose NaN equality differs from the platform comparer.
+    let private keyIndex equal =
+        let positions = System.Collections.Generic.Dictionary<MapKey,int>()
+        let other = ResizeArray<Value * int>()
+        fun key next ->
+            match key with
+            | VString _ | VInt _ | VBounded _ | VBool _ ->
+                let scalar = mapKey key
+                match positions.TryGetValue scalar with
+                | true,index -> index
+                | _ -> positions.Add(scalar,next); next
+            | _ ->
+                match other |> Seq.tryFind (fun (previous,_) -> equal key previous) with
+                | Some(_,index) -> index
+                | None -> other.Add(key,next); next
+
+    let firstOccurrence equal =
+        let lookup = keyIndex equal
+        let mutable count = 0
+        fun key ->
+            if lookup key count <> count then false
+            else count <- count + 1; true
+
     let private boolValue = function VBool x -> x | _ -> invalidArg "predicate" "Expected bool."
     let private count value =
         if value < 0L || value > int64 System.Int32.MaxValue then invalidArg "count" "Count must be between 0 and 2147483647."
@@ -24,8 +48,42 @@ module internal SupportCollections =
         | VUnit,VUnit -> 0
         | _ -> invalidArg "projection" "List.sortBy requires scalar keys; use List.sortWith for composite keys."
 
-    let invoke equal apply name arguments = execution {
-        let apply2 callback a b = execution { let! next = apply callback a in return! apply next b }
+    // A private snapshot and one scratch buffer preserve the same comparison
+    // order even when a comparer suspends.
+    let private sort comparer (items: 'a array) = execution {
+        let n = items.Length
+        if n < 2 then return items else
+        let mutable input = items
+        let mutable output = Array.zeroCreate n
+        let mutable width = 1
+        while width < n do
+            let mutable start = 0
+            while start < n do
+                let middle = start + min width (n-start)
+                let finish = middle + min width (n-middle)
+                let mutable left = start
+                let mutable right = middle
+                let mutable dest = start
+                while left < middle && right < finish do
+                    let! order = comparer input[left] input[right]
+                    if order <= 0 then
+                        output[dest] <- input[left]
+                        left <- left + 1
+                    else
+                        output[dest] <- input[right]
+                        right <- right + 1
+                    dest <- dest + 1
+                if left < middle then Array.blit input left output dest (middle-left)
+                elif right < finish then Array.blit input right output dest (finish-right)
+                start <- finish
+            let previous = input
+            input <- output
+            output <- previous
+            width <- width + min width (n-width)
+        return input
+    }
+
+    let invoke equal apply apply2 name arguments = execution {
         let apply3 callback a b c = execution { let! next = apply2 callback a b in return! apply next c }
         let predicate callback value = execution { let! result = apply callback value in return boolValue result }
         let rec every callback wanted = function
@@ -40,28 +98,6 @@ module internal SupportCollections =
                 let! keep = predicate callback head
                 if keep then return! span callback (head::acc) tail else return List.rev acc,remaining
               }
-        // Bottom-up stable merge sort avoids recursion proportional to the input length.
-        let sort comparer values =
-            let rec merge left right acc = execution {
-                match left,right with
-                | [],rest | rest,[] -> return List.rev acc @ rest
-                | a::xs,b::ys ->
-                    let! order = comparer a b
-                    if order <= 0 then return! merge xs right (a::acc)
-                    else return! merge left ys (b::acc)
-            }
-            let rec passes runs = execution {
-                match runs with
-                | [] -> return []
-                | [run] -> return run
-                | _ ->
-                    let rec pairs acc = function
-                        | a::b::tail -> execution { let! merged = merge a b [] in return! pairs (merged::acc) tail }
-                        | remaining -> Execution.result (List.rev acc @ remaining)
-                    let! merged = pairs [] runs
-                    return! passes merged
-            }
-            passes (List.map List.singleton values)
         match name,arguments with
         | "List.isEmpty",[VList values] -> return VBool values.IsEmpty
         | "List.forall",[callback;VList values] -> let! result = every callback true values in return VBool result
@@ -106,32 +142,32 @@ module internal SupportCollections =
                 let! result = apply2 callback a b
                 return match result with VInt n -> compare n 0L | _ -> invalidArg "comparer" "Expected int."
             }
-            let! result = sort comparer values
-            return VList result
+            let! result = sort comparer (List.toArray values)
+            return VList(Array.toList result)
         | "List.sortBy",[callback;VList values] ->
-            let! decorated = values |> Execution.map (fun value -> execution {
+            let decorated = Array.zeroCreate values.Length
+            let mutable i = 0
+            for value in values do
                 let! key = apply callback value
                 compareKey key key |> ignore
-                return VTuple[key;value]
-            })
-            let comparer left right =
-                match left,right with VTuple[a;_],VTuple[b;_] -> Execution.result(compareKey a b) | _ -> invalidOp "Expected decorated value."
-            let! result = sort comparer decorated
-            return VList(result |> List.map (function VTuple[_;value] -> value | _ -> invalidOp "Expected decorated value."))
+                decorated[i] <- key,value
+                i <- i + 1
+            let! result = sort (fun (x,_) (y,_) -> Execution.result(compareKey x y)) decorated
+            return VList(List.init result.Length (fun i -> snd result[i]))
         | ("List.distinctBy" | "List.groupBy" | "List.countBy"),[callback;VList values] ->
-            let! groups =
-                values |> Execution.fold (fun groups value -> execution {
-                    let! key = apply callback value
-                    let rec insert = function
-                        | [] -> [key,[value]]
-                        | (existing,items)::tail when equal key existing -> (existing,value::items)::tail
-                        | head::tail -> head::insert tail
-                    return insert groups
-                }) []
-            return VList(groups |> List.map (fun (key,items) ->
+            let lookup = keyIndex equal
+            let groups = ResizeArray<Value * Value list>()
+            for value in values do
+                let! key = apply callback value
+                let index = lookup key groups.Count
+                if index = groups.Count then groups.Add(key,[value])
+                elif name <> "List.distinctBy" then
+                    let original,items = groups.[index]
+                    groups.[index] <- original,value::items
+            return VList(groups |> Seq.map (fun (key,items) ->
                 if name="List.countBy" then VTuple[key;VInt(int64 items.Length)]
                 elif name="List.groupBy" then VTuple[key;VList(List.rev items)]
-                else List.last items))
+                else List.head items) |> Seq.toList)
         | "Map.keys",[VMap values] -> return VList(values |> Map.toList |> List.map (fst >> keyValue))
         | "Map.values",[VMap values] -> return VList(values |> Map.toList |> List.map snd)
         | "Map.toList",[VMap values] -> return VList(values |> Map.toList |> List.map (fun (key,value) -> VTuple[keyValue key;value]))

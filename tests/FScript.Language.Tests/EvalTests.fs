@@ -31,6 +31,23 @@ type EvalTests () =
             ints |> should equal expected
         | _ -> Assert.Fail("Expected int list value")
 
+    [<TestCase("List.length (List.distinct (List.init 10000 (fun i -> i)))",10000L)>]
+    [<TestCase("List.length (List.distinctBy (fun i -> i % 5000) (List.init 10000 (fun i -> i)))",5000L)>]
+    [<TestCase("List.length (List.groupBy (fun i -> i) (List.init 10000 (fun i -> i)))",10000L)>]
+    [<TestCase("List.length (List.countBy (fun i -> i % 5000) (List.init 10000 (fun i -> i)))",5000L)>]
+    member _.``Keyed collections support many different scalar keys`` (source:string,expected:int64) =
+        Helpers.eval source |> assertInt expected
+
+    [<Test>]
+    member _.``Stable merge resumes a suspended list comparator``() =
+        let host = { Permissions = FScript.Language.HostPermissions.All; RootDirectory = System.IO.Directory.GetCurrentDirectory(); DeniedPathGlobs = [] }
+        let source = """let compare x y =
+    Task.await (Task.delay 1)
+    x % 2 - y % 2
+List.sortWith compare [3;2;1;4]"""
+        Helpers.evalWithExterns (Registry.all host) source |> Pretty.valueToString
+        |> should equal "[2;4;3;1]"
+
     [<Test>]
     member _.``Evaluates arithmetic precedence`` () =
         Helpers.eval "1 + 2 * 3" |> assertInt 7L
@@ -717,3 +734,49 @@ unwrap (double (Distance 3.0))
     member _.``Single-case parameters bind a tuple payload whole`` () =
         Helpers.evalToString "type Pair = Pair of (int * int)\nlet read (Pair p) = p\nread (Pair (1, 2))"
         |> should equal "(1, 2)"
+
+    [<Test>]
+    member _.``List checkpoints survive compaction and preserve shared tail offsets`` () =
+        Helpers.eval """let xs = [0..150000]
+let item i = List.tryItem i xs |> Option.defaultValue (-1)
+let ys = List.tail xs
+[item 32; item 64; item 150000; item 131071; xs[131072] |> Option.defaultValue (-1); item 150001; item 4294967296; item (-1); List.length xs; List.length ys; ys[64] |> Option.defaultValue (-1)]"""
+        |> assertListInt [32L;64L;150000L;131071L;131072L;-1L;-1L;-1L;150001L;150000L;65L]
+
+    [<Test>]
+    member _.``Repeated builtin length calls avoid allocating per element per call`` () =
+        let program = Helpers.infer """let xs = [1..4096]
+[1..100] |> List.fold (fun total i -> total + List.length xs) 0"""
+        Eval.evalProgram program |> ignore
+        let before = System.GC.GetAllocatedBytesForCurrentThread()
+        let result = Eval.evalProgram program
+        let allocated = System.GC.GetAllocatedBytesForCurrentThread() - before
+        result |> assertInt 409600L
+        Assert.That(allocated, Is.LessThan(2000000L))
+
+    [<Test>]
+    member _.``Concurrent reads of a shared list produce consistent values`` () =
+        let builtin name = BuiltinFunctions.builtinExterns |> List.find (fun f -> f.Name = name)
+        let item = (builtin "List.tryItem").Impl Unchecked.defaultof<_>
+        let length = (builtin "List.length").Impl Unchecked.defaultof<_>
+        let xs = VList [for i in 0L..9999L -> VInt i]
+        System.Threading.Tasks.Parallel.For(0, 2048, fun i ->
+            let index = int64 ((i * 313) % 10000)
+            match item [VInt index; xs], length [xs] with
+            | VOption(Some(VInt value)), VInt 10000L when value = index -> ()
+            | _ -> failwith "Inconsistent list read")
+        |> ignore
+
+    [<System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)>]
+    static member private IndexedHead() =
+        let item = BuiltinFunctions.builtinExterns |> List.find (fun f -> f.Name = "List.tryItem")
+        let xs = [for i in 0L..100L -> VInt i]
+        for _ in 1..3 do
+            item.Impl Unchecked.defaultof<_> [VInt 80L; VList xs] |> ignore
+        System.WeakReference(xs)
+
+    [<Test>]
+    member _.``List checkpoints do not keep an unreachable head alive`` () =
+        let head = EvalTests.IndexedHead()
+        System.GC.Collect()
+        Assert.That(head.IsAlive, Is.False)

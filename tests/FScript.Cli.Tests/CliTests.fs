@@ -302,7 +302,12 @@ let before = read ()
 alias |> Ref.set [21; 42]
 let words = Ref.create "hello"
 Ref.set "world" words
-(before, read (), Ref.get words)
+let replace () =
+    Ref.set "after" words
+    Ref.get words
+let snapshot = Ref.get words
+let upper = String.toUpper snapshot
+(before, read (), Ref.get words, replace (), upper, String.toUpper snapshot, String.toUpper (Ref.get words))
             """.Trim())
             let output = Path.Combine(folder.FullName, "out")
             let code, _, error = runCli root folder.FullName ["compile"; script; "--target"; target; "--output"; output] None
@@ -321,7 +326,7 @@ Ref.set "world" words
                 proc.Kill(true)
                 Assert.Fail("Compiled reference did not finish.")
             Assert.That(proc.ExitCode, Is.Zero, stderr.GetAwaiter().GetResult())
-            Assert.That(stdout.GetAwaiter().GetResult().Trim(), Is.EqualTo("([], [21;42], \"world\")"))
+            Assert.That(stdout.GetAwaiter().GetResult().Trim(), Is.EqualTo("([], [21;42], \"world\", \"after\", \"WORLD\", \"WORLD\", \"AFTER\")"))
         finally
             try folder.Delete(true) with _ -> ()
 
@@ -1313,6 +1318,16 @@ Ref.set "world" words
             Assert.That(output, Is.Empty)
             Assert.That(error, Is.Empty)
         finally File.Delete script
+
+    [<TestCase("batch-pricing.fss", "([12;3;10], [228;87;190], 505)")>]
+    [<TestCase("patterns-and-collections.fss", "scores without b = map { \"a\" => 1 }")>]
+    member _.``Tutorial samples produce their documented results`` (name: string, expected: string) =
+        let repo = findRepoRoot ()
+        let script = Path.Combine(repo, "samples", name)
+        let arguments = if name = "batch-pricing.fss" then ["--no-config"; "--no-default-externs"; script] else ["--no-result"; script]
+        let code, output, error = runCli repo repo arguments None
+        Assert.That(code, Is.Zero, error)
+        Assert.That(output.Trim().Split('\n') |> Array.last, Is.EqualTo(expected))
 
     [<TestCase("unsafe-shared.fss", true, true)>]
     [<TestCase("hidden-state.fss", false, true)>]

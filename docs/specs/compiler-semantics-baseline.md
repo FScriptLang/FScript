@@ -4,6 +4,20 @@
 
 This document records the behavior that the typed IR, LIR interpreter, and compiled backends must preserve. The current type inference and evaluator are the reference until cross-runtime conformance replaces that dependency.
 
+## Evaluation order during temporary elimination
+
+Inlining can expose effectful calls between operands. Removing a temporary must preserve the order of those calls. For example, a `Ref.get` before an inlined `Ref.set` must observe the original value. Pure temporary elimination may reuse values across the same expression when dependencies permit it.
+
+Repeated numeric formatting and string normalization of the same immutable binding can be shared across effects. This permission never extends to the operation that obtained the value. In particular a fresh reference read or unmarked host call must still execute. A shared calculation from a pure conditional arm can run after the condition and before arm selection if the following expression demands it on every path. Conditional uses alone do not establish demand.
+
+## Eager list operations
+
+A compiled length or emptiness check may bypass size-preserving list operations when doing so preserves source evaluation and all observable behavior. A fused search must return the same mapped value as the eager pipeline. Skipping later callback invocations requires proof that they are pure and total, including any external calls and captured dependencies. Unknown callbacks, reference reads, effects and possible failures retain eager ordering. An explicit provider purity contract does not cover evaluation of its arguments.
+
+A calculation moved outside a traversal must be pure, total and independent of the current element and accumulator. Its result belongs to that invocation. Moving a calculation must preserve empty-input results, guarded failures and observable callback order.
+
+A direct range fold evaluates the bounds and initial accumulator once in source order, processes both endpoints inclusively and stops before stepping beyond the final endpoint. This applies in either direction and at both signed integer limits.
+
 ## Frontend and execution
 
 - Includes are resolved into one flattened program before inference. Alias-qualified declarations are rewritten by the include resolver; unresolved `SImport` nodes are rejected by inference.

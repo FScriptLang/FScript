@@ -298,6 +298,26 @@ let valueOr<'err, 'ok> (fallback: 'ok) (result: Outcome<Box<'ok>, 'err>) : 'ok =
         let value = (typ.GetMethod("Run") |> nonNull).Invoke(null,[||])
         Assert.That(value, Is.EqualTo(true))
 
+    [<TestCase(true)>]
+    [<TestCase(false)>]
+    member _.``Specialized list operations preserve order, list tails and structural equality`` (assemblyTarget:bool) =
+        let source = """let xs = List.tail [0;3;4;1;2]
+let key x = x % 2
+let labels = ["b";"a";"b"]
+let pairs = List.zip xs xs
+let sorted = List.sortWith (fun x y -> key x - key y) xs
+let checked = List.forall (fun n -> if n = 1 then raise "late" else n < 4) xs
+let nan = 0.0 / 0.0
+(List.distinctBy key xs, List.groupBy key xs, List.countBy (fun x -> x) labels, List.distinct labels, List.contains 3 xs, List.length (List.distinct [nan;nan]), List.distinct [(1,2);(1,2)], List.indexed xs, List.unzip pairs, sorted, checked, List.scan (fun acc n -> acc+n) 0 xs)"""
+        let program = Harness.compile source
+        let actual =
+            if assemblyTarget then Harness.execute program
+            else
+                let typ = (Harness.csharpAssembly [] program).GetType("Generated.Program") |> nonNull
+                let result = (typ.GetMethod("Run") |> nonNull).Invoke(null, [||])
+                ((typ.GetMethod("FormatResult") |> nonNull).Invoke(null, [|result|]) |> nonNull) :?> string
+        Assert.That(actual, Is.EqualTo(Harness.legacy source))
+
     [<Test>]
     member _.``Expanded library compiles to standalone CSharp`` () =
         let cases=FScript.Tests.SupportLibraryCases.core @ FScript.Tests.SupportLibraryCases.runtime
@@ -358,7 +378,7 @@ let valueOr<'err, 'ok> (fallback: 'ok) (result: Outcome<Box<'ok>, 'err>) : 'ok =
     member _.``CSharp and assembly backends share only declared pure FFI evaluations`` (assemblyTarget: bool, isPure: bool) =
         let external: CompilerExtern={Name="Host.calculate";Scheme=Forall([],TFun(TInt,TInt));Arity=1;Kind=UnsupportedHostExtern}
         let contracts=if isPure then {PurityContracts.empty with PureFunctions=Set.singleton external.Name} else PurityContracts.empty
-        let source="(Host.calculate 7,Host.calculate 7)"
+        let source="(Host.calculate 7,Host.calculate 7,[1;2;3] |> List.map (fun x -> Host.calculate x) |> List.length)"
         let program=match Compiler.compileWithPurity contracts {Program=Parser.parseProgram source;Externs=[external]} with Ok p -> p.Lir | Error errors -> failwith (string errors)
         let native=typeof<ProviderFixture.CseProbe>
         let program=ClrBindings.bindMethod external.Name (native.GetMethod("Calculate") |> nonNull) program
@@ -372,8 +392,8 @@ let valueOr<'err, 'ok> (fallback: 'ok) (result: Outcome<Box<'ok>, 'err>) : 'ok =
         let typ=assembly.GetType("Generated.Program") |> nonNull
         let result=(typ.GetMethod("Run") |> nonNull).Invoke(null,[||])
         let formatted=(typ.GetMethod("FormatResult") |> nonNull).Invoke(null,[|result|])
-        Assert.That(formatted,Is.EqualTo(box "(8, 8)"))
-        Assert.That(ProviderFixture.CseProbe.Calls,Is.EqualTo(if isPure then 1 else 2))
+        Assert.That(formatted,Is.EqualTo(box "(8, 8, 3)"))
+        Assert.That(ProviderFixture.CseProbe.Calls,Is.EqualTo(if isPure then 1 else 5))
 
     [<Test>]
     member _.``A pure external type does not imply a pure constructor`` () =
@@ -969,6 +989,172 @@ let readString json : string option = Json.deserialize json
     member _.``Fused collection loops preserve endpoints order empty and escaping inputs`` (source: string) =
         Assert.That(Harness.execute (Harness.compile source),Is.EqualTo(Harness.legacy source))
 
+    [<TestCase("[1;2;3] |> List.map (fun x -> x+1) |> List.filter (fun x -> x>2) |> List.tryHead")>]
+    [<TestCase("[1;2] |> List.filter (fun x -> x>5) |> List.tryHead")>]
+    [<TestCase("[1..8] |> List.fold (fun s x -> s+x) 0")>]
+    [<TestCase("List.fold (fun s x -> s*10+x) 0 [4..1]")>]
+    [<TestCase("[42..42] |> List.fold (fun s x -> s+x) 1")>]
+    [<TestCase("[1..8] |> List.map (fun x -> x+1) |> List.filter (fun x -> x%2=0) |> List.tryFind (fun x -> x>3)")>]
+    [<TestCase("[1;2;3] |> List.filter (fun x -> x>5) |> List.tryFind (fun x -> true)")>]
+    [<TestCase("[] |> List.map (fun (x:int) -> x+1) |> List.forall (fun x -> x>42)")>]
+    [<TestCase("[4..1] |> List.filter (fun x -> x>1) |> List.forall (fun x -> x>2)")>]
+    [<TestCase("[3;1;2] |> List.rev |> List.rev |> List.fold (fun s x -> s*10+x) 0")>]
+    [<TestCase("[4;1;3] |> List.filter (fun x -> x=1) |> List.isEmpty")>]
+    [<TestCase("[3..1] |> List.filter (fun x -> x>5) |> List.isEmpty")>]
+    [<TestCase("[3..1] |> List.map (fun x -> x+2) |> List.exists (fun x -> x=3)")>]
+    [<TestCase("let f limit xs = xs |> List.map (fun x -> x+limit) |> List.tryFind (fun x -> x>limit)\nf 5 [0;2;3]")>]
+    [<TestCase("let f xs = xs |> List.filter (fun x -> x>1) |> List.length\nf [1;2;3;0]")>]
+    [<TestCase("let f xs = xs |> List.mapi (fun i x -> (i,x)) |> List.indexed |> List.length\nf [1;2;3]")>]
+    member _.``List observer fusion preserves source semantics`` (source: string) =
+        Assert.That(Harness.execute (Harness.compile source), Is.EqualTo(Harness.legacy source))
+
+    [<TestCase("List.tryHead")>]
+    [<TestCase("List.exists (fun x -> x=1)")>]
+    [<TestCase("List.forall (fun x -> x>1)")>]
+    [<TestCase("List.tryFind (fun x -> x=1)")>]
+    [<TestCase("List.length")>]
+    [<TestCase("List.isEmpty")>]
+    member _.``List observers cannot skip a late mapper failure`` (observer: string) =
+        let source="[1;2] |> List.map (fun x -> if x=2 then raise \"late\" else x) |> "+observer
+        let error=Assert.Throws<TargetInvocationException>(fun () -> Harness.execute (Harness.compile source) |> ignore) |> nonNull
+        Assert.That((nonNull error.InnerException).Message, Does.Contain("late"))
+
+    [<Test>]
+    member _.``CSharp list observers specialize generic pipelines and remove size preserving producers`` () =
+        let source = "let f xs = xs |> List.mapi (fun i x -> (i,x)) |> List.indexed |> List.rev |> List.length\n(f [1;2;3],f [true])"
+        let program = Harness.compile source
+        let files = CSharpBackend.generate {Namespace="Generated";ClassName="Program";References=[]} program
+        let code = match files with Ok files -> (files |> List.find (fun file -> file.RelativePath="Program.cs")).Content | Error errors -> failwith (string errors)
+        Assert.That(code,Does.Not.Contain(".Reverse()"))
+        Assert.That(code,Does.Not.Contain(".Select((item, index)"))
+        let typ = (Harness.csharpAssembly [] program).GetType("Generated.Program") |> nonNull
+        let result = (typ.GetMethod("Run") |> nonNull).Invoke(null,[||])
+        Assert.That((typ.GetMethod("FormatResult") |> nonNull).Invoke(null,[|result|]),Is.EqualTo(box "(3, 1)"))
+
+    [<Test>]
+    member _.``Range bounds seed and list observer callbacks retain effects`` () =
+        let source = """let mark n =
+    Console.writeLine $"{n}"
+    n
+let sum = [mark 3..mark 1] |> List.fold (fun s x -> s+x) (mark 0)
+let hit = [1;2;3] |> List.map mark |> List.exists (fun x -> x=1)
+let size = [4;5] |> List.mapi (fun i x -> mark x) |> List.length
+(sum,hit,size)"""
+        let capture action =
+            let previous=Console.Out
+            use output=new StringWriter()
+            try Console.SetOut output;let result=action () in result,output.ToString()
+            finally Console.SetOut previous
+        Assert.That(capture (fun () -> Harness.execute (Harness.compile source)), Is.EqualTo(capture (fun () -> Harness.legacy source)))
+
+    [<TestCase("[1..n] |> List.fold (fun s x -> s+x+String.length (Int.toString n)) 0", 50055000L)>]
+    [<TestCase("[1..n] |> List.map (fun x -> x+String.length (Int.toString n)) |> List.fold (fun s x -> s+x) 0", 50055000L)>]
+    [<TestCase("[1..n] |> List.fold (fun s x -> s+x+String.length (String.toLower token)) 0", 50085000L)>]
+    member _.``Invariant formatting is allocated once per range traversal`` (body: string,expected: int64) =
+        let source = "[<export>] let compute (n:int) =\n    let token = $\"ABC{n}\"\n    "+body
+        let assembly=IL.load source
+        let run=((assembly.GetType("Generated.Program") |> nonNull).GetProperty("v_compute") |> nonNull).GetValue(null) |> nonNull :?> Func<int64,int64>
+        for _ in 1..10 do run.Invoke 10000L |> ignore
+        let before=GC.GetAllocatedBytesForCurrentThread()
+        let result=run.Invoke 10000L
+        let allocated=GC.GetAllocatedBytesForCurrentThread()-before
+        Assert.That(result,Is.EqualTo(expected))
+        Assert.That(allocated,Is.LessThan(512L))
+
+    [<Test>]
+    member _.``Invariant list folds capture the current invocation and preserve empty seeds`` () =
+        let source = """[<export>] let compute (xs:int list) =
+    let size = List.length xs
+    xs |> List.fold (fun s x -> s+x+String.length (Int.toString size)) 7"""
+        let assembly=IL.load source
+        let run=((assembly.GetType("Generated.Program") |> nonNull).GetProperty("v_compute") |> nonNull).GetValue(null) |> nonNull :?> Func<int64[],int64>
+        Assert.That(run.Invoke [||],Is.EqualTo(7L))
+        let input=Array.create 10000 1L
+        let before=GC.GetAllocatedBytesForCurrentThread()
+        let result=run.Invoke input
+        let allocated=GC.GetAllocatedBytesForCurrentThread()-before
+        Assert.That(result,Is.EqualTo(60007L))
+        Assert.That(allocated,Is.LessThan(512L))
+        Assert.That(run.Invoke [|10L|],Is.EqualTo(18L))
+
+    [<Test>]
+    member _.``Materialized callbacks share one normalized prefix across stages`` () =
+        let source = """let process (prefix:string) (values:int list) =
+    values
+    |> List.map (fun x -> $"{String.toLower prefix}-{x}")
+    |> List.filter (fun x -> String.contains (String.toLower prefix) x)
+[<export>] let compute (prefix:string) = process prefix [1..256]
+[<export>] let manual (prefix:string) =
+    let token = String.toLower prefix
+    [1..256] |> List.map (fun x -> $"{token}-{x}") |> List.filter (fun x -> String.contains token x)"""
+        let typ=(IL.load source).GetType("Generated.Program") |> nonNull
+        let get name=(typ.GetProperty(name) |> nonNull).GetValue(null) |> nonNull :?> Func<string,string[]>
+        let run,manual=get "v_compute",get "v_manual"
+        let measure (f:Func<string,string[]>) =
+            let before=GC.GetAllocatedBytesForCurrentThread()
+            let result=f.Invoke "GROUP"
+            let bytes=GC.GetAllocatedBytesForCurrentThread()-before
+            result,bytes
+        for _ in 1..5 do measure run |> ignore;measure manual |> ignore
+        let expected,baseline=measure manual
+        let actual,allocated=measure run
+        Assert.That(actual,Is.EqualTo(expected))
+        Assert.That(allocated,Is.LessThanOrEqualTo(baseline))
+        Assert.That((run.Invoke "NEW").[0],Is.EqualTo("new-1"))
+
+    [<TestCase("let f (s:string) = [1;2] |> List.map (fun x -> if x=2 then String.length (String.trim s) else x)\nf \" abc \"")>]
+    [<TestCase("let f (s:string) = [1;2] |> List.map (fun x -> $\"{String.toLower s}-{x}\") |> List.filter (fun y -> String.contains (String.toLower s) y)\n(f \"A\",f \"B\")")>]
+    [<TestCase("let f (token:string) (xs:int list) = xs |> List.map (fun x -> $\"{String.toUpper token}-{x}\")\nf \"abc\" [1;2]")>]
+    [<TestCase("let f (n:int) = [1..4] |> List.filter (fun x -> x>String.length (Int.toString n))\n(f 1,f 1000)")>]
+    [<TestCase("let f (n:int) = [1..4] |> List.map (fun x -> x+String.length (Int.toString n))\n(f 1,f 1000)")>]
+    [<TestCase("let f (s:string) =\n    let x = String.toLower s\n    let s = String.trim s\n    (x,String.toLower s)\nf \" AbC \"")>]
+    [<TestCase("let f (n:int) =\n    let s = Int.toString n\n    let x = if n>0 then String.length (String.trim s) else 0\n    x+String.length (String.trim s)\n(f 12,f 0)")>]
+    [<TestCase("let f (n:int) =\n    let mapper x = x+String.length (Int.toString n)\n    (List.map mapper [1;2],List.map mapper [3],mapper 4)\nf 42")>]
+    member _.``Shared scalar calls preserve lexical scope and list results`` (source: string) =
+        Assert.That(Harness.execute (Harness.compile source), Is.EqualTo(Harness.legacy source))
+
+    [<Test>]
+    member _.``Invariant search normalizes the captured needle once`` () =
+        let source = """[<export>] let compute (xs:string list) =
+    let token = $"ABC{List.length xs}"
+    xs |> List.exists (fun x -> String.contains (String.toLower token) x)"""
+        let assembly=IL.load source
+        let run=((assembly.GetType("Generated.Program") |> nonNull).GetProperty("v_compute") |> nonNull).GetValue(null) |> nonNull :?> Func<string[],bool>
+        Assert.That(run.Invoke [||],Is.False)
+        let input=Array.create 10000 "other"
+        input.[9999] <- "prefix abc10000"
+        let before=GC.GetAllocatedBytesForCurrentThread()
+        let result=run.Invoke input
+        let allocated=GC.GetAllocatedBytesForCurrentThread()-before
+        Assert.That(result,Is.True)
+        Assert.That(allocated,Is.LessThan(512L))
+
+    [<TestCase("[9..11] |> List.fold (fun s x -> s+String.length (Int.toString x)) 0")>]
+    [<TestCase("[1..12] |> List.fold (fun s x -> s+String.length (Int.toString s)) 8")>]
+    [<TestCase("let width n = [1..n] |> List.fold (fun s x -> s+String.length (Int.toString n)+String.length (Int.toString x)) 0\n(width 3,width 11)")>]
+    [<TestCase("let f (xs:int list) d = xs |> List.fold (fun s x -> s+String.length (Int.toString (x/d))) 0\nf [] 0")>]
+    [<TestCase("let f n = [1..n] |> List.fold (fun s x -> if x>n then s+String.length (Int.toString (n/0)) else s+x) 0\nf 5")>]
+    member _.``Invariant analysis preserves varying values and guarded failures`` (source: string) =
+        Assert.That(Harness.execute (Harness.compile source), Is.EqualTo(Harness.legacy source))
+
+    [<Test>]
+    member _.``List observer loops allocate no intermediate buffers`` () =
+        let source = """[<export>] let compute (xs:int list) =
+    let size = xs |> List.map (fun x -> x+1) |> List.rev |> List.rev |> List.length
+    let count = xs |> List.filter (fun x -> x%2=0) |> List.length
+    let hit = xs |> List.map (fun x -> x+1) |> List.exists (fun x -> x>10)
+    let sum = [1..size] |> List.fold (fun s x -> s+x) 0
+    if hit then sum+count else 0"""
+        let assembly=IL.load source
+        let run=((assembly.GetType("Generated.Program") |> nonNull).GetProperty("v_compute") |> nonNull).GetValue(null) |> nonNull :?> Func<int64[],int64>
+        let input = [|1L..10000L|]
+        for _ in 1..10 do run.Invoke input |> ignore
+        let before=GC.GetAllocatedBytesForCurrentThread()
+        let result=run.Invoke input
+        let allocated=GC.GetAllocatedBytesForCurrentThread()-before
+        Assert.That(result,Is.EqualTo(50010000L))
+        Assert.That(allocated,Is.Zero)
+
     [<Test>]
     member _.``Possible map failure remains ahead of downstream effects`` () =
         let source="let mapped x=if x=2 then raise \"map failed\" else x\nlet folded total x=\n    Console.writeLine \"folded\"\n    total+x\n[1;2] |> List.map mapped |> List.fold folded 0"
@@ -986,6 +1172,8 @@ let readString json : string option = Json.deserialize json
     member _.``Fused ranges terminate at integer limits without increment overflow`` (range: string, expected: string) =
         let source=range+" |> List.map (fun x -> x%10) |> List.fold (fun sum x -> sum+x) 0"
         Assert.That(Harness.execute (Harness.compile source),Is.EqualTo(expected))
+        let direct=range+" |> List.fold (fun sum x -> sum+(x%10)) 0"
+        Assert.That(Harness.execute (Harness.compile direct),Is.EqualTo(expected))
 
     [<Test>]
     member _.``Local tuple construction and projection leave no carrier type`` () =

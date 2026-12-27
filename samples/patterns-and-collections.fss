@@ -18,10 +18,5 @@ match doubled with
 | [] -> Console.writeLine "empty"
 
 let scores = { ["a"] = 1; ["b"] = 2 }
-let remove k m =
-    match m with
-    | { [key] = _; ..rest } when key = k -> rest
-    | _ -> m
-
-let removedB = remove "b" scores
+let removedB = scores |> Map.remove "b"
 Console.writeLine $"scores without b = {removedB}"

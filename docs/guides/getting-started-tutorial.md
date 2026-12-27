@@ -1,106 +1,48 @@
 # FScript Getting Started Tutorial
 
 ## Goal
-This tutorial helps you go from zero to writing useful FScript scripts.
 
-You will learn:
-- how to run a script,
-- how to model data with records/lists/maps/options/unions,
-- how to use pattern matching,
-- how to split scripts with `import`,
-- how to expose host-callable functions with `[<export>] let`.
+Write a script, read the type checker's feedback, transform data with the standard library. Later sections cover modules and embedding. You can run the examples separately unless a section names several files.
 
 ## Get FScript
 
-### Install with Homebrew
-```bash
-brew install magnusopera/tap/fscript
-```
-
-Then run scripts with:
-
-```bash
-fscript your-script.fss
-```
-
-Pass script arguments after `--`:
-
-```bash
-fscript your-script.fss -- arg1 arg2
-```
-
-You can also run from stdin, show version, or start REPL:
-
-```bash
-cat your-script.fss | fscript -r .
-fscript version
-fscript
-```
-
-Try REPL right after install:
-
-```bash
-fscript
-```
+Install the released CLI with the .NET 11 SDK using `dotnet tool install --global MagnusOpera.FScript`, or on macOS with `brew install magnusopera/tap/fscript`. Run `fscript version` to check the installation. The released tool can lag behind this checkout.
 
 ### Build from source
-```bash
-git clone https://github.com/FScriptLang/FScript.git
-cd FScript
-make build
+
+From the `FScript` root, use the .NET 11 SDK to run the batch pricing sample.
+
+```sh
+dotnet run --project src/FScript -- samples/batch-pricing.fss
 ```
 
-Then run scripts with:
-
-```bash
-dotnet run --project src/FScript -- your-script.fss
-```
-
-And the same extra CLI modes:
-
-```bash
-cat your-script.fss | dotnet run --project src/FScript -- -r .
-cat your-script.fss | dotnet run --project src/FScript -- -r . -- arg1 arg2
-dotnet run --project src/FScript -- version
-dotnet run --project src/FScript --
-```
-
-Quick REPL check after local build:
-
-```bash
-dotnet run --project src/FScript --
-```
-
-For REPL-specific behavior (multiline submission, retained state, exit controls), see [`docs/guides/repl.md`](./repl.md).
+You should see `([12;3;10], [228;87;190], 505)`. Replace `fscript` in the commands below with `dotnet run --project src/FScript --` to run that checkout. For container builds see [Terrabuild](terrabuild.md).
 
 ## 1. Run your first script
-Create `hello.fss`:
+
+Save this in `pricing.fss`.
 
 ```fsharp
-let name = "FScript"
+let quote seats =
+  let price = if seats >= 10 then 19 else 29
+  seats * price
+
+quote 12
+```
+
+Run `fscript pricing.fss`. The last expression calls `quote` and the interpreter prints `228`. Change the input to `3` for `87`. Try `quote "three"` to see a type error before execution. Restore a number before continuing.
+
+No permission is needed to display the final value. Examples that explicitly call `Console.writeLine` need `IO`. Save this one as `hello.fss`.
+
+```fsharp
+let name = Env.Arguments |> List.tryHead |> Option.defaultValue "world"
 Console.writeLine $"Hello {name}"
 ```
 
-Run it:
-
-```bash
-fscript hello.fss
-```
-
-CLI-injected environment metadata is available in scripts:
-
-```fsharp
-match Env.ScriptName with
-| Some name -> Console.writeLine name
-| None -> Console.writeLine "stdin"
-
-for arg in Env.Arguments do
-  Console.writeLine arg
-```
+Run `fscript --permissions IO --no-result hello.fss -- Ada`. The separator `--` sends `Ada` to the script. `--no-result` suppresses the final `()`, so you see just `Hello Ada`. For interactive exploration run `fscript` with no arguments. See the [REPL guide](repl.md).
 
 ## 2. Bindings and expressions
-FScript is expression-first and immutable.
-FScript is also indentation-based: layout defines blocks.
+The last expression gives a block its result. Indentation defines the block. An ordinary `let` binding keeps its value.
 
 ```fsharp
 let a = 40
@@ -157,7 +99,7 @@ let nothing = ()              // unit
 
 FScript provides expression-based control flow:
 - `if ... then ... elif ... else ...`
-- `for ... in ... do ...`
+- `for ... in ... do ...` over a list
 - `match ... with ...`
 
 ### if / elif / else
@@ -246,11 +188,7 @@ Console.writeLine $"{first}"
 type Result =
   | Ok of string
   | Error of string
-```
 
-Usage:
-
-```fsharp
 let success = Ok "done"
 let failure = Error "failed"
 ```
@@ -291,14 +229,15 @@ let cityLabel address =
 
 ### Map
 ```fsharp
-let removeKey key values =
-  match values with
-  | { [current] = _; ..tail } when current = key -> tail
-  | _ -> values
+let scores = { ["a"] = 1; ["b"] = 2 }
+match scores with
+| { ["b"] = value; ..rest } -> (Some value, rest)
+| _ -> (None, scores)
 ```
 
 ### Discriminated union
 ```fsharp
+type Result = Ok of string | Error of string
 let statusMessage result =
   match result with
   | Ok value -> $"ok: {value}"
@@ -374,13 +313,18 @@ let rec fib n =
 ## 9. Stdlib
 FScript ships with a preloaded stdlib focused on functional collection workflows.
 
-Common families:
-- `Task.*`
-- `List.*`
-- `Option.*`
-- `Map.*`
+Read `xs |> List.fold add 0` as `List.fold add 0 xs`. The pipe supplies the final argument. In a signature, `'a` stands for one type shared by all its appearances.
 
-Examples:
+| Need | Choose |
+| --- | --- |
+| A transformed sequence | `List.map` |
+| Only successful parses | `List.choose Int.tryParse` |
+| A safe first match | `List.tryFind`, then `match` or `Option.defaultValue` |
+| One accumulated result | `fold` with an explicit initial value |
+| Every intermediate result | `scan`, including the initial value |
+| A keyed lookup | `Map.tryGet` |
+
+Try these together in [batch pricing](../../samples/batch-pricing.fss). For a total alone, `List.fold (fun total n -> total + quote n) 0 seats` avoids storing every price.
 
 ```fsharp
 let values = [1; 2; 3]
@@ -390,9 +334,10 @@ let chosen = Some 42 |> Option.defaultValue 0
 
 let m = { ["a"] = 1; ["b"] = 2 }
 let hasA = m |> Map.containsKey "a"
+(doubled, chosen, hasA) // ([2;4;6], 42, true)
 ```
 
-Concurrent task example:
+Save this concurrent example as `work.fss` and run `fscript --permissions Threading,IO work.fss`.
 
 ```fsharp
 let pending = Task.spawn (fun () -> 40 + 2)
@@ -409,7 +354,8 @@ Full reference:
 - [`docs/specs/stdlib-functions.md`](../specs/stdlib-functions.md)
 
 ## 10. Imports and file modules
-You can split scripts using `import`.
+
+Save both files below, then run `fscript --permissions IO main.fss`. The first line of output should be `42`.
 
 `main.fss`:
 
@@ -431,7 +377,7 @@ Notes:
 
 ## 11. Hosting, exports, and sandboxing (advanced)
 FScript is designed to be embedded.
-At host boundary, scripts can expose explicit entry points while the host controls capabilities and security.
+At the host boundary, scripts can expose explicit entry points while the host controls capabilities and security.
 
 Mark top-level bindings with `[<export>] let` when a host must discover them:
 
@@ -444,9 +390,9 @@ type Command = { Command: string; Arguments: string; ErrorLevel: int }
 let exportedName = nameof dispatch // "dispatch"
 ```
 
-Security/hosting teaser:
-- core FScript evaluation is pure in-memory computation,
-- side effects exist only through host-exposed externs,
+When designing the boundary, remember that
+- a reference cell or a host resource can be shared by several functions,
+- external operations depend on the functions a host exposes,
 - sandboxing is enforced by host decisions (filesystem root, allowed functions, execution controls).
 
 When embedding, keep this mindset:
@@ -457,8 +403,12 @@ When embedding, keep this mindset:
 - see [`docs/specs/external-functions.md`](../specs/external-functions.md) for extern design/registration,
 - see [`docs/specs/sandbox-and-security.md`](../specs/sandbox-and-security.md) for the full security model.
 
+### When performance matters
+
+Use [the interpreter](./repl.md) while experimenting. For repeated work, compare [compiled execution](./compilation.md) on the same inputs. A known `List.fold` can compile to a direct loop. Choose the simplest operation that expresses the intended result, then [measure the optimized code](./compiler-optimizations.md#collections).
+
 ## 12. Next steps
-- Sample scripts:
+- [Sample guide and expected output](../../samples/README.md)
   - [`samples/types-showcase.fss`](../../samples/types-showcase.fss)
   - [`samples/patterns-and-collections.fss`](../../samples/patterns-and-collections.fss)
   - [`samples/quicksort.fss`](../../samples/quicksort.fss)

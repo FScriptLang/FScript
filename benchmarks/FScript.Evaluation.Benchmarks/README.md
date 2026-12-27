@@ -9,6 +9,11 @@ assertions are deliberately excluded from automated tests.
 make benchmark-evaluation iterations=20 size=10000
 ```
 
+The list workloads read each index in order, probe with a stride of 37 via
+`List.tryItem`, request the same length 200 times and consume successive tails.
+Each evaluation constructs a fresh list. Use a smaller size first when comparing
+older engines that may walk the entire list on each call.
+
 For a comparison with a published engine, extract its NuGet package and compile
 this same runner against its `FScript.Language.dll`. Build both runners before
 measuring and run them sequentially, alternating their order across repetitions:

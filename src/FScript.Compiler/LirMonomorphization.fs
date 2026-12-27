@@ -429,6 +429,20 @@ module LirMonomorphization =
                         | Some bindings when bindings |> List.exists (fun (boundType, _) -> boundType = applied) -> applied
                         | Some [ (capturedType, _) ] -> capturedType
                         | _ -> applied
+                    // An observer such as List.length has a closed result even
+                    // when its input is a generic pipeline. Recover the producer
+                    // result from its own signature and the concrete argument.
+                    | Lir.CallClosure(fn,arg) | Lir.TailCallClosure(fn,arg)
+                    | Lir.PipeClosure(arg,fn) | Lir.TailPipeClosure(arg,fn)
+                        when NativeSpecialization.containsVariable applied ->
+                        match fn.Type, resolvedType arg with
+                        | TFun(parameter,result), actual when not (NativeSpecialization.containsVariable actual) ->
+                            match NativeSpecialization.unifyInstantiation parameter actual with
+                            | Ok inferred ->
+                                let output = NativeSpecialization.apply inferred result
+                                if NativeSpecialization.containsVariable output then applied else output
+                            | Error _ -> applied
+                        | _ -> applied
                     | Lir.Cons(_, tail) when NativeSpecialization.containsVariable applied -> resolvedType tail
                     | Lir.List(first :: _) when NativeSpecialization.containsVariable applied -> TList(resolvedType first)
                     | Lir.SomeValue item when NativeSpecialization.containsVariable applied -> TOption(resolvedType item)

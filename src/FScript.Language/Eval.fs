@@ -596,7 +596,7 @@ module Eval =
         let context =
             { Session = runtime.SyncRoot
               IsActive = fun () -> withRuntimeLock runtime (fun () -> runtime.Active.Value)
-              Apply = fun f a -> applyFunctionValue runtime typeDefs span f a |> Execution.run
+              Apply = fun f a -> applyFunctionValueCore false runtime typeDefs span f a |> Execution.run
               SpawnTask = fun thunk -> checkPermissions runtime HostPermissions.Threading; spawnTaskValue runtime typeDefs thunk
               AwaitTask = fun task -> checkPermissions runtime HostPermissions.Threading; awaitTaskValue runtime task
 #if FABLE_COMPILER
@@ -806,7 +806,10 @@ module Eval =
             return! applyFunctionValue runtime typeDefs span partial b
     }
 
-    and private applyFunctionValue (runtime: RuntimeState) (typeDefs: Map<string, Type>) (span: Span) (fnValue: Value) (argValue: Value) : Execution<Value> = execution {
+    and private applyFunctionValue runtime typeDefs span fn arg =
+        applyFunctionValueCore true runtime typeDefs span fn arg
+
+    and private applyFunctionValueCore fromScript (runtime: RuntimeState) (typeDefs: Map<string, Type>) (span: Span) (fnValue: Value) (argValue: Value) : Execution<Value> = execution {
         checkRuntime runtime
         match fnValue with
         | VClosure(argName, annotatedBody, closureEnv) ->
@@ -838,7 +841,11 @@ module Eval =
                 raise (EvalException { Message = "Json.deserialize requires a concrete target type"; Span = span })
             let arguments = argValue :: args
             if arguments.Length = ext.Arity then
-                return! invokeExternal runtime typeDefs span ext (List.rev arguments)
+                // Host callbacks and replacement descriptors still cross the validation boundary.
+                if fromScript && BuiltinFunctions.isCanonical ext then
+                    return! invokeExternalUnchecked runtime typeDefs span ext (List.rev arguments)
+                else
+                    return! invokeExternal runtime typeDefs span ext (List.rev arguments)
             elif arguments.Length < ext.Arity then return VExternal(ext, arguments)
             else return raise (EvalException { Message = $"External function '{ext.Name}' received too many arguments"; Span = span })
         | _ -> return raise (EvalException { Message = "Attempted to apply non-function"; Span = span })
@@ -1119,9 +1126,7 @@ module Eval =
             let! key = evalExpr runtime typeDefs env keyExpr
             match targetValue, key with
             | VList values, VInt index ->
-                let rec find items current =
-                    match items with [] -> None | head :: tail -> if current = index then Some head else find tail (current + 1L)
-                return VOption(if index < 0L then None else find values 0L)
+                return VOption(ListAccess.tryItem index values)
             | VMap values, (VString _ | VInt _ | VBounded _ | VBool _ | VUnionCase(_, _, None)) -> return VOption(values.TryFind(valueToMapKey span key))
             | VMap _, _ -> return raise (EvalException { Message = "Map index key must be string, int, bool, or a payload-free union case"; Span = span })
             | VList _, _ -> return raise (EvalException { Message = "List index must be int"; Span = span })

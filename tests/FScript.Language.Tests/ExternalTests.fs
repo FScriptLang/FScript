@@ -58,3 +58,29 @@ type ExternalTests () =
         Helpers.evalWithExterns [probe] "toUpper \"a\"" |> ignore
         let verify () = Assert.Throws<EvalException>(System.Action check) |> ignore
         System.Threading.Tasks.Task.Run(System.Action verify).GetAwaiter().GetResult()
+
+    [<Test>]
+    member _.``Host application of a builtin still checks heterogeneous list arguments`` () =
+        let length = BuiltinFunctions.builtinExterns |> List.find (fun f -> f.Name = "List.length")
+        let probe =
+            { length with Name = "probe"
+                          Scheme = Forall([], TFun(TInt, TInt))
+                          Impl = fun context _ ->
+                              context.Apply (VExternal(length, [])) (VList [VInt 1L; VBool false]) }
+        try
+            Helpers.evalWithExterns [probe] "probe 0" |> ignore
+            Assert.Fail("Invalid host argument accepted")
+        with EvalException error -> Assert.That(error.Message, Does.Contain("Invalid argument for 'List.length'"))
+
+    [<Test>]
+    member _.``A copy of a builtin returned by a host still validates its result`` () =
+        let length = BuiltinFunctions.builtinExterns |> List.find (fun f -> f.Name = "List.length")
+        let impostor = { length with Impl = fun _ _ -> VBool false }
+        let factory =
+            { length with Name = "factory"
+                          Scheme = Forall([], TFun(TInt, TFun(TList TInt, TInt)))
+                          Impl = fun _ _ -> VExternal(impostor, []) }
+        try
+            Helpers.evalWithExterns [factory] "factory 0 [1;2]" |> ignore
+            Assert.Fail("Invalid host result accepted")
+        with EvalException error -> Assert.That(error.Message, Does.Contain("Invalid result for 'List.length'"))

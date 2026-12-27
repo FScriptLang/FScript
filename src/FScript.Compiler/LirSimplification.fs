@@ -69,10 +69,54 @@ module LirSimplification =
             | None -> value
         | _ -> value
 
+    /// Recognize saturated calls without changing operand evaluation order.
+    let application (value: Lir.Expression) =
+        let rec loop (fn: Lir.Expression) args =
+            match fn.Node with
+            | Lir.CallClosure(f,x) | Lir.TailCallClosure(f,x)
+            | Lir.PipeClosure(x,f) | Lir.TailPipeClosure(x,f) -> loop f (x::args)
+            | _ -> fn,args
+        loop value []
+
+    // Rewrite only the list argument of a known observer. In particular,
+    // a double reversal passed to a host must still produce its own buffer.
+    let listObserverSimplifier (program: Lir.Program) (effect: Lir.Expression -> Effect) =
+        let intrinsics =
+            program.Declarations
+            |> List.choose (fun declaration ->
+                match declaration.Value.Node with
+                | Lir.Intrinsic name -> Some(declaration.Id,name)
+                | _ -> None)
+            |> Map.ofList
+        let intrinsic (fn: Lir.Expression) =
+            match fn.Node with
+            | Lir.Intrinsic name -> Some name
+            | Lir.Load id -> Map.tryFind id intrinsics
+            | _ -> None
+        let rec sameSize (source: Lir.Expression) =
+            let producer,inputs = application source
+            match intrinsic producer,inputs with
+            | Some ("List.rev" | "List.indexed"),[input] -> sameSize input
+            | Some ("List.map" | "List.mapi"),[_;input] when effect source = Pure -> sameSize input
+            | _ -> source
+        fun (value: Lir.Expression) ->
+            match value.Node with
+            | Lir.CallClosure(fn,source) | Lir.TailCallClosure(fn,source)
+            | Lir.PipeClosure(source,fn) | Lir.TailPipeClosure(source,fn) ->
+                match intrinsic fn with
+                | Some ("List.length" | "List.isEmpty" as name) ->
+                    let input = sameSize source
+                    if obj.ReferenceEquals(input,source) then value else
+                    let observer = {fn with Type=TFun(input.Type,value.Type); Node=Lir.Intrinsic name}
+                    {value with Node=Lir.CallClosure(observer,input)}
+                | _ -> value
+            | _ -> value
+
     let optimize (program: Lir.Program) =
         let program = LirAggregateElimination.optimize program
         let functions = program.Functions |> List.map (fun fn -> fn.Id, fn) |> Map.ofList
         let effect = LirEffects.create program
+        let simplifyObserver = listObserverSimplifier program effect
 
         let rec substitute symbol replacement (expression: Lir.Expression) =
             match expression.Node with
@@ -126,7 +170,7 @@ module LirSimplification =
                     substitute id binding body |> recurse
                 | _ -> withNode (Lir.Let(id, name, false, binding, body))
             | _ ->
-                let value = mapExpression recurse expression |> foldPrimitive
+                let value = mapExpression recurse expression |> foldPrimitive |> simplifyObserver
                 match value.Node with
                 | Lir.CallClosure({ Node = Lir.MakeClosure(functionId, _) }, argument)
                 | Lir.PipeClosure(argument, { Node = Lir.MakeClosure(functionId, _) })
