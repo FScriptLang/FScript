@@ -5,8 +5,11 @@ open System.IO
 open Tomlyn
 open Tomlyn.Model
 
-/// A NuGet extension package; omitted versions resolve to the latest stable release.
-type ExtensionPackage = { Name: string; Version: string option }
+[<RequireQualifiedAccess>]
+type PackageMode = Provider | Library
+
+/// A NuGet package; omitted versions resolve to the latest stable release.
+type ExtensionPackage = { Name: string; Version: string option; Mode: PackageMode }
 
 /// Compile-only defaults; parsing these never runs a compiler or loads providers.
 type CompileConfiguration =
@@ -145,7 +148,7 @@ module EnvironmentConfiguration =
                     let seen = Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase)
                     entries |> Seq.map (fun entry ->
                         for key in entry.Keys do
-                            if key <> "name" && key <> "version" then invalid entry key $"runtime.packages.{key}" "Unknown package property."
+                            if key <> "name" && key <> "version" && key <> "mode" then invalid entry key $"runtime.packages.{key}" "Unknown package property."
                         let name =
                             match entry.TryGetValue "name" with
                             | true, (:? string as value) when NuGet.Packaging.PackageIdValidator.IsValidPackageId value -> value
@@ -159,7 +162,13 @@ module EnvironmentConfiguration =
                                 if NuGet.Versioning.NuGetVersion.TryParse(value, &parsedVersion) && value.Trim() = value then Some value
                                 else invalid entry "version" "runtime.packages.version" "Expected an exact NuGet version; omit it for latest stable."
                             | _ -> invalid entry "version" "runtime.packages.version" "Expected a version string."
-                        { Name = name; Version = version }) |> Seq.toList |> Some
+                        let mode =
+                            match entry.TryGetValue "mode" with
+                            | false, _ -> PackageMode.Provider
+                            | true, (:? string as value) when value = "provider" -> PackageMode.Provider
+                            | true, (:? string as value) when value = "library" -> PackageMode.Library
+                            | _ -> invalid entry "mode" "runtime.packages.mode" "Expected 'provider' or 'library'."
+                        { Name = name; Version = version; Mode = mode }) |> Seq.toList |> Some
                 | _ -> invalid runtime "packages" "runtime.packages" "Expected an array of package tables ([[runtime.packages]])."
             let compile =
                 match document.TryGetValue "compile" with

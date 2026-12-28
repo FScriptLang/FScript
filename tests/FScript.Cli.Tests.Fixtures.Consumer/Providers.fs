@@ -11,3 +11,7 @@ type ConsumerExternProvider =
         let consume = HostFunctions.create validationTypes "Consumer.readNode" (fun (node: ProviderNode) -> node.Value)
         // The owner registers Node; a consumer declares only its own functions.
         { HostInterop.empty with Functions = [consume] }
+
+type LibraryFactory =
+    static member Create(value: int64) = LibraryItem(value)
+    static member Read(item: LibraryItem) = item.Value

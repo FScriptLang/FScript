@@ -8,6 +8,7 @@ This document describes the concrete syntax accepted by the interpreter and the 
 - Top-level statements are:
   - `import "relative/path/file.fss" as Alias` directives
   - [`import dotnet::System.IO as IO`](./direct-dotnet-interop.md) for trusted .NET scripts
+  - [`import nuget::NodaTime as Time`](./direct-dotnet-interop.md#nuget-libraries) for configured libraries
   - `type` / `type rec` declarations
   - `let` / `let rec` bindings
   - [`use` bindings for disposable .NET objects](direct-dotnet-interop.md#disposable-objects)
@@ -327,7 +328,8 @@ let ops =
 - Imports are top-level only.
 - Imported symbols are available only through the alias selected by the importer.
   - `import "shared/helpers.fss" as Helpers` exposes symbols under `Helpers.*`.
-- Import loading is recursive.
+- `dotnet` and `nuget` are contextual after `import`. All three forms share one file-local alias space. Quoted paths remain file imports.
+- File import loading is recursive.
 - Cycles are fatal and reported as parse errors.
 - File paths in imports must be `.fss`.
 - Import resolution is file-relative:

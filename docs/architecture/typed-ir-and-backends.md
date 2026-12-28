@@ -26,11 +26,20 @@ optional resolver maps alias-qualified annotations to reserved nominal names
 and assigns a unique external binding per constructor or static member use.
 `DotNetImports` in Runtime inspects the active framework's metadata by exact
 type name, caches candidates within one preparation, and builds ordinary
-permission-checked descriptors. There is no assembly scan or method invocation
-during inference. If several signatures remain, a provisional scheme preserves
+permission-checked descriptors. For `nuget::`, a second resolver searches a
+lazy index of exported types from the selected environment's library roots.
+It shares the framework resolver's candidate selection and CLR projection logic.
+Inference does not invoke imported methods. If several signatures remain, a provisional scheme preserves
 common type information. Inference narrows the candidate sets until each use
 has a single signature or no further progress is possible. Only exact
 descriptors enter the final type check and evaluation.
+
+The serializer keeps exact assembly-qualified CLR identities for both import
+schemes. Executable LIR still requires trusted bindings from its host.
+For direct calls with external references, the compiler resolves metadata in
+a temporary load context covering code generation and IL inlining. Explicit
+references take precedence over the CLI's own copies in Roslyn. This allows
+a library version to differ from a compiler dependency.
 
 Generic methods on supported closed types enter discovery as templates.
 Each method type parameter has a distinct variable shared by its occurrences

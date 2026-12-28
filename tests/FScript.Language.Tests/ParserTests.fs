@@ -879,10 +879,21 @@ dotnet :: [2]""" with
         | [SDotNetImport("IO","System.IO",_); SImport("File","dotnet::System.IO",_); SLet _; SExpr(EBinOp("::",_,_,_))] -> ()
         | _ -> Assert.Fail("Unexpected import or cons syntax")
 
+    [<Test>]
+    member _.``NuGet imports are contextual and keep their namespace source`` () =
+        match Helpers.parse """import nuget::Example.Text as Words
+import "nuget::Example.Text" as Local
+let nuget = 1
+nuget :: [2]""" with
+        | [SNuGetImport("Words","Example.Text",_); SImport("Local","nuget::Example.Text",_); SLet _; SExpr(EBinOp("::",_,_,_))] -> ()
+        | _ -> Assert.Fail("Unexpected import or cons syntax")
+
+    [<TestCase("import nuget::Example")>]
+    [<TestCase("import nuget Example as E")>]
     [<TestCase("import dotnet::System")>]
     [<TestCase("import dotnet System as Bcl")>]
     [<TestCase("import dotnet:: as Bcl")>]
-    member _.``Dotnet imports require namespace and alias`` source =
+    member _.``CLR imports require namespace and alias`` source =
         (fun () -> Helpers.parse source |> ignore) |> should throw typeof<ParseException>
 
     [<Test>]

@@ -1,0 +1,5 @@
+import nuget::NodaTime as Time
+
+let christmas = Time.LocalDate 2026 12 25
+let tomorrow = christmas.PlusDays 1
+tomorrow.Day

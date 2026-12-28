@@ -92,7 +92,7 @@ let runCompileCommand (argv: string array) =
                         0
                     settings.ConfigurationPath |> Option.iter (fun path -> report $"Loading configuration {path}...")
                     let loaded = EnvironmentLoader.loadWithInfoAndPermissions HostPermissions.All {settings with Permissions=None} |> function Ok environment -> environment | Error message -> failwith message
-                    let prepared = DotNetImports.prepareFileWithInference FScript.Compiler.Compiler.inferenceRegistration loaded.Registration [] sourceRoot scriptPath
+                    let prepared = DotNetImports.prepareFileWithLibraries loaded.Libraries FScript.Compiler.Compiler.inferenceRegistration loaded.Registration [] sourceRoot scriptPath
                     let sdkReferences = if loaded.ProviderMethods.IsEmpty then [] else [typeof<FScript.Extensibility.ScriptValue>.Assembly.Location; typeof<Microsoft.FSharp.Core.Unit>.Assembly.Location]
                     let references = allOptions "--reference" @ loaded.AssemblyPaths @ sdkReferences |> List.distinct
                     let purity = FScript.Compiler.ClrBindings.providerPurity (loaded.ProviderMethods |> List.map snd)
@@ -242,7 +242,7 @@ let runAnalyzeCommand (argv: string array) =
             let providers = loaded.ProviderMethods |> List.map snd
             let purity = FScript.Compiler.ClrBindings.providerPurity providers
             let prelude = parseEnvironmentPrelude (Some(Path.GetFileName path)) []
-            let prepared = DotNetImports.prepareFile loaded.Registration prelude settings.RootDirectory path
+            let prepared = DotNetImports.prepareFileWithLibraries loaded.Libraries id loaded.Registration prelude settings.RootDirectory path
             let options = TaskSharingContracts.fromProviders providers |> TaskSharingContracts.withRuntime prepared.Registration
             let resolved = TypeInfer.inferResolvedProgramWithRegistrationAndPurity prepared.Registration purity prepared.Program
             TaskSharingAnalysis.analyze prepared.Registration options resolved |> List.iter reportTaskSharingWarning
@@ -252,7 +252,7 @@ let runAnalyzeCommand (argv: string array) =
     | TypeException error -> reportError error.Span error.Message
     | error -> Console.Error.WriteLine(error.Message); 1
 
-let runFile printResult (registration: ExtensionRegistration) (rootDirectory: string) (scriptPath: string) (arguments: string list) =
+let runFile printResult (loaded: LoadedEnvironment) (rootDirectory: string) (scriptPath: string) (arguments: string list) =
     if not (File.Exists scriptPath) then
         Console.Error.WriteLine($"File not found: {scriptPath}")
         1
@@ -262,11 +262,11 @@ let runFile printResult (registration: ExtensionRegistration) (rootDirectory: st
             | "" -> scriptPath
             | value -> value
         let envProgram = parseEnvironmentPrelude (Some scriptName) arguments
-        let prepared = DotNetImports.prepareFile registration envProgram rootDirectory scriptPath
+        let prepared = DotNetImports.prepareFileWithLibraries loaded.Libraries id loaded.Registration envProgram rootDirectory scriptPath
         runTypedProgram printResult prepared.Registration prepared.Program
 
-let runSource printResult (registration: ExtensionRegistration) (_rootDirectory: string) (source: string) (arguments: string list) =
-    let prepared = DotNetImports.prepareSource registration (parseEnvironmentPrelude None arguments) source
+let runSource printResult (loaded: LoadedEnvironment) (_rootDirectory: string) (source: string) (arguments: string list) =
+    let prepared = DotNetImports.prepareSourceWithLibraries loaded.Libraries loaded.Registration (parseEnvironmentPrelude None arguments) source
     runTypedProgram printResult prepared.Registration prepared.Program
 
 let tryGetLastExpressionType (typed: TypeInfer.TypedProgram) =
@@ -470,29 +470,29 @@ let runOrdinaryCommand argv =
             let externsResult =
                 settingsResult
                 |> Result.bind (fun settings ->
-                    EnvironmentLoader.loadWithPermissions HostPermissions.All settings
-                    |> Result.map (fun registration -> settings, registration))
+                    EnvironmentLoader.loadWithInfoAndPermissions HostPermissions.All settings
+                    |> Result.map (fun loaded -> settings, loaded))
 
             try
                 match externsResult with
                 | Error message ->
                     Console.Error.WriteLine(message)
                     1
-                | Ok (settings, registration) ->
+                | Ok (settings, loaded) ->
                     let rootDirectory = settings.RootDirectory
                     let printResult = not (args.Contains <@ No_Result @> || settings.NoResult)
                     match scriptPath with
                     | Some path ->
-                        runFile printResult registration rootDirectory path scriptArguments
+                        runFile printResult loaded rootDirectory path scriptArguments
                     | None when Console.IsInputRedirected ->
                         let source = Console.In.ReadToEnd()
-                        runSource printResult registration rootDirectory source scriptArguments
+                        runSource printResult loaded rootDirectory source scriptArguments
                     | None ->
                         if not scriptArguments.IsEmpty then
                             Console.Error.WriteLine("Script arguments require file or stdin mode. Use 'fscript <script.fss> -- <args...>' or pipe stdin with '--'.")
                             1
                         else
-                            runRepl printResult registration rootDirectory
+                            runRepl printResult loaded.Registration rootDirectory
             with
             | ParseException err ->
                 Console.Error.WriteLine($"Parse error {formatSpan err.Span}: {err.Message}")

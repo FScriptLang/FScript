@@ -635,7 +635,7 @@ module IncludeResolver =
                 SBackendImport(qualifySelfName name, rewriteTypeRef (typeName span) signature, import, span)
             | SExpr expr ->
                 SExpr (rewriteExpr Set.empty expr)
-            | SImport _ | SDotNetImport _ -> failwith "Unexpected unresolved import directive"
+            | SImport _ | SNuGetImport _ | SDotNetImport _ -> failwith "Unexpected unresolved import directive"
         statements |> List.map rewriteStatement
 
     // Flattening loses direct import edges. Retain them only on receiver
@@ -651,7 +651,7 @@ module IncludeResolver =
                 SAttributed(attrs @ List.ofSeq edges, inner, span)
             | other -> other)
 
-    let private splitImports (dotnet: DotNetResolver option) (program: Program) =
+    let private splitImports (dotnet: (DotNetResolver * DotNetResolver option) option) (program: Program) =
         let mutable seenCode = false
         let imports = ResizeArray<string * string * Span>()
         let localCode = ResizeArray<Stmt>()
@@ -671,9 +671,14 @@ module IncludeResolver =
             | SImport(alias, path, span) ->
                 checkAlias alias span
                 imports.Add(alias, path, span)
+            | SNuGetImport(alias, ns, span)
             | SDotNetImport(alias, ns, span) ->
                 checkAlias alias span
-                match dotnet with
+                let selected =
+                    match stmt with
+                    | SNuGetImport _ -> dotnet |> Option.bind snd
+                    | _ -> dotnet |> Option.map fst
+                match selected with
                 | None -> raise (ParseException { Message = "This host does not enable direct .NET imports."; Span = span })
                 | Some resolver ->
                     resolver.Import ns span
@@ -684,7 +689,7 @@ module IncludeResolver =
         namespaces, imports, List.ofSeq localCode
 
     /// A source-only host does not gain file access by enabling CLR imports.
-    let resolveDotNetImports resolver program =
+    let resolveClrImports resolver program =
         let namespaces, imports, statements = splitImports (Some resolver) program
         if imports.Count > 0 then
             let _,_,span = imports[0]
@@ -692,8 +697,10 @@ module IncludeResolver =
         if namespaces.IsEmpty then statements
         else rewriteModuleScopedStatements namespaces None Map.empty statements
 
+    let resolveDotNetImports resolver program = resolveClrImports (resolver,None) program
+
     let private expandProgram
-        (dotnet: DotNetResolver option)
+        (dotnet: (DotNetResolver * DotNetResolver option) option)
         (sites: ResizeArray<string * Span>)
         (rootDirectoryWithSeparator: string)
         (fileSpan: string -> Span)
@@ -804,7 +811,8 @@ module IncludeResolver =
 #endif
 
     let parseProgramFromFile root entry = parseFile None root entry
-    let parseFileWithDotNet resolver root entry = parseFile (Some resolver) root entry
+    let parseFileWithClr resolver root entry = parseFile (Some resolver) root entry
+    let parseFileWithDotNet resolver root entry = parseFileWithClr (resolver,None) root entry
 
     let private parseProgramFromSourceWithIncludesCore
         (parseSource: string option -> string -> Program)

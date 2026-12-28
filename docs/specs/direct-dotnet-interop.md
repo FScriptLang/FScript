@@ -1,7 +1,7 @@
 # Direct .NET imports (experimental)
 
 Trusted scripts can call constructors and methods and access properties from
-selected .NET framework assemblies without a provider project. Run the [sample](../../samples/dotnet/main.fss)
+selected .NET framework assemblies and [NuGet libraries](#nuget-libraries) without a provider project. Run the [sample](../../samples/dotnet/main.fss)
 from the repository root with `fscript --permissions Native samples/dotnet/main.fss`.
 
 ```fsharp
@@ -20,9 +20,63 @@ The example returns `("sales.csv", "red, blue", true)`. The process argument
 array includes the executable and may include host or launcher arguments.
 Use `Env.Arguments` when you only need script arguments.
 
+## NuGet libraries
+
+Put the package ID and version in [`fscript.toml`](../../samples/nuget/fscript.toml)
+beside the entry script. Choose `library` for direct access to public CLR APIs.
+Existing packages default to `provider` for FScript.Extensibility registration.
+
+```toml
+[[runtime.packages]]
+name = "NodaTime"
+version = "3.2.0"
+mode = "library"
+```
+
+In [`main.fss`](../../samples/nuget/main.fss), import the namespace and call
+the constructor and instance method using ordinary FScript syntax.
+
+```fsharp
+import nuget::NodaTime as Time
+
+let christmas = Time.LocalDate 2026 12 25
+let tomorrow = christmas.PlusDays 1
+tomorrow.Day
+```
+
+From the repository root, `fscript --permissions Native samples/nuget/main.fss`
+restores the selected packages and prints `26`. Trust the manifest and all its
+dependencies before granting `Native`. To compile the same script, use
+`fscript compile samples/nuget/main.fss --target dotnet --output out/dates`.
+Run the result with `dotnet out/dates/main.dll`.
+
+The package ID and namespace can differ. For example, with `Humanizer.Core`
+version `2.14.1` declared in library mode, the following script returns
+`"people"`.
+
+```fsharp
+import nuget::Humanizer as Words
+
+Words.InflectorExtensions.Pluralize "person"
+```
+
+Each alias names one namespace in the current file. A file import can use
+the same package graph as the entry script. Only explicitly declared library
+packages expose namespaces. A public signature can use a type from a dependency,
+and you can call members on a value of that type. To name that dependency's
+types directly, declare it in library mode as well. If two libraries supply
+the same fully qualified type, resolution reports the conflicting assemblies.
+
+Both forms of CLR import use the same signature, overload, projection, task and
+disposal rules. Calls to extension methods use the static declaring type.
+The existing restrictions on callbacks apply to package methods too.
+Import directives never select a version, search a feed or load an arbitrary
+assembly path. See [environment configuration](environment-configuration.md#nuget-extension-packages)
+for restore, caching and provider coexistence.
+
 ## Syntax and scope
 
-Write `import dotnet::Namespace as Alias` before code. The alias denotes
+Write `import dotnet::Namespace as Alias` or `import nuget::Namespace as Alias` before code. The alias denotes
 one namespace in the current file. File and namespace imports share the alias
 space. Qualify static methods as `Alias.Type.Method`. Import subnamespaces
 separately. A quoted path always refers to a file, and `dotnet :: xs` in an
@@ -385,7 +439,7 @@ is printed. Explicit numeric conversions and enum parsing are out of scope.
 
 ## Supported signatures
 
-The resolver looks up public members on visible types in System namespaces. The framework set covers assemblies containing
+The `dotnet::` resolver looks up public members on visible types in System namespaces. The framework set covers assemblies containing
 Object, Console, Uri, File, Regex, SHA256, Process, IPAddress, HttpClient, JsonDocument, Point and
 Enumerable. Only eligible signatures are usable. The namespace alone grants no
 access to third-party assemblies.
@@ -442,7 +496,7 @@ must be one-dimensional and zero-based.
 
 ### Concrete collection results
 
-A public, concrete reference type in the framework set can be read as a
+A public, concrete reference type in the framework or library graph can be read as a
 list when it implements a single `IEnumerable<T>` with a supported element
 type. Disposable containers are excluded. FScript enumerates the result at
 the call, so any lazy work or failure happens there. For example, use
@@ -596,12 +650,11 @@ Int64 inputs and returns the high and low halves `(0, 2)`. Constraining the
 result to a single `int` leaves the Int32 and UInt32 overloads tied.
 
 Parameter arrays require an explicit list. Object projection covers public, non-nested, non-generic
-classes, interfaces and structs from the framework set. The scalar and collection rules
+classes, interfaces and structs from the framework set and the library graph. The scalar and collection rules
 above take precedence. Async-only disposable objects, standalone delegate values,
 enumerables outside the supported shapes, byref-like types and additional numeric
 types are excluded. Fields other than enum constants, indexers, nested
-collections, task arguments and NuGet discovery are outside
-this milestone.
+collections and task arguments remain unsupported.
 
 ### Generic methods
 
@@ -783,8 +836,16 @@ The ordinary loading functions keep their existing behavior. Source-only loading
 does not read other files. The JavaScript target, REPL and debugger do not
 provide a .NET resolver in this experiment.
 
+For `nuget::`, load a manifest with `EnvironmentLoader.loadWithInfoAndPermissions`
+and keep the resulting `LoadedEnvironment`. Use `ScriptHost.loadFileWithEnvironment`
+or `ScriptHost.loadSourceWithEnvironment`. A registration alone carries no
+library lookup authority. Source-only loading still rejects file imports.
+
 C# and .NET output use direct calls. Native AOT support also depends on the
 target method's own compatibility. Serialized LIR records the selected method.
 An LIR interpreter host must explicitly provide matching bindings and permissions
 through `LirInterpreter.executeWithDotNetImports`. Loading IR alone never
-authorizes a call.
+authorizes a call. To reconstruct the descriptors for package imports, pass the
+same environment's `Libraries` and `Registration` to
+`DotNetImports.prepareFileWithLibraries` or `prepareSourceWithLibraries`.
+Use the same pinned package graph for compilation and execution.

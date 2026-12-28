@@ -93,6 +93,8 @@ Provider trust, atomic loading, configuration selection, and reload rules are un
 
 ## NuGet extension environments
 
+The CLI requires `Native` before restoring packages for script execution or analysis. Direct NuGet imports are trusted CLR code with process-wide access. Library mode skips provider registration and restricts name lookup to declared package roots. Neither constraint sandboxes library calls. Compilation trusts all selected dependencies.
+
 CLI manifest selection can restore and execute NuGet providers as well as local DLLs. These providers and native dependencies are trusted host code, outside script filesystem/runtime-limit enforcement. `--no-config` disables automatic manifest providers. VS Code gates both NuGet restoration and provider execution on workspace trust; parsing and discovery remain available in Restricted Mode. Package build targets/scripts are not run. Restore/source/provider errors fail the environment atomically.
 
 ## Debugger inspection

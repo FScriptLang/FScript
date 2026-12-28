@@ -139,7 +139,19 @@ module ScriptHost =
             raise (HostCommon.evalError "'import' is only supported when loading scripts from files")
         loadProgram registration program
 
-    /// Enables BCL static methods for a trusted host. Native permission is still required.
+    /// Resolve framework and NuGet imports in source using the trusted host environment.
+    let loadSourceWithEnvironment (environment: LoadedEnvironment) source =
+        let prepared = DotNetImports.prepareSourceWithLibraries environment.Libraries (HostInterop.permitted environment.Registration) [] source
+        loadProgram prepared.Registration prepared.Program
+
+    /// Resolve file, framework and NuGet imports using the trusted host environment.
+    let loadFileWithEnvironment (environment: LoadedEnvironment) path =
+        let fullPath = Path.GetFullPath path
+        let root = Path.GetDirectoryName fullPath |> Option.ofObj |> Option.defaultValue (Directory.GetCurrentDirectory())
+        let prepared = DotNetImports.prepareFileWithLibraries environment.Libraries id (HostInterop.permitted environment.Registration) [] root fullPath
+        loadProgram prepared.Registration prepared.Program
+
+    /// Enable framework imports for a trusted host. Native permission is still required.
     let loadSourceWithDotNetImports registration source =
         let prepared = DotNetImports.prepareSource (HostInterop.permitted registration) [] source
         loadProgram prepared.Registration prepared.Program

@@ -1755,6 +1755,7 @@ module Parser =
                     ELet("_", e, body, false, None, 0, mkSpanFrom (Ast.spanOfExpr e) (Ast.spanOfExpr body))
                 | SType def :: _ ->
                     raise (ParseException { Message = "Type declarations are only supported at top level"; Span = def.Span })
+                | SNuGetImport (_, _, span) :: _
                 | SDotNetImport (_, _, span) :: _
                 | SImport (_, _, span) :: _ ->
                     raise (ParseException { Message = "'import' is only supported at top level"; Span = span })
@@ -2040,10 +2041,12 @@ module Parser =
                     let pathTok = stream.Next()
                     let makeImport =
                         match pathTok.Kind with
-                        | Ident "dotnet" ->
-                            stream.Expect(Cons, "Expected '::' after 'dotnet'") |> ignore
+                        | Ident ("dotnet" | "nuget" as scheme) ->
+                            stream.Expect(Cons, $"Expected '::' after '{scheme}'") |> ignore
                             let ns = parseQualifiedTypeName()
-                            fun alias span -> SDotNetImport(alias, ns, span)
+                            fun alias span ->
+                                if scheme = "nuget" then SNuGetImport(alias, ns, span)
+                                else SDotNetImport(alias, ns, span)
                         | StringLit path when not (System.String.IsNullOrWhiteSpace path) ->
                             fun alias span -> SImport(alias, path, span)
                         | StringLit _ ->

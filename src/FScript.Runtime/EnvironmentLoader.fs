@@ -6,12 +6,33 @@ open System.Reflection
 open System.Runtime.CompilerServices
 open FScript.Language
 
+/// Only explicit package roots participate in namespace lookup. Their dependency
+/// closure can supply types appearing in public signatures.
+type NuGetLibraries =
+    internal
+        { Namespaces: Lazy<Map<string,Map<string,System.Type list>>>
+          Paths: Set<string> }
+    static member internal Create(roots: Assembly list, paths) =
+        // A host can prepare many scripts from one environment. Build the
+        // index once, only when a script actually imports a package.
+        let namespaces = lazy (
+            roots
+            |> Seq.collect (fun assembly ->
+                try assembly.GetExportedTypes()
+                with :? ReflectionTypeLoadException as ex -> ex.Types |> Array.choose Option.ofObj)
+            |> Seq.filter (fun t -> t.IsVisible && not (isNull t.Namespace))
+            |> Seq.groupBy (fun t -> nonNull t.Namespace)
+            |> Seq.map (fun (ns,ts) -> ns, ts |> List.ofSeq |> List.groupBy (fun t -> nonNull t.FullName) |> Map.ofList)
+            |> Map.ofSeq)
+        { Namespaces = namespaces; Paths = paths }
+
 /// The registration and concrete assets used by a successfully initialized environment.
 type LoadedEnvironment =
     { Registration: ExtensionRegistration
       AssemblyPaths: string list
       ProviderMethods: (string list * MethodInfo) list
-      Packages: ResolvedExtensionPackage list }
+      Packages: ResolvedExtensionPackage list
+      Libraries: NuGetLibraries }
 
 module EnvironmentLoader =
     let private loadCore permissions
@@ -63,6 +84,18 @@ module EnvironmentLoader =
                     Error ex.Message
 
             let packageContext = lazy (new ExtensionLoadContext(packageEnvironment.AssemblyPaths))
+
+            let libraries =
+                let roots =
+                    packageEnvironment.Packages
+                    |> List.filter (fun package -> package.Mode = PackageMode.Library)
+                    |> List.collect (fun package ->
+                        if package.Assemblies.IsEmpty then
+                            invalidOp $"NuGet library '{package.Name}' contains no compatible managed runtime assemblies."
+                        package.Assemblies)
+                    |> List.distinct
+                    |> List.map (fun path -> packageContext.Value.LoadFromAssemblyPath(path))
+                NuGetLibraries.Create(roots,packageEnvironment.LibraryPaths)
 
             let tryLoadProviderSources allowEmpty (assemblyPath: string) : Result<(string * ExtensionRegistration) list, string> =
                 if not (File.Exists assemblyPath) then
@@ -153,7 +186,7 @@ module EnvironmentLoader =
                         packageProviders.[path] <- providers
                         providers, true)
             let loadedRootSources =
-                packageEnvironment.Packages |> List.fold (fun state package ->
+                packageEnvironment.Packages |> List.filter (fun p -> p.Mode = PackageMode.Provider) |> List.fold (fun state package ->
                     state |> Result.bind (fun accumulated ->
                         let providers = package.Assemblies |> List.fold (fun state path ->
                             state |> Result.bind (fun (found, fresh) ->
@@ -163,7 +196,7 @@ module EnvironmentLoader =
                             if found.IsEmpty then Error $"NuGet package '{package.Name}' {package.Version} contains no [<FScriptExternProvider>] methods in compatible runtime assemblies."
                             else Ok (accumulated @ fresh)))) loadedUserSources
             let loadedPackageSources =
-                packageEnvironment.AssemblyPaths |> List.fold (fun state path ->
+                packageEnvironment.ProviderPaths |> List.fold (fun state path ->
                     state |> Result.bind (fun accumulated ->
                         let name = Path.GetFileNameWithoutExtension path
                         if name = "FScript.Extensibility" || name = "FSharp.Core" then Ok accumulated
@@ -199,7 +232,8 @@ module EnvironmentLoader =
                         Ok { Registration = registration
                              AssemblyPaths = (uniqueAssemblyPaths @ packageEnvironment.AssemblyPaths) |> List.distinct
                              ProviderMethods = collectedProviderMethods |> Seq.toList
-                             Packages = packageEnvironment.Packages }
+                             Packages = packageEnvironment.Packages
+                             Libraries = libraries }
                     with EvalException error -> Error error.Message
                 else
                     let conflictSummary = String.concat "; " conflicts
@@ -211,9 +245,9 @@ module EnvironmentLoader =
         let permissions = PermissionPolicy.effective permissions settings
         try
             if (not settings.Packages.IsEmpty || not settings.ExternAssemblies.IsEmpty) && not (HostInterop.allows permissions HostPermissions.Native) then
-                Error "Host permissions denied: Native is required to execute external providers."
+                Error "Host permissions denied: Native is required to load external providers or NuGet libraries."
             elif not settings.Packages.IsEmpty && not RuntimeFeature.IsDynamicCodeSupported then
-                Error "NuGet extensions are not supported by this runtime (likely AOT/native)."
+                Error "NuGet packages are not supported by this runtime (likely AOT/native)."
             else loadCore permissions settings
         with ex -> Error $"Failed to initialize external-function environment: {ex.GetBaseException().Message}"
 

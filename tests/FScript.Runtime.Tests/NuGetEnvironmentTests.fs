@@ -13,13 +13,70 @@ type NuGetEnvironmentTests() =
     let settings (fixture: NuGetFixture) =
         EnvironmentConfiguration.resolve (Some fixture.ConfigPath) fixture.Directory fixture.Directory None false [] |> get
 
+    let libraryManifest name =
+        $"[[runtime.packages]]\nname = '{name}'\nversion = '1.0.0'\nmode = 'library'\n"
+
     [<Test>]
     member _.``Packages preserve omitted versions and parse without executing or downloading`` () =
         let parsed = EnvironmentConfiguration.parse "/tmp/fscript.toml" "[[runtime.packages]]\nname = 'Missing.Package'\n[[runtime.packages]]\nname = 'Pinned'\nversion = '1.2.3-preview.1'" |> get
-        Assert.That(parsed.Packages, Is.EqualTo(Some [{ Name = "Missing.Package"; Version = None }; { Name = "Pinned"; Version = Some "1.2.3-preview.1" }]))
+        Assert.That(parsed.Packages, Is.EqualTo(Some [{ Name = "Missing.Package"; Version = None; Mode = PackageMode.Provider }; { Name = "Pinned"; Version = Some "1.2.3-preview.1"; Mode = PackageMode.Provider }]))
         let effective = EnvironmentConfiguration.merge "/tmp" "/tmp" (Some parsed) None false []
         Assert.That(effective.Packages.Length, Is.EqualTo 2)
 
+    [<Test>]
+    member _.``NuGet library roots share transitive CLR types without executing providers or exposing dependencies`` () =
+        use fixture = new NuGetFixture()
+        fixture.AddProvider "1.0.0"
+        let consumer = fixture.Name + ".Consumer"
+        let assembly = typeof<FScript.Cli.Tests.Fixtures.Consumer.LibraryFactory>.Assembly.Location
+        fixture.AddPackage(consumer, "1.0.0", [|assembly|], $"<dependencies><group targetFramework='net11.0'><dependency id='{fixture.Name}' version='[1.0.0]'/></group></dependencies>")
+        File.WriteAllText(fixture.ConfigPath, libraryManifest consumer)
+        File.WriteAllText(Path.Combine(fixture.Directory,"provider-registration.requested"),"")
+        let load () = EnvironmentLoader.loadWithInfoAndPermissions HostPermissions.All (settings fixture) |> get
+        let env = load()
+        Assert.That(env.ProviderMethods, Is.Empty)
+        Assert.That(File.Exists(Path.Combine(fixture.Directory,"provider-registration.executed")),Is.False)
+        let source = """import nuget::FScript.Cli.Tests.Fixtures.Consumer as Api
+let item = Api.LibraryFactory.Create 42
+(Api.LibraryFactory.Read item, item.Value, item.ReadAsync() |> Task.await)"""
+        let script = ScriptHost.loadSourceWithEnvironment env source
+        Assert.That(Pretty.valueToString script.LastValue, Is.EqualTo("(42, 42, 42)"))
+        let dependency = "import nuget::FScript.Cli.Tests.Fixtures.Valid as Dep\n(Dep.LibraryItem 7).Value"
+        Assert.Throws<TypeException>(Action(fun () -> ScriptHost.loadSourceWithEnvironment env dependency |> ignore)) |> ignore
+        File.AppendAllText(fixture.ConfigPath,libraryManifest fixture.Name)
+        let expanded = load()
+        Assert.That(Pretty.valueToString (ScriptHost.loadSourceWithEnvironment expanded dependency).LastValue,Is.EqualTo("7"))
+        Assert.Throws<TypeException>(Action(fun () -> ScriptHost.loadSourceWithEnvironment env dependency |> ignore)) |> ignore
+        Assert.Throws<TypeException>(Action(fun () -> ScriptHost.loadSourceWithEnvironment expanded (dependency.Replace("nuget::","dotnet::")) |> ignore)) |> ignore
+        Assert.Throws<TypeException>(Action(fun () -> ScriptHost.loadSourceWithEnvironment expanded "import nuget::System as Bcl\nBcl.Math.Abs 1" |> ignore)) |> ignore
+
+    [<Test>]
+    member _.``Explicit provider and library roots coexist with distinct visibility`` () =
+        use fixture = new NuGetFixture()
+        fixture.AddProvider "1.0.0"
+        let consumer = fixture.Name + ".Consumer"
+        let assembly = typeof<FScript.Cli.Tests.Fixtures.Consumer.LibraryFactory>.Assembly.Location
+        fixture.AddPackage(consumer, "1.0.0", [|assembly|], $"<dependencies><dependency id='{fixture.Name}' version='[1.0.0]'/></dependencies>")
+        fixture.WriteManifest "1.0.0"
+        File.AppendAllText(fixture.ConfigPath, "mode = 'provider'\n" + libraryManifest consumer)
+        let env = EnvironmentLoader.loadWithInfoAndPermissions HostPermissions.All (settings fixture) |> get
+        Assert.That(env.Registration.Functions |> List.exists (fun f -> f.Name = "Consumer.readNode"),Is.False)
+        let file = Path.Combine(fixture.Directory,"main.fss")
+        File.WriteAllText(file,"import nuget::FScript.Cli.Tests.Fixtures.Consumer as Api\n(Api.LibraryFactory.Create Ext.answer).Value")
+        Assert.That(Pretty.valueToString (ScriptHost.loadFileWithEnvironment env file).LastValue, Is.EqualTo("42"))
+        Assert.Throws<TypeException>(Action(fun () -> ScriptHost.loadSourceWithEnvironment env "import nuget::FScript.Cli.Tests.Fixtures.Valid as V\n42" |> ignore)) |> ignore
+
+    [<Test>]
+    member _.``Library package loading checks Native before restore`` () =
+        use fixture = new NuGetFixture()
+        File.WriteAllText(fixture.ConfigPath, libraryManifest fixture.Name)
+        match EnvironmentLoader.loadWithInfoAndPermissions HostPermissions.None (settings fixture) with
+        | Error message -> Assert.That(message,Does.Contain("Native"))
+        | Ok _ -> Assert.Fail("Unexpected access to the package feed")
+        Assert.That(Directory.Exists(Path.Combine(fixture.Directory,".fscript")),Is.False)
+
+    [<TestCase("[[runtime.packages]]\nname = 'a'\nmode = 'other'", "mode")>]
+    [<TestCase("[[runtime.packages]]\nname = 'a'\nmode = true", "mode")>]
     [<TestCase("[[runtime.packages]]\nversion = '1.0.0'", "name")>]
     [<TestCase("[[runtime.packages]]\nname = ''", "name")>]
     [<TestCase("[[runtime.packages]]\nname = 42", "name")>]

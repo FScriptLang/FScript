@@ -1766,6 +1766,37 @@ module CSharpBackend =
                 fail "FSC6009" $"Export '{declaration.Name}' requires a concrete native type." (Some declaration.Span)
         LirMonomorphization.specializeWithExports program
 
+    // A direct import may pin a different version of a dependency used by
+    // the compiler itself. Resolve CLR links against the supplied graph and
+    // keep the same context active during the IL inlining pass.
+    let internal referenceScope paths (program: Lir.Program) : IDisposable | null =
+        let direct () =
+            (program.ImportedRecords |> List.exists (fun record -> Types.isDotNetName record.Name)) ||
+            (program.Declarations |> List.exists (fun d ->
+                match d.Value.Node with
+                | Lir.TargetImport(path,_) -> ClrBindings.tryMethodLink path |> Option.exists _.DirectImport
+                | _ -> false))
+        if List.isEmpty paths then null
+        elif not (direct ()) then
+            for path in paths do Assembly.LoadFrom(Path.GetFullPath path) |> ignore
+            null
+        else
+            let files = Collections.Generic.Dictionary<string,string>(StringComparer.OrdinalIgnoreCase)
+            for path in paths do
+                let name = AssemblyName.GetAssemblyName(path).Name |> nonNull
+                files[name] <- Path.GetFullPath path
+            let context =
+                { new System.Runtime.Loader.AssemblyLoadContext("FScript compilation",true) with
+                    override this.Load(name) =
+                        match files.TryGetValue(nonNull name.Name) with
+                        | true,path -> this.LoadFromAssemblyPath(path)
+                        | _ -> null }
+            let scope = context.EnterContextualReflection()
+            { new IDisposable with
+                member _.Dispose() =
+                    scope.Dispose()
+                    context.Unload() }
+
     let private generateWith assemblyMode printResult optimize options (program: Lir.Program) =
         try
             for path in options.References do
@@ -1773,9 +1804,7 @@ module CSharpBackend =
             let options={options with References=ClrBindings.referenceClosure options.References}
             let validIdentifier (value: string) = not (String.IsNullOrWhiteSpace value) && SyntaxFacts.IsValidIdentifier(value) && SyntaxFacts.GetKeywordKind(value)=SyntaxKind.None
             if not (validIdentifier options.ClassName && options.Namespace.Split('.') |> Array.forall validIdentifier) then fail "FSC6001" "Namespace and class names must be valid C# identifiers." None
-            for path in options.References do
-                if not (File.Exists path) then fail "FSC6003" $"Reference assembly does not exist: {path}" None
-                Reflection.Assembly.LoadFrom(Path.GetFullPath path) |> ignore
+            use scope = if assemblyMode then null else referenceScope options.References program
             program |> LirValidation.validate
             |> Result.map (if printResult then id else LirResultPolicy.discard)
             |> Result.bind (if assemblyMode then specializeAssembly else LirMonomorphization.specialize)

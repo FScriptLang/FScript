@@ -19,8 +19,12 @@ open NuGet.RuntimeModel
 open NuGet.Versioning
 
 /// The concrete packages selected for one host process.
-type ResolvedExtensionPackage = { Name: string; Version: string; Assemblies: string list }
-type internal NuGetEnvironment = { Packages: ResolvedExtensionPackage list; AssemblyPaths: string list }
+type ResolvedExtensionPackage = { Name: string; Version: string; Mode: PackageMode; Assemblies: string list }
+type internal NuGetEnvironment =
+    { Packages: ResolvedExtensionPackage list
+      AssemblyPaths: string list
+      ProviderPaths: string list
+      LibraryPaths: Set<string> }
 
 /// In-process NuGet restore: no dotnet executable, MSBuild evaluation, or package build targets.
 module internal NuGetEnvironment =
@@ -46,7 +50,7 @@ module internal NuGetEnvironment =
         attempt ()
 
     let restore (settings: EnvironmentSettings) =
-        if settings.Packages.IsEmpty then { Packages = []; AssemblyPaths = [] } else
+        if settings.Packages.IsEmpty then { Packages = []; AssemblyPaths = []; ProviderPaths = []; LibraryPaths = Set.empty } else
         let directory = settings.ConfigurationPath |> Option.map Path.GetDirectoryName |> Option.defaultValue settings.BaseDirectory
         let nugetSettings = Settings.LoadDefaultSettings directory
         let sources = PackageSourceProvider(nugetSettings).LoadPackageSources() |> Seq.filter (fun source -> source.IsEnabled) |> Seq.toList
@@ -99,6 +103,22 @@ module internal NuGetEnvironment =
         Directory.CreateDirectory stage |> ignore
         let staged = Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         let assemblyPaths = ResizeArray<string>()
+        // The graph is shared, but library dependencies must never become
+        // provider candidates just because both modes occur in one manifest.
+        let graph = Dictionary<string,LockFileTargetLibrary>(StringComparer.OrdinalIgnoreCase)
+        for lib in selected.Libraries do graph.Add(lib.Name,lib)
+        let closure mode =
+            let visited = HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            let rec visit name =
+                if visited.Add name && graph.ContainsKey name then
+                    for dep in graph[name].Dependencies do visit dep.Id
+            for package in settings.Packages do
+                if package.Mode = mode then visit package.Name
+            visited
+        let providers = closure PackageMode.Provider
+        let libraries = closure PackageMode.Library
+        let providerPaths = ResizeArray<string>()
+        let libraryPaths = ResizeArray<string>()
         let roots = Dictionary<string, ResizeArray<string>>(StringComparer.OrdinalIgnoreCase)
         for package in settings.Packages do roots.Add(package.Name, ResizeArray())
         let copy (source: string) (destination: string) =
@@ -128,9 +148,15 @@ module internal NuGetEnvironment =
                     if library.NativeLibraries.Contains asset then copy source (Path.Combine(stage, asset.Path))
                     if library.RuntimeAssemblies.Contains asset then
                         assemblyPaths.Add destination
+                        if providers.Contains library.Name then providerPaths.Add destination
+                        if libraries.Contains library.Name then libraryPaths.Add destination
                         match roots.TryGetValue library.Name with true, paths -> paths.Add destination | _ -> ()
         let resolved =
             settings.Packages |> List.map (fun (package: ExtensionPackage) ->
                 let library = selected.Libraries |> Seq.find (fun lib -> String.Equals(lib.Name, package.Name, StringComparison.OrdinalIgnoreCase))
-                { Name = nonNull library.Name; Version = (nonNull library.Version).ToNormalizedString(); Assemblies = roots.[package.Name] |> Seq.toList })
-        { Packages = resolved; AssemblyPaths = assemblyPaths |> Seq.distinct |> Seq.toList }
+                { Name = nonNull library.Name; Mode = package.Mode; Version = (nonNull library.Version).ToNormalizedString(); Assemblies = roots.[package.Name] |> Seq.toList })
+        let explicitLibraries =
+            resolved |> List.filter (fun p -> p.Mode = PackageMode.Library) |> List.collect _.Assemblies |> Set.ofList
+        { Packages = resolved; AssemblyPaths = assemblyPaths |> Seq.distinct |> Seq.toList
+          ProviderPaths = providerPaths |> Seq.filter (explicitLibraries.Contains >> not) |> Seq.distinct |> Seq.toList
+          LibraryPaths = Set.ofSeq libraryPaths }

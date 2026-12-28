@@ -183,6 +183,7 @@ and Stmt =
     | SBackendImport of string * TypeRef * BackendImport * Span
     | SAttributed of Attribute list * Stmt * Span
     | SExpr of Expr
+    | SNuGetImport of alias: string * namespaceName: string * Span
     | SDotNetImport of alias: string * namespaceName: string * Span
 
 type Program = Stmt list
@@ -249,7 +250,7 @@ module Ast =
             | SBackendImport(_,t,_,_) -> annotation t
             | SLetPattern(_,e,_,_) | SExpr e -> expression e
             | SAttributed(_,s,_) -> statement s
-            | SImport _ | SDotNetImport _ -> false
+            | SImport _ | SNuGetImport _ | SDotNetImport _ -> false
         List.exists statement program
 
     let usesIntegerRanges program = usesSyntax false program
@@ -320,6 +321,6 @@ module Ast =
     let spanOfStmt statement =
         match statement with
         | SType definition -> definition.Span
-        | SDotNetImport(_, _, span) | SImport(_, _, span) | SLet(_, _, _, _, _, _, span) | SLetPattern(_, _, _, span)
+        | SNuGetImport(_, _, span) | SDotNetImport(_, _, span) | SImport(_, _, span) | SLet(_, _, _, _, _, _, span) | SLetPattern(_, _, _, span)
         | SLetRecGroup(_, _, span) | SBackendImport(_, _, _, span) | SAttributed(_, _, span) -> span
         | SExpr expression -> spanOfExpr expression

@@ -186,6 +186,7 @@ The CLI automatically loads `fscript.toml` beside the entry script, or in the wo
 
 Useful samples:
 
+- The [NuGet sample](samples/nuget/main.fss) uses [NodaTime](samples/nuget/fscript.toml) to calculate a date. Run `fscript --permissions Native samples/nuget/main.fss`. See [using NuGet libraries](docs/specs/direct-dotnet-interop.md#nuget-libraries).
 - [`samples/ffi`](samples/ffi/README.md): a rotating OpenGL teapot with FScript-generated geometry, lighting, and camera, typed host functions, and opaque GPU resources.
 - [`samples/types-showcase.fss`](samples/types-showcase.fss)
 - [`samples/generics.fss`](samples/generics.fss) demonstrates generic functions, records, and unions.

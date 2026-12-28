@@ -2487,6 +2487,7 @@ module TypeInfer =
                 match stmt with
                 | SType def ->
                     typed.Add(TSType def)
+                | SNuGetImport (_, _, span)
                 | SDotNetImport (_, _, span) ->
                     raise (TypeException { Message = "This host does not enable direct .NET imports."; Span = span })
                 | SImport (_, _, span) ->

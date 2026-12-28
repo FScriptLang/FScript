@@ -1158,6 +1158,77 @@ let upper = String.toUpper snapshot
         finally Directory.Delete(dir, true)
 
     [<Test>]
+    member _.``NuGet library namespaces work for files stdin analysis and serialized LIR with trusted bindings`` () =
+        use fixture = new NuGetFixture()
+        fixture.AddProvider "1.0.0"
+        fixture.WriteManifest "1.0.0"
+        File.AppendAllText(fixture.ConfigPath,"mode = 'library'\n")
+        let repo = findRepoRoot()
+        let dir = fixture.Directory
+        let script = Path.Combine(dir,"main.fss")
+        let source = "import nuget::FScript.Cli.Tests.Fixtures.Valid as Api\n(Api.LibraryItem 42).Value"
+        File.WriteAllText(script,source)
+        for args,input in [ [script],None; [],Some source ] do
+            let code,stdout,error = runCli repo dir args input
+            Assert.That(code,Is.Zero,error)
+            Assert.That(stdout.Trim(), Is.EqualTo("42"))
+        let output = Path.Combine(dir,"ir")
+        for args in [ ["analyze";script]; ["compile";script;"--target";"ir";"--output";output] ] do
+            let code,_,error = runCli repo dir args None
+            Assert.That(code, Is.Zero, error)
+        let unwrap = function Ok x -> x | Error errors -> failwithf "%A" errors
+        let settings = EnvironmentConfiguration.resolve (Some fixture.ConfigPath) dir dir None false [] |> unwrap
+        let env = EnvironmentLoader.loadWithInfoAndPermissions FScript.Language.HostPermissions.Native settings |> unwrap
+        let prepared = DotNetImports.prepareFileWithLibraries env.Libraries id env.Registration [] dir script
+        let links = prepared.Bindings |> List.map (fun b -> b.Function,b.Method)
+        let ir = FScript.Compiler.IrArtifact.deserialize (File.ReadAllBytes(Path.Combine(output,"main.fsir"))) |> unwrap
+        let execute bindings = FScript.Compiler.LirInterpreter.executeWithDotNetImports { ScriptName=None; Arguments=[] } env.Registration.Permissions bindings ir
+        Assert.That((execute []).IsError,Is.True)
+        Assert.That((execute links |> unwrap).Value,Is.EqualTo(FScript.Compiler.LirValue.VInt 42L))
+        let code,_,error = runCli repo dir ["--no-config";script] None
+        Assert.That(code,Is.Not.Zero)
+        Assert.That(error,Does.Contain("library"))
+
+    [<TestCase("dotnet")>]
+    [<TestCase("csharp")>]
+    member _.``NuGet library compilation uses the pinned assembly even when the CLI has another version`` (target:string) =
+        use fixture = new NuGetFixture()
+        // The CLI uses Newtonsoft.Json internally. Give the fixture a different
+        // assembly version and a member absent from the host's copy.
+        let assembly = Path.Combine(fixture.Directory,"Newtonsoft.Json.dll")
+        do
+            use fixtureAssembly = Mono.Cecil.AssemblyDefinition.CreateAssembly(
+                Mono.Cecil.AssemblyNameDefinition("Newtonsoft.Json", Version(99,0,0,0)), "Newtonsoft.Json", Mono.Cecil.ModuleKind.Dll)
+            let m = fixtureAssembly.MainModule
+            let api = Mono.Cecil.TypeDefinition("Newtonsoft.Json","JsonConvert",Mono.Cecil.TypeAttributes.Public,m.TypeSystem.Object)
+            let method = Mono.Cecil.MethodDefinition("TestVersion",Mono.Cecil.MethodAttributes.Public ||| Mono.Cecil.MethodAttributes.Static,m.TypeSystem.Int64)
+            let il = method.Body.GetILProcessor()
+            il.Emit(Mono.Cecil.Cil.OpCodes.Ldc_I8,42L)
+            il.Emit(Mono.Cecil.Cil.OpCodes.Ret)
+            api.Methods.Add(method)
+            m.Types.Add(api)
+            fixtureAssembly.Write(assembly)
+        fixture.AddPackage(fixture.Name,"1.0.0",[|assembly|],"")
+        fixture.WriteManifest "1.0.0"
+        File.AppendAllText(fixture.ConfigPath,"mode = 'library'\n")
+        let dir = fixture.Directory
+        let script = Path.Combine(dir,"main.fss")
+        let output = Path.Combine(dir,"output")
+        File.WriteAllText(script,"import nuget::Newtonsoft.Json as Api\nApi.JsonConvert.TestVersion()")
+        let code,_,error = runCli (findRepoRoot()) dir ["compile";script;"--target";target;"--output";output] None
+        Assert.That(code,Is.Zero,error)
+        let start = ProcessStartInfo("dotnet",WorkingDirectory=dir,RedirectStandardOutput=true,RedirectStandardError=true)
+        let args = if target = "dotnet" then [Path.Combine(output,"main.dll")] else ["run";"--project";output;"-c";"Release"]
+        for arg in args do start.ArgumentList.Add(arg)
+        use proc = new Process(StartInfo=start)
+        proc.Start() |> ignore
+        let stdout = proc.StandardOutput.ReadToEnd()
+        let stderr = proc.StandardError.ReadToEnd()
+        proc.WaitForExit()
+        Assert.That(proc.ExitCode,Is.Zero,stdout+stderr)
+        Assert.That(stdout.Trim(),Is.EqualTo("42"))
+
+    [<Test>]
     member _.``NuGet configuration loads attributed providers in file and stdin modes`` () =
         use fixture = new NuGetFixture()
         fixture.AddProvider "1.0.0"

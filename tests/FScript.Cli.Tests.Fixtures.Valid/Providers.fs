@@ -76,3 +76,8 @@ type CompiledProvider =
     static member FScriptCompiledFunctions() : System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<string,System.Reflection.MethodInfo>> =
         [| for name,methodName in ["Ext.createCounter","Create";"Ext.readCounter","Read";"Ext.unusedNative","Unused"] do
                yield System.Collections.Generic.KeyValuePair(name,typeof<CompiledProvider>.GetMethod(methodName) |> nonNull) |]
+
+/// Ordinary CLR surface, independent of the provider registration above.
+type LibraryItem(value: int64) =
+    member _.Value = value
+    member _.ReadAsync() = System.Threading.Tasks.Task.FromResult(value)
