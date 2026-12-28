@@ -2,7 +2,7 @@
 
 Can a script use a BCL method without declaring a signature, building a provider
 assembly or losing static checking? Start with one script that has to work in
-the interpreter and compiled programs. The [implemented milestones](./specs/direct-dotnet-interop.md) cover static calls, checked numeric conversions, closed collections, nullability, constructors, instance methods, property reads and updates, pure output parameters, enums and flag extensions.
+the interpreter and compiled programs. The [implemented milestones](./specs/direct-dotnet-interop.md) cover static calls, checked numeric conversions, closed collections, nullability, constructors, instance methods, property reads and updates, pure output parameters, enums, flag extensions and bitwise operators.
 The later experiments below remain proposals.
 
 ## First script
@@ -101,13 +101,10 @@ not counts to hard-code in tests.
   metadata without executing user code. Coordinate grammar highlighting in
   vscode-extension and examples in the Next manual.
 
-## Further experiments, in order
+## Compatibility review
 
-1. **Coverage review.** Count usable, ambiguous and unsupported calls in a
-   representative set of file, text, math, date and URI scripts. Report why
-   each failed. Use the results to prioritize generics, delegates and tasks.
-   Keep NuGet discovery, arbitrary assemblies and FFI changes outside this trial.
-
-Proceed beyond static calls only if the first script produces equivalent
-results and effects across targets, permission failures are consistent, and
-generated programs require no extra user-built assembly.
+The [BCL compatibility review](bcl-compatibility.md) records 67 tasks,
+the failures by category and the cross-target checks. Its recommendations
+prioritize overload diagnostics and trailing defaults before broader
+projections. NuGet discovery, arbitrary assemblies and FFI changes remain
+outside this experiment.
