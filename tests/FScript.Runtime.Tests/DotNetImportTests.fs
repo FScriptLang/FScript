@@ -22,6 +22,69 @@ type DotNetImportTests() =
     let run source = (ScriptHost.loadSourceWithDotNetImports trusted source).LastValue |> Pretty.valueToString
     let prelude = "import dotnet::System as Bcl\n"
 
+    let genericImports = prelude + "import dotnet::System.Linq as Linq\n"
+
+    [<Test>]
+    member _.``Generic calls infer canonical types independently and prefer an exact non generic overload`` () =
+        let prepared = DotNetImports.prepareSource trusted [] (genericImports + """let a = Linq.Enumerable.Distinct [1;1;2]
+let b = Linq.Enumerable.Distinct ["a";"b"]
+let c = Bcl.HashCode.Combine true 1.5
+let d = Linq.Enumerable.Max [1;2]
+let e = Linq.Enumerable.Repeat Bcl.DayOfWeek.Friday 2
+(a,b,c,d,e)""")
+        let methods name =
+            prepared.Bindings |> List.filter (fun b -> b.Method.Name = name) |> List.map _.Method
+        let inferred name = methods name |> List.collect (fun m -> m.GetGenericArguments() |> List.ofArray)
+        Assert.That(inferred "Distinct", Is.EquivalentTo([typeof<int64>; typeof<string>]))
+        Assert.That(inferred "Combine", Is.EqualTo([typeof<bool>; typeof<double>]))
+        Assert.That(inferred "Repeat", Is.EqualTo([typeof<DayOfWeek>]))
+        Assert.That((methods "Max").Head.IsGenericMethod, Is.False)
+        Assert.That(prepared.Bindings |> List.exists (fun b -> b.Method.ContainsGenericParameters), Is.False)
+
+    [<Test>]
+    member _.``Generic results accept annotations and forwarding an alias fixes one specialization`` () =
+        let result = run (genericImports + """let empty: int list = Linq.Enumerable.Empty()
+let unique: string list = Linq.Enumerable.Distinct []
+let reverse = Linq.Enumerable.Reverse
+let day: Bcl.DayOfWeek = Bcl.Enum.Parse "Friday"
+let fromEmpty = Linq.Enumerable.FirstOrDefault unique
+let joined = Bcl.String.Join "-" [1;2;3]
+(empty, unique, reverse [true;false], day, fromEmpty, joined)""")
+        Assert.That(result, Is.EqualTo("""([], [], [false;true], Friday, None, "1-2-3")"""))
+
+    [<Test>]
+    member _.``A tuple annotation determines the generic type of an out parameter`` () =
+        let result = run (prelude + "let day: (bool * Bcl.DayOfWeek) = Bcl.Enum.TryParse \"Friday\"\nday")
+        Assert.That(result, Is.EqualTo("(true, Friday)"))
+
+    [<Test>]
+    member _.``Generic method arguments can be named and optional`` () =
+        let result = run (genericImports + """let c = Bcl.HashCode.Combine "a" 123
+let d = Bcl.HashCode.Combine (value2 => 123, value1 => "a")
+let a: int list = Bcl.GC.AllocateArray 2
+let b: int list = Bcl.GC.AllocateArray 2 (pinned => true)
+let random = Bcl.Random 42
+(c = d, a, b, random.GetItems [42] 2)""")
+        Assert.That(result, Is.EqualTo("(true, [0;0], [0;0], [42;42])"))
+
+    [<TestCase("Linq.Enumerable.Empty()", "annotation")>]
+    [<TestCase("Linq.Enumerable.Distinct []", "annotation")>]
+    [<TestCase("Linq.Enumerable.Concat [1] [\"a\"]", "Argument 2")>]
+    [<TestCase("Linq.Enumerable.Distinct [[1]]", "scalar or nominal")>]
+    [<TestCase("let day: string = Bcl.Enum.Parse \"Friday\"\nday", "enum type")>]
+    [<TestCase("Bcl.ArgumentOutOfRangeException.ThrowIfNegative \"abc\"", "constraints")>]
+    [<TestCase("Linq.Enumerable.Select [1] (fun n -> n + 1)", "delegate")>]
+    [<TestCase("import dotnet::System.Text.Json as Json\nJson.JsonSerializer.Serialize 42", "dynamic code")>]
+    member _.``Invalid generic calls fail during preparation`` (body: string, reason: string) =
+        let error = Assert.Throws<TypeException>(Action(fun () -> DotNetImports.prepareSource trusted [] (genericImports + body) |> ignore))
+        Assert.That((nonNull error).Message, Does.Contain(reason))
+
+    [<Test>]
+    member _.``A single generic reference cannot be reused at different types`` () =
+        Assert.Throws<TypeException>(Action(fun () ->
+            run (genericImports + """let distinct = Linq.Enumerable.Distinct
+(distinct [1], distinct ["a"])""") |> ignore)) |> ignore
+
     [<Test>]
     member _.``A partial imported call accepts a concrete provider and preserves identity`` () =
         let result = run (prelude + """import dotnet::System.Globalization as Culture

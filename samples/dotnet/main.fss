@@ -16,7 +16,10 @@ let relativePath = IO.Path.Combine names
 let number = Json.JsonElement.Parse (json => "-42")
 let magnitude = Bcl.Math.Abs (number.GetInt32())
 let scale = Bcl.Math.Abs (0.0 - 0.5)
-let summary = Bcl.String.Join ", " ["red"; "blue"]
+// Distinct infers string from the list. Empty needs a result annotation.
+let empty: string list = Linq.Enumerable.Empty()
+let colors = Linq.Enumerable.Distinct ["red"; "red"; "blue"]
+let summary = Bcl.String.Join ", " (Linq.Enumerable.Concat empty colors)
 
 // Range returns IEnumerable<Int32>. Base64 works with Byte arrays.
 let numbers = Linq.Enumerable.Range 1 4

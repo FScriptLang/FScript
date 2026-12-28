@@ -336,6 +336,7 @@ using the inferred function signature. For identical projected inputs prefer
 fewer generic collection adaptations (arrays win), then fewer numeric conversions,
 then fewer nullable lifts. When those costs tie and the result type leaves
 both choices available, prefer a method without output parameters.
+An otherwise equal non-generic overload wins over a generic one.
 No choice depends on runtime values or reflection
 order. Conversion failures never retry another method.
 
@@ -351,9 +352,57 @@ Parameter arrays require an explicit list. Object projection covers public, non-
 classes, interfaces and structs from the framework set. The scalar and collection rules
 above take precedence. Disposable and async-disposable objects, delegates,
 arbitrary enumerable types, byref-like types and additional numeric
-types are excluded. Fields other than enum constants, indexers, generic
-methods, nested collections, dictionaries, callbacks, tasks and NuGet
-discovery are outside this milestone.
+types are excluded. Fields other than enum constants, indexers, nested
+collections, dictionaries, callbacks, tasks and NuGet discovery are outside
+this milestone.
+
+### Generic methods
+
+Call a generic method using ordinary arguments. FScript infers the type
+arguments from the call and its expected result. The following calls work
+without writing any CLR type arguments.
+
+```fsharp
+import dotnet::System as Bcl
+import dotnet::System.Linq as Linq
+
+let unique = Linq.Enumerable.Distinct [1; 1; 2] // [1;2]
+let reversed = Linq.Enumerable.Reverse ["a"; "b"] // ["b";"a"]
+let repeated = Linq.Enumerable.Repeat (count => 2, element => "x")
+let combined = Linq.Enumerable.Concat unique [3; 4] // [1;2;3;4]
+let empty: string list = Linq.Enumerable.Empty()
+let typed: int list = Linq.Enumerable.Distinct []
+let day: (bool * Bcl.DayOfWeek) = Bcl.Enum.TryParse "Friday"
+```
+
+For `Distinct`, the parameter is `IEnumerable<T>`. The first list supplies
+`int` as its element type, so the call selects `Distinct<Int64>`. An empty
+list alone cannot identify its element type. Give the result an annotation,
+as in `typed`. The tuple annotation on `day` supplies the type of the CLR
+output parameter.
+
+- A type argument can be `int` (Int64), `float` (Double), `bool` (Boolean),
+  `string` (String), or a supported nominal CLR type, including an enum.
+  An option uses a nullable value type or a nullable reference.
+- Each occurrence of the same type parameter must agree. For example,
+  `Concat [1] ["two"]` fails before execution. Distinct type parameters can
+  differ, as in `Bcl.HashCode.Combine "key" 42`.
+- One imported reference selects one closed method. Use separate references
+  to call the same method at different types. An annotation such as
+  `let reverse: int list -> int list = Linq.Enumerable.Reverse` fixes the type
+  before passing the function elsewhere.
+- Collections follow the existing snapshot rules. A generic parameter can
+  describe an element, but a list cannot itself fill a scalar type parameter.
+  Nested collection projections and generic class construction remain unsupported.
+- A plain `T` preserves the chosen type. A nullable generic return can add
+  an option for a reference. For example, `Linq.Enumerable.FirstOrDefault empty`
+  returns `None` for the empty string list above. An empty list of plain
+  integers gives the CLR default `0`.
+
+Unsatisfied CLR constraints and unresolved type arguments are type errors.
+There is no explicit type argument syntax. Methods requiring delegates,
+dynamic code generation or unreferenced metadata remain unavailable.
+For example, use `List.map` for the operation performed by LINQ `Select`.
 
 ### Named and optional arguments
 

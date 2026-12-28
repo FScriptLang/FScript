@@ -19,6 +19,42 @@ type DotNetImportTests() =
         prepared, IrArtifact.deserialize (IrArtifact.serialize program) |> unwrap
 
     [<Test>]
+    member _.``Closed generic imports retain type arguments across LIR and compiled targets`` () =
+        let prepared,program = prepare """import dotnet::System as Bcl
+import dotnet::System.Linq as Linq
+let empty: string list = Linq.Enumerable.Empty()
+let missing = Linq.Enumerable.FirstOrDefault empty
+let unique = Linq.Enumerable.Distinct [Some 4; None; Some 4]
+let values = Linq.Enumerable.Repeat (count => 2, element => "x")
+let random = Bcl.Random 42
+let picks = random.GetItems [42] 2
+let c = Bcl.HashCode.Combine "a" 123
+let d = Bcl.HashCode.Combine (value2 => 123, value1 => "a")
+let a: int list = Bcl.GC.AllocateArray 2
+(missing, unique, values, picks, c = d, a)"""
+        let context = { ScriptName = None; Arguments = [] }
+        let bindings = prepared.Bindings |> List.map (fun b -> b.Function, b.Method)
+        let execute links = LirInterpreter.executeWithDotNetImports context HostPermissions.Native links program
+        // Empty has no CLR parameters. Only its serialized type argument
+        // distinguishes the two methods when the script scheme is unchanged.
+        let wrong = bindings |> List.map (fun (fn,m) ->
+            match m with
+            | :? Reflection.MethodInfo as method when method.Name = "Empty" ->
+                fn, method.GetGenericMethodDefinition().MakeGenericMethod(typeof<int64>) :> Reflection.MethodBase
+            | _ -> fn,m)
+        Assert.That((execute wrong).IsError, Is.True)
+        match (execute bindings |> unwrap).Value with
+        | VTuple [VOption None; VList [VOption(Some(VInt 4L)); VOption None]; VList [VString "x"; VString "x"]
+                  VList [VInt 42L; VInt 42L]; VBool true; VList [VInt 0L; VInt 0L]] -> ()
+        | value -> Assert.Fail(sprintf "Unexpected result %A" value)
+        let expected = """(None, [Some 4;None], ["x";"x"], [42;42], true, [0;0])"""
+        Assert.That(Harness.execute program, Is.EqualTo(expected))
+        let target = (Harness.csharpAssembly [] program).GetType("Generated.Program") |> nonNull
+        let value = (target.GetMethod("Run") |> nonNull).Invoke(null,[||])
+        let formatted = (target.GetMethod("FormatResult") |> nonNull).Invoke(null,[|value|])
+        Assert.That(formatted, Is.EqualTo(expected))
+
+    [<Test>]
     member _.``Interface dispatch uses the current principal in every executable backend`` () =
         let prepared,program = prepare """import dotnet::System.Threading as Threading
 match Threading.Thread.CurrentPrincipal with

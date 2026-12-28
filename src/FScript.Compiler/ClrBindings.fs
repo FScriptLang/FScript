@@ -21,6 +21,8 @@ type ClrMethodLink =
       [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)>]
       GenericArity: int
       [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)>]
+      GenericArguments: string array | null
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)>]
       SchedulesWorker: bool
       [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)>]
       DirectImport: bool }
@@ -99,7 +101,7 @@ module ClrBindings =
         let declaring = method.DeclaringType |> nonNull
         let generic = method.IsGenericMethodDefinition
         if not method.IsPublic || not declaring.IsVisible || declaring.ContainsGenericParameters
-           || (method.ContainsGenericParameters && not generic) || (generic && not method.IsStatic) then
+           || (method.ContainsGenericParameters && not generic) || (generic && not direct && not method.IsStatic) then
             invalidArg "method" "Compiled FFI requires a public closed member or a public static generic method on a public closed CLR type."
         let metadata = method.GetParameters()
         let parameters = metadata |> Array.map _.ParameterType
@@ -123,6 +125,7 @@ module ClrBindings =
           IsStatic = method.IsStatic
           IsConstructor = method.IsConstructor
           Inline = false
+          GenericArguments = null
           GenericArity = if generic then method.GetGenericArguments().Length else 0
           SchedulesWorker = schedulesWorker
           DirectImport = direct }
@@ -132,12 +135,16 @@ module ClrBindings =
     let methodLink method = describeMethod false false method |> serializeMethod
 
     let directMethodLink (method: MethodBase) =
-        let method =
-            match method with
-            | :? MethodInfo as m when m.IsGenericMethod && m.DeclaringType = typeof<Activator> && m.Name = "CreateInstance" ->
-                m.GetGenericMethodDefinition() :> MethodBase
-            | _ -> method
-        describeMethod true false method |> serializeMethod
+        match method with
+        | :? MethodInfo as m when m.IsGenericMethod && not m.ContainsGenericParameters ->
+            let definition = describeMethod true false (m.GetGenericMethodDefinition())
+            // The synthetic default struct constructor already records its type
+            // in the result. Preserve its existing serialized identity.
+            if m.DeclaringType = typeof<Activator> && m.Name = "CreateInstance" then serializeMethod definition
+            else
+                let arguments = m.GetGenericArguments() |> Array.map typeName
+                { definition with GenericArguments = arguments } |> serializeMethod
+        | _ -> describeMethod true false method |> serializeMethod
 
     let tryMethodLink (path: string) : ClrMethodLink option =
         if path.StartsWith("clr:{", StringComparison.Ordinal) then

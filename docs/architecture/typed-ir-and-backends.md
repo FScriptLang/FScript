@@ -32,6 +32,18 @@ common type information. Inference narrows the candidate sets until each use
 has a single signature or no further progress is possible. Only exact
 descriptors enter the final type check and evaluation.
 
+Generic methods on supported closed types enter discovery as templates.
+Each method type parameter has a distinct variable shared by its occurrences
+in inputs, collection elements, results and pure outputs. Provisional schemes
+instantiate these variables independently per use. Runtime gathers concrete
+types from the inferred call, including annotations and the supplied arguments
+of an alias, and checks CLR constraints with `MakeGenericMethod` during
+preparation. It substitutes the same types into the source-order signature
+and the reordered call plan. An unresolved template can never enter a host
+binding. Nullable generic returns are resolved after the type arguments are
+known so a nullable reference can introduce an option without changing
+ordinary value types.
+
 For imported calls with non-sealed reference parameters, provisional input
 variables let inference observe the source type before checking CLR
 assignability. Only supplied arguments can specialize an external signature.
@@ -102,6 +114,16 @@ survive serialization. Executable LIR transports the projected tuple through
 the supplied descriptor. Compiled targets reconstruct the positions from
 the selected method, emit typed `out` locals and assemble the result from a
 single invocation. Ordinary provider linkage continues to reject byrefs.
+
+For a specialized direct import, `ClrMethodLink` records the open definition's
+parameter identities and generic arity plus an ordered array of assembly-qualified
+type arguments. This distinguishes even parameterless calls such as
+`Enumerable.Empty<int64>()` and `Enumerable.Empty<string>()`. Executable LIR
+compares that identity with the supplied binding. The compiler resolves the
+definition, closes it before planning conversions, and emits explicit type
+arguments in generated C# and the assembly build. Native AOT sees direct,
+closed calls. Ordinary generic FFI links and synthetic default constructors
+keep their existing representation.
 
 HIR and optimization see effectful host externals. After optimization,
 `ClrBindings.bindDotNetImports` replaces reachable declarations with exact

@@ -144,7 +144,8 @@ module DotNetImports =
         let scalar info (t: System.Type) =
             let core = Nullable.GetUnderlyingType(t) |> Option.ofObj |> Option.defaultValue t
             let projections =
-                if core = typeof<string> then [plain TString]
+                if core.IsGenericParameter then [plain (TVar(core.GenericParameterPosition+1))]
+                elif core = typeof<string> then [plain TString]
                 elif core = typeof<bool> then [plain TBool]
                 elif core = typeof<int64> then [plain TInt]
                 elif core = typeof<double> then [plain TFloat]
@@ -153,7 +154,9 @@ module DotNetImports =
                     [{ plain TInt with Numeric = 1 }]
                 elif enumType core || objectType core then [plain (TNamed(register core))]
                 else []
-            optional info t projections
+            // An unconstrained T inherits the caller's nullability. Reflection
+            // reports it as nullable even for an ordinary IEnumerable<T>.
+            if t.IsGenericParameter then projections else optional info t projections
         match elementType native with
         | None -> scalar info native
         | Some t ->
@@ -193,7 +196,12 @@ module DotNetImports =
             rejections.Add { ClrSignature = string method; Reason = reason; InputCount = arity }
             []
         if method.IsAbstract && method.IsStatic then reject "Static abstract interface member"
-        elif method.ContainsGenericParameters then reject "Open generic method"
+        elif method.ContainsGenericParameters && (not method.IsGenericMethodDefinition || declaring = typeof<Activator>) then
+            reject "Open generic type or runtime activation"
+        elif method.IsGenericMethodDefinition && method.CustomAttributes |> Seq.exists (fun a ->
+                a.AttributeType.FullName = "System.Diagnostics.CodeAnalysis.RequiresDynamicCodeAttribute" ||
+                a.AttributeType.FullName = "System.Diagnostics.CodeAnalysis.RequiresUnreferencedCodeAttribute") then
+            reject "Generic method requires dynamic code or unreferenced metadata"
         elif method.CallingConvention.HasFlag CallingConventions.VarArgs then reject "Variable argument list"
         elif instance && declaring.IsValueType && not (getter || setter ||
                 readonlyMember declaring.CustomAttributes || readonlyMember method.CustomAttributes) then
@@ -260,7 +268,7 @@ module DotNetImports =
                 match c.Plan with
                 | None -> 0
                 | Some(_,inputs) -> inputs |> List.sumBy (function Supplied _ -> 0 | _ -> 1)
-            c.Rank,defaults,not c.Outputs.IsEmpty
+            c.Rank,defaults,not c.Outputs.IsEmpty,c.Method.IsGenericMethod
         let best = choices |> List.map rank |> List.min
         choices |> List.filter (fun c -> rank c = best)
 
@@ -502,11 +510,32 @@ module DotNetImports =
           Function = { Name = name; RequiredPermissions = HostPermissions.Native
                        Scheme = Forall([], choice.Signature); Arity = choice.Arity; Impl = invoke } }
 
+    // NullabilityInfo reports unconstrained T and T? alike. For a bare
+    // generic return, the return annotation overrides the nullable context.
+    // T? is optional for references but still a plain T for value types.
+    let private nullableGenericResult (method: MethodBase) =
+        match method with
+        | :? MethodInfo as m when m.IsGenericMethodDefinition && m.ReturnType.IsGenericParameter ->
+            let annotation name (attrs: seq<CustomAttributeData>) =
+                attrs |> Seq.tryPick (fun a ->
+                    if a.AttributeType.FullName = "System.Runtime.CompilerServices." + name then
+                        match a.ConstructorArguments[0].Value with
+                        | :? byte as flag -> Some(flag = 2uy)
+                        | _ -> None
+                    else None)
+            annotation "NullableAttribute" m.ReturnParameter.CustomAttributes
+            |> Option.orElseWith (fun () -> annotation "NullableContextAttribute" m.CustomAttributes)
+            |> Option.orElseWith (fun () -> annotation "NullableContextAttribute" (nonNull m.DeclaringType).CustomAttributes)
+            |> Option.defaultValue false
+        | _ -> false
+
     // Give each occurrence an independent provisional type. Preserve the parts
     // shared by all candidates so normal inference can propagate constraints
     // through let bindings, pipelines and higher-order arguments.
     let private provisional flexible name (choices: Candidate list) =
-        let mutable id = 0
+        // Template variables use the method's one-based generic positions.
+        let mutable id = choices |> List.map (fun c ->
+            if c.Method.IsGenericMethodDefinition then c.Method.GetGenericArguments().Length else 0) |> List.max
         let rec common types =
             match List.distinct types with
             | [t] -> t
@@ -527,7 +556,13 @@ module DotNetImports =
                     else input
                 TFun(parameter,openInputs (index+1) rest)
             | result -> result
-        let signature = common (choices |> List.map _.Signature) |> openInputs 0
+        let template c =
+            if nullableGenericResult c.Method then
+                id <- id + 1
+                let rec result = function TFun(a,b) -> TFun(a,result b) | _ -> TVar id
+                result c.Signature
+            else c.Signature
+        let signature = common (choices |> List.map template) |> openInputs 0
         { Name = name; RequiredPermissions = HostPermissions.Native
           Scheme = Forall([1..id], signature); Arity = choices |> List.map _.Arity |> List.min
           Impl = fun _ _ -> invalidOp "Unresolved .NET method." }
@@ -543,6 +578,68 @@ module DotNetImports =
         | TList a, TList b | TOption a, TOption b -> matches a b
         | TTuple xs, TTuple ys -> xs.Length = ys.Length && List.forall2 matches xs ys
         | _ -> inferred = concrete
+
+    // Generic inference is local to one imported occurrence. Concrete numeric
+    // arguments use FScript's native widths, never an arbitrary narrow overload.
+    let private closeGeneric (types: Collections.Generic.Dictionary<string,System.Type>) inferred (choice: Candidate) =
+        let definition = choice.Method :?> MethodInfo
+        let parameters = definition.GetGenericArguments()
+        let mutable substitutions = Map.empty
+        let mutable conflict = false
+        let nullableResult = nullableGenericResult definition
+        let rec collect template actual =
+            match template,actual with
+            | _, (TVar _ | TNumeric _ | TBitwise _) -> ()
+            | TVar i, t ->
+                let t = match t with TIntegerLiteral _ -> TInt | _ -> t
+                match Map.tryFind i substitutions with
+                | _ when not (Types.ftvType t).IsEmpty -> ()
+                | None -> substitutions <- Map.add i t substitutions
+                | Some previous -> if previous <> t then conflict <- true
+            | TFun(a,b),TFun(x,y) -> collect a x; collect b y
+            | TOption t,TOption v | TList t,TList v -> collect t v
+            | TTuple ts,TTuple vs when ts.Length = vs.Length -> List.iter2 collect ts vs
+            | _ -> ()
+        let scalar = function
+            | TInt -> Some typeof<int64>
+            | TFloat -> Some typeof<double>
+            | TBool -> Some typeof<bool>
+            | TString -> Some typeof<string>
+            | TNamed name when types.ContainsKey name -> Some types[name]
+            | _ -> None
+        let native = function
+            | TOption t -> scalar t |> Option.map (fun t ->
+                if t.IsValueType then typedefof<Nullable<_>>.MakeGenericType(t) else t)
+            | t -> scalar t
+        let rec gather signature evidence =
+            match signature,evidence with
+            | TFun(a,b),TFun(x,y) -> collect a x; gather b y
+            | TVar i,TOption t when nullableResult ->
+                if not (substitutions.ContainsKey i) then collect signature t
+            | _ -> collect signature evidence
+        gather choice.Signature inferred
+        if conflict then Error "Conflicting types for a repeated generic parameter."
+        elif substitutions.Count < parameters.Length then Ok choice
+        else
+            let arguments = parameters |> Array.choose (fun p -> native substitutions[p.GenericParameterPosition+1])
+            if arguments.Length <> parameters.Length then Error "Generic arguments must be supported scalar or nominal .NET types."
+            elif definition.DeclaringType = typeof<Enum> && not arguments[0].IsEnum then
+                Error "System.Enum requires an enum type argument."
+            else
+                try
+                    let method = definition.MakeGenericMethod(arguments)
+                    let substitute = Types.substitute substitutions
+                    let rec result = function
+                        | TFun(a,b) -> TFun(substitute a,result b)
+                        | t when nullableResult && not method.ReturnType.IsValueType ->
+                            match substitute t with TOption _ as opt -> opt | core -> TOption core
+                        | t -> substitute t
+                    let rec close c =
+                        { c with Method = method; Signature = result c.Signature; Return = result c.Return
+                                 Outputs = c.Outputs |> List.map (fun (i,t) -> i,substitute t)
+                                 Plan = c.Plan |> Option.map (fun (original,slots) -> close original,slots) }
+                    Ok (close choice)
+                with :? ArgumentException -> Error "The inferred type arguments do not satisfy the CLR generic constraints."
 
     // Only nominal reference inputs may widen. Neither structural FScript
     // values nor CLR value types participate, even through an interface.
@@ -775,7 +872,7 @@ module DotNetImports =
         let rec resolve first pending =
             let needsEvidence (name,_,choices) =
                 match choices with
-                | [c] -> arguments c.Signature |> List.indexed |> List.exists (fun (i,t) -> flexible types sites[name].Offset i t)
+                | [c] when not c.Method.IsGenericMethodDefinition -> arguments c.Signature |> List.indexed |> List.exists (fun (i,t) -> flexible types sites[name].Offset i t)
                 | _ -> true
             if not (List.exists needsEvidence pending) then
                 // Primitive-only programs skip discovery. Property updates only
@@ -794,12 +891,14 @@ module DotNetImports =
                 // evidence for those slots, never an expected return type.
                 let evidence name =
                     let site = sites[name]
+                    let generic = site.Choices |> List.exists (fun c -> c.Method.IsGenericMethodDefinition)
                     let rec fill index typ =
                         match typ with
                         | TFun(input,rest) ->
                             let actual =
                                 match input,site.Arguments.TryGetValue index with
                                 | TVar _,(true,(_,((TNamed _ | TOption(TNamed _)) as t))) -> t
+                                | _,(true,(_,t)) when generic && not (Types.ftvType input).IsEmpty && (Types.ftvType t).IsEmpty -> t
                                 | _ -> input
                             TFun(actual,fill (index+1) rest)
                         | _ -> typ
@@ -810,19 +909,38 @@ module DotNetImports =
                 let mutable changed = false
                 let narrowed = pending |> List.map (fun (name,span,choices) ->
                     let typ = evidence name
+                    let mutable rejection = None
                     let compatible = choices |> List.choose (fun c ->
-                        let bound = specialize name typ c
-                        if matches typ bound.Signature then Some(c,arguments bound.Signature) else None)
+                        let projected =
+                            if c.Method.IsGenericMethodDefinition then closeGeneric types typ c
+                            else Ok c
+                        match projected with
+                        | Error reason -> rejection <- Some reason; None
+                        | Ok candidate when candidate.Method.IsGenericMethodDefinition ->
+                            Some(candidate,arguments candidate.Signature)
+                        | Ok candidate ->
+                            let bound = specialize name typ candidate
+                            if matches typ bound.Signature then
+                                if c.Method.IsGenericMethodDefinition then changed <- true
+                                Some(candidate,arguments bound.Signature)
+                            else None)
                     let remaining = compatible |> List.choose (fun (c,inputs) ->
                         let dominated = compatible |> List.exists (fun (other,otherInputs) ->
                             inputs = otherInputs && moreSpecific types (arguments other.Signature) (arguments c.Signature))
                         if dominated then None else Some c)
-                    if remaining.IsEmpty then noMatch types sites[name] span choices typ
+                    if remaining.IsEmpty then
+                        match rejection with
+                        | Some reason -> diagnose sites[name] span choices (GenericInference reason)
+                        | None -> noMatch types sites[name] span choices typ
                     if remaining.Length < choices.Length then changed <- true
                     name,span,remaining)
                 // Default unconstrained arguments (e.g. empty lists) to ordinary
                 // values only after all available type evidence has propagated.
                 let defaults = narrowed |> List.map (fun (name,span,choices) ->
+                    // A still-open template cannot displace an applicable closed
+                    // overload once all available evidence has propagated.
+                    let closed = choices |> List.filter (fun c -> not c.Method.IsGenericMethodDefinition)
+                    let choices = if closed.IsEmpty then choices else closed
                     let ranked = choices |> List.groupBy (fun c -> arguments c.Signature) |> List.collect (snd >> bestRanks)
                     let preferred = ranked |> List.groupBy _.Method |> List.collect (fun (_,group) ->
                         let lift c = let _,_,n = c.Rank in n
@@ -840,6 +958,9 @@ module DotNetImports =
                 if changed then resolve false narrowed
                 elif List.exists2 (fun (_,_,a) (_,_,b) -> List.length a <> List.length b) narrowed defaults then resolve false defaults
                 else
+                    for name,span,cs in narrowed do
+                        if cs |> List.exists (fun c -> c.Method.IsGenericMethodDefinition) then
+                            diagnose sites[name] span cs (GenericInference "Cannot infer all type arguments. Add a concrete argument or result type annotation.")
                     match narrowed |> List.tryFind (fun (_,_,xs) -> xs.Length > 1) with
                     | Some(name,span,choices) -> diagnose sites[name] span choices Ambiguous
                     | None -> narrowed |> List.map (fun (name,span,cs) -> name,span,specialize name (evidence name) cs.Head)

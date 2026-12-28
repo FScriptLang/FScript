@@ -12,6 +12,7 @@ module DotNetDiagnostics =
         | UnsupportedType of reason: string
         | MissingMember of kind: string
         | UnsupportedSignature
+        | GenericInference of reason: string
         | Ambiguous
         | NoMatch of inferred: Type
         | ArgumentMismatch of index: int * actual: Type * expected: Type list
@@ -51,6 +52,7 @@ module DotNetDiagnostics =
             | UnsupportedType reason -> $"Unsupported .NET type '{name}'. {reason}"
             | MissingMember kind -> $"No {kind} '{name}'."
             | UnsupportedSignature -> $"No supported signature for '{name}'."
+            | GenericInference reason -> $"Cannot specialize generic method '{name}'. {reason}"
             | Ambiguous ->
                 let signatures = d.Candidates |> List.map _.ScriptType |> List.distinct
                 let hint =

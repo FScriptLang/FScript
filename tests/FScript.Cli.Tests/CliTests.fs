@@ -1476,13 +1476,15 @@ import dotnet::System.Text as Text
 import dotnet::System.Globalization as Culture
 let dateFromText = Bcl.DateTime.ParseExact "20261225" (provider => Culture.CultureInfo.InvariantCulture, format => "yyyyMMdd")
 let bytes = Text.Encoding.UTF8.GetBytes "A"
+let empty: string list = Linq.Enumerable.Empty()
+let generic = Linq.Enumerable.Concat empty (Linq.Enumerable.Distinct ["a";"a";"b"])
 let scale (x: int) (factor: int = 2) = x * factor
 let answer = Json.JsonElement.Parse "21"
 let computed = scale (factor => 2, x => answer.GetInt32())
 let (parsed, number) = Bcl.Int32.TryParse (s => "42")
 let (valid, address) = Net.IPAddress.TryParse "bad"
 let parts = (Bcl.DateOnly 2026 12 25).Deconstruct()
-let outputs = (parsed, number, valid, address, parts, computed, scale 2 (factor => 3), dateFromText.Year, bytes)
+let outputs = (parsed, number, valid, address, parts, computed, scale 2 (factor => 3), dateFromText.Year, bytes, List.length generic)
 let (accepted, url) = Bcl.Uri.TryCreate "https://example.com" Bcl.UriKind.Absolute
 let options = Bcl.StringSplitOptions.TrimEntries ||| Bcl.StringSplitOptions.RemoveEmptyEntries
 let enums = (accepted, (options &&& ~Bcl.StringSplitOptions.RemoveEmptyEntries).has Bcl.StringSplitOptions.TrimEntries, (Bcl.DateTime 2026 12 25).DayOfWeek)
@@ -1516,6 +1518,6 @@ let n = Bcl.Math.Abs (List.length Env.Arguments)
         proc.WaitForExit()
         Assert.That(proc.ExitCode, Is.Zero)
         Assert.That(text, Does.Contain("https://example.com:8080/native").And.Contain("8080, 1, 9, 26"))
-        Assert.That(text, Does.Contain("(true, 42, false, None, (2026, 12, 25), 42, 6, 2026, [65])"))
+        Assert.That(text, Does.Contain("(true, 42, false, None, (2026, 12, 25), 42, 6, 2026, [65], 2)"))
         Assert.That(text, Does.Contain("(true, true, Friday)"))
         Assert.That(text, Does.Contain("hello-standalone").And.Contain("AQIDBA==").And.Contain("Some 7, 4, 1)"))

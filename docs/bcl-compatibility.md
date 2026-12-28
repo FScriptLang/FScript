@@ -1,11 +1,11 @@
 # Direct .NET imports — BCL compatibility review
 
-With interface and abstract class support, **44 of 67 tasks worked on the first attempt**.
+With generic method inference, **53 of 74 tasks worked on the first attempt**.
 One more worked after changing how the same member was called, bringing
-the total to **45 of 67 (67.2%)**. One remaining task had indistinguishable
-overloads and 21 hit an unsupported type, signature or receiver.
+the total to **54 of 74 (73.0%)**. One remaining task had indistinguishable
+overloads and 19 hit an unsupported type, signature or receiver.
 
-All 45 successes and two separately tested alternatives returned the expected
+All 54 successes and two separately tested alternatives returned the expected
 results in the AST interpreter, executable serialized LIR, generated C#,
 .NET IL and Native AOT. The largest observed gap was in resolving usable
 signatures. We saw no target-specific failures in this set.
@@ -23,20 +23,27 @@ The HTTP cases only construct or inspect objects. No requests are sent.
 | Text | 4 | 0 | 3 | 7 |
 | Math and parsing | 5 | 1 | 1 | 7 |
 | Dates and times | 7 | 0 | 0 | 7 |
-| Collections | 3 | 0 | 4 | 7 |
+| Collections | 12 | 0 | 2 | 14 |
 | Regular expressions | 5 | 0 | 2 | 7 |
 | URIs | 5 | 0 | 0 | 5 |
 | JSON | 2 | 0 | 3 | 5 |
 | HTTP | 0 | 0 | 4 | 4 |
 | Byte conversions and hashing | 4 | 0 | 1 | 5 |
 | Process and environment | 4 | 0 | 2 | 6 |
-| **Total** | **44** | **1** | **22** | **67** |
+| **Total** | **53** | **1** | **20** | **74** |
 
 The [probe list](../benchmarks/bcl-compatibility/review.py) contains the
 exact expressions and assertions. Successful examples include reading files
 into lists, a nullable LINQ maximum, a regex with combined flags, reading a
 matched value, constructing a relative URI, parsing with an output parameter,
 updating process start information and hashing a byte list.
+
+On the original 67 tasks, generic method inference improved the success
+count from 45 to 47. LINQ `Distinct` and `Reverse` now work directly.
+The seven additional probes also passed on the first attempt. They cover
+result-driven inference with `Empty`, a scalar parameter with `Repeat`,
+and collection inputs with `Concat`, `Contains`, `Take`, `Skip` and
+`SequenceEqual`.
 
 ## Calls that needed help
 
@@ -68,7 +75,7 @@ let bytes = (Text.UTF8Encoding()).GetBytes "A" // [65]
 let count = Rx.Regex.Count "ab" "."           // 2
 ```
 
-## Why 22 tasks were blocked
+## Why 20 tasks were blocked
 
 Each row counts a task once by its main obstacle. Several tasks would still
 need additional features after that obstacle was removed. The explanations
@@ -80,11 +87,10 @@ combine observed diagnostics, local .NET 11 metadata and the
 | 2 | `String.Trim`, `String.Split` | FScript strings have no automatic CLR instance lookup. The script can use `String.trim` and `String.split` for these examples. |
 | 1 | `String.Format` | The tested overload needs boxing an integer as `Object`. FScript interpolation already handles this example. |
 | 1 | `Math.BigMul` returning a single integer | Signed and unsigned 32-bit overloads both project to the same FScript signature. An `int` result annotation cannot distinguish them. |
-| 2 | LINQ `Distinct`, `Reverse` | Require closing a generic method from its input element type. `List.distinct` and `List.rev` already cover these cases. |
-| 2 | LINQ `Select`, `Regex.Replace` with a function | Require delegate conversion. `Select` also requires generic inference. The original string mismatch now also identifies the rejected delegate overload. |
+| 2 | LINQ `Select`, `Regex.Replace` with a function | Require delegate conversion. The original string mismatch now also identifies the rejected delegate overload. |
 | 2 | `Dictionary<string,int>()`, `Environment.GetEnvironmentVariables` | A generic dictionary constructor and a non-generic `IDictionary` return need different projections. Neither is supported. |
 | 1 | `Regex.Matches(...).Count` | `MatchCollection` is a concrete enumerable outside the supported collection shapes. |
-| 2 | `JsonSerializer.Serialize`, `Deserialize` | The typed forms need generic methods and options. Deserialization also needs result-type inference. Serializer metadata and AOT behavior need separate verification. |
+| 2 | `JsonSerializer.Serialize`, `Deserialize` | The reflection-based overloads require dynamic code or unreferenced metadata. The metadata-based overloads require unsupported serializer types. |
 | 4 | `HttpMethod.Get`, `HttpClient`, `HttpRequestMessage`, `StringContent` | The selected assembly set omits `System.Net.Http`. Only the first case avoids disposable objects. |
 | 4 | `File.OpenRead`, `JsonDocument.Parse`, `SHA256.Create`, `Process.GetCurrentProcess` | The results implement `IDisposable`. |
 | 1 | `File.ReadAllTextAsync` | Requires a task projection and an omitted cancellation token. |
@@ -93,11 +99,9 @@ combine observed diagnostics, local .NET 11 metadata and the
 
 1. **Review the trusted assembly set.** Evaluate `HttpMethod.Get` separately
    before adding HTTP assemblies. Keep resource lifetime decisions explicit.
-2. **Test generic methods before callbacks or tasks.** Start with
-   `Distinct` and `Reverse` to validate element inference and AOT
-   specialization. The next cases, `Select` and JSON serialization, have
-   independent blockers. Assess the benefit against existing FScript list
-   and JSON functions before committing to a general solution.
+2. **Assess delegate conversion.** Use `Select` and the callback overload of
+   `Regex.Replace` to test function argument inference, lifetime and AOT
+   emission. JSON serialization has a separate metadata requirement.
 3. **Review resource lifetime before HTTP or stream support.** Seven blocked
    tasks involve disposable objects, including three HTTP types. Adding
    assemblies alone would leave those cases blocked. Keep delegates, task

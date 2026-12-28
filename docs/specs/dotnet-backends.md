@@ -50,6 +50,14 @@ CLR linkage is serializable. Exact public overloads, instance receivers, and con
 
 Provider classes may expose public static parameterless `FScriptCompiledFunctions` and `FScriptCompiledTypes` methods returning `IEnumerable<KeyValuePair<string, MethodInfo>>` and `IEnumerable<KeyValuePair<string, Type>>` respectively. Keys name registered script bindings. Compiler-only discovery links reachable declarations to exact typed CLR methods/types, overriding the legacy SDK adapter for those bindings. Metadata factories and unused bindings do not become runtime roots. This optional BCL contract preserves the frozen SDK registration records. Typed entry points must preserve the registered semantics and use immutable or snapshot-compatible external representations; unsupported shapes can use explicit adapters.
 
+For [direct generic .NET imports](direct-dotnet-interop.md#generic-methods),
+each occurrence must have a closed method before compilation. Serialized
+linkage identifies the method definition and its ordered CLR type arguments.
+The compiler uses the closed parameter and result types for conversions and
+emits explicit type arguments. This also applies to methods with no input
+parameters. Generated programs do not use reflection to infer or construct
+these calls at runtime.
+
 An opaque generic host type can bind a public CLR reference type definition of the same arity. A provider's public static generic methods are specialized from closed script signatures, including type arguments that are generated records or unions. Open parameter and result shapes must agree with the compiled CLR representation. Generated calls use explicit CLR type arguments. Open generic methods are outside the IL expansion contract.
 
 The optional `FScriptCompiledWorkerFunctions` companion has the same metadata shape as `FScriptCompiledFunctions`. Each method's final CLR parameter is `Action<Action>`, supplied by the compiler and absent from the script signature. The supplied scheduler tracks the worker in the compiled task scope, including its failure. The default Mailbox provider uses this contract.

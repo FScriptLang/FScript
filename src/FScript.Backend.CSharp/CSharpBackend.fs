@@ -714,12 +714,24 @@ module CSharpBackend =
                 let declaring = nonNull declaring
                 let method: MethodBase | null =
                     if link.GenericArity > 0 then
-                        declaring.GetMethods(BindingFlags.Public ||| BindingFlags.Static)
+                        let flags = if link.IsStatic then BindingFlags.Static else BindingFlags.Instance
+                        declaring.GetMethods(BindingFlags.Public ||| flags)
                         |> Array.filter (fun method ->
                             method.Name = memberName && method.IsGenericMethodDefinition
                             && method.GetGenericArguments().Length = link.GenericArity
                             && (method.GetParameters() |> Array.map (fun p -> string p.ParameterType)) = link.Parameters)
-                        |> function [| method |] -> method | _ -> null
+                        |> function
+                        | [| definition |] ->
+                            match link.GenericArguments with
+                            | null -> definition
+                            | names ->
+                                let arguments = names |> Array.map (fun name ->
+                                    match System.Type.GetType(name,false) with
+                                    | null -> fail "FSC6003" $"Cannot resolve CLR generic argument '{name}'." (Some span)
+                                    | t -> t)
+                                try definition.MakeGenericMethod(arguments)
+                                with :? ArgumentException -> null
+                        | _ -> null
                     else
                         let parameterTypes = link.Parameters |> Array.map (fun name ->
                             let t = System.Type.GetType(name,false)
@@ -759,6 +771,8 @@ module CSharpBackend =
                     let returnType = match method with :? MethodInfo as m -> m.ReturnType | _ -> declaring
                     let genericSuffix =
                         if link.GenericArity = 0 then ""
+                        elif not method.ContainsGenericParameters then
+                            "<" + (method.GetGenericArguments() |> Array.map typeName |> String.concat comma) + ">"
                         else
                             let generic = genericArguments span method (List.zip semanticInputs (Array.toList parameterTypes)) result returnType
                             "<" + generic + ">"
