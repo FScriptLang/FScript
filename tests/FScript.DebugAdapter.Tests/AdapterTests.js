@@ -259,3 +259,128 @@ Test.each "rows" [("first", 3); ("second", 4)] (fun value ->
   assert.deepEqual(result.body, {passed: false, message: 'Expected 6, got 8.', source: program, line: 4, column: 5});
   await client.wait(message => message.event === 'terminated');
 });
+
+async function clrFixture(t,source) {
+  const {client,program,dir} = await fixture(t,source);
+  const configurationPath = path.join(dir,'fscript.toml');
+  fs.writeFileSync(configurationPath,'[runtime]\npermissions=["Native","Threading"]\n');
+  await client.launch(program,{configurationPath});
+  return {client,program};
+}
+
+test('direct imports expose safe values and await CLR tasks through DAP', async t => {
+  const {client,program} = await clrFixture(t,`import dotnet::System as Bcl
+import dotnet::System.IO as IO
+let date = Bcl.DateTime (year => 2026, month => 12, day => 25)
+let reader = IO.StringReader "hello"
+let line = reader.ReadLineAsync() |> Task.await
+let parts = "red,blue".Split ","
+reader.Dispose()
+date.Year`);
+  const points = await client.request('setBreakpoints',{source:{path:program}, breakpoints:[{line:7}]});
+  assert.equal(points.body.breakpoints[0].verified,true);
+  await client.request('configurationDone');
+  const stop = await client.wait(m => m.event === 'stopped');
+  assert.equal(stop.body.reason,'breakpoint');
+  const {threadId} = stop.body;
+  const stack = (await client.request('stackTrace',{threadId})).body.stackFrames;
+  assert.equal(stack.length,1);
+  const frameId = stack[0].id;
+  const scopes = (await client.request('scopes',{frameId})).body.scopes;
+  const locals = scopes.find(s=>s.name==='Locals');
+  const vars = (await client.request('variables',{variablesReference:locals.variablesReference})).body.variables;
+  assert.ok(!vars.some(v => v.name.includes('#')));
+  const date = vars.find(v=>v.name==='date');
+  assert.equal(date.type,'System.DateTime');
+  const props = (await client.request('variables',{variablesReference:date.variablesReference})).body.variables;
+  assert.equal(props.find(v=>v.name==='Year').value,'2026');
+  assert.equal((await client.request('evaluate',{frameId,expression:'date.Day'})).body.result,'25');
+  assert.equal((await client.request('evaluate',{frameId,expression:'reader.ReadLine()'})).success,false);
+  assert.equal(vars.find(v=>v.name==='parts').indexedVariables,2);
+  const line = vars.find(v=>v.name==='line');
+  assert.equal((await client.request('variables',{variablesReference:line.variablesReference})).body.variables[0].value,'"hello"');
+  await client.request('continue',{threadId});
+  await client.wait(m=>m.event==='terminated');
+});
+
+for (const command of ['stepIn','next']) {
+  test(command+' on a synchronous CLR call respects FScript callbacks', async t => {
+    const {client,program} = await clrFixture(t,`import dotnet::System.Linq as Linq
+let twice x =
+    x * 2
+Linq.Enumerable.Select [21] twice`);
+    await client.request('setBreakpoints',{source:{path:program},breakpoints:[{line:4}]});
+    await client.request('configurationDone');
+    const first = await client.wait(m=>m.event==='stopped');
+    const {threadId} = first.body;
+    await client.request('setBreakpoints',{source:{path:program},breakpoints:[]});
+    await client.request(command,{threadId});
+    const step = await client.wait(m=>m.event==='stopped');
+    const frames = (await client.request('stackTrace',{threadId:step.body.threadId})).body.stackFrames;
+    assert.equal(frames[0].line, command==='stepIn' ? 3 : 4);
+    if (command==='stepIn') {
+      assert.equal(frames[0].name,'twice');
+      assert.equal((await client.request('evaluate',{frameId:frames[0].id,expression:'x'})).body.result,'21');
+    } else assert.equal(frames.length,1);
+    await client.request('continue',{threadId});
+    await client.wait(m=>m.event==='terminated');
+  });
+}
+
+test('CLR failures report the original caller location and no argument wrapper frame', async t => {
+  const {client} = await clrFixture(t,`import dotnet::System as Bcl
+let invalid () =
+    Bcl.DateTime (year => 2026, month => 13, day => 1)
+invalid()`);
+  await client.request('configurationDone');
+  const stop = await client.wait(m=>m.event==='stopped');
+  assert.equal(stop.body.reason,'exception');
+  const {threadId} = stop.body;
+  const frames = (await client.request('stackTrace',{threadId})).body.stackFrames;
+  assert.equal(frames[0].line,3);
+  assert.equal(frames[0].name,'invalid');
+  assert.equal(frames.length,2);
+  await client.request('continue',{threadId});
+  await client.wait(m=>m.event==='terminated');
+});
+
+test('nested CLR snapshots expand one list or map at a time', async t => {
+  const {client,program} = await clrFixture(t,`import dotnet::System.Linq as Linq
+let tables = Linq.Enumerable.Repeat { ["b"] = [3]; ["a"] = [1;2] } 2
+List.length tables`);
+  await client.request('setBreakpoints',{source:{path:program},breakpoints:[{line:3}]});
+  await client.request('configurationDone');
+  const {threadId} = (await client.wait(m=>m.event==='stopped')).body;
+  const frameId = (await client.request('stackTrace',{threadId})).body.stackFrames[0].id;
+  const tables = (await client.request('evaluate',{frameId,expression:'tables'})).body;
+  const expand = async ({variablesReference}) => (await client.request('variables',{variablesReference})).body.variables;
+  const items = await expand(tables);
+  assert.equal(items.length,2);
+  const fields = await expand(items[0]);
+  assert.equal(fields.length,2);
+  assert.deepEqual((await expand(fields[0])).map(v=>v.value),['1','2']);
+  await client.request('continue',{threadId});
+  await client.wait(m=>m.event==='terminated');
+});
+
+test('generic CLR inspection leaves getters and indexers unevaluated', async t => {
+  const {client,program} = await clrFixture(t,`import dotnet::System as Bcl
+import dotnet::System.Text.Json as J
+let cell = Bcl.Lazy<int> 42
+let root = (J.JsonDocument.Parse "[7]").RootElement
+let number = root[0].GetInt32()
+number`);
+  await client.request('setBreakpoints',{source:{path:program},breakpoints:[{line:6}]});
+  await client.request('configurationDone');
+  const {threadId} = (await client.wait(m=>m.event==='stopped')).body;
+  const frameId = (await client.request('stackTrace',{threadId})).body.stackFrames[0].id;
+  const evaluate = expression => client.request('evaluate',{frameId,expression});
+  const cell = (await evaluate('cell')).body;
+  assert.equal(cell.type,'System.Lazy<int>');
+  const props = (await client.request('variables',{variablesReference:cell.variablesReference})).body.variables;
+  assert.equal(props.find(p=>p.name==='Value').value,'<getter not evaluated>');
+  assert.equal((await evaluate('root[0]')).success,false);
+  assert.equal((await evaluate('number')).body.result,'7');
+  await client.request('continue',{threadId});
+  await client.wait(m=>m.event==='terminated');
+});

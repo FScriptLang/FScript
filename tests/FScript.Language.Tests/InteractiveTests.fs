@@ -70,3 +70,10 @@ type InteractiveTests () =
         let second = submit first.Session "n + 1"
         Pretty.valueToString second.State.LastValue |> should equal "15"
         (fun () -> submit first.Session "n + 2" |> ignore) |> should throw typeof<EvalException>
+
+    [<Test>]
+    member _.``Later submissions retain parameter names and defaults`` () =
+        let first = submit (Interactive.create []) "let scale x (factor: int = 2) = x * factor"
+        let second = submit first.Session "let twice = scale 4"
+        let third = submit second.Session "scale (factor => 3, x => twice)"
+        Pretty.valueToString third.State.LastValue |> should equal "24"

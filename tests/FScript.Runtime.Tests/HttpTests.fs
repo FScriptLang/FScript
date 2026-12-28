@@ -17,6 +17,38 @@ type HttpTests() =
         | other -> failwithf "Expected HttpResult.%s, got %s" expectedCase (Pretty.valueToString other)
 
     [<Test>]
+    member _.``Async direct HTTP imports await response and body inside the resource lifetime``() = task {
+        use server = new HttpTestServer(HttpTestServer.Reply("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"))
+        let source = $"""import dotnet::System.Net.Http as Net
+let handler = {{ Net.HttpClientHandler() with UseProxy = false }}
+use client = Net.HttpClient handler
+use response = client.GetAsync "{server.Url}" |> Task.await
+response.Content.ReadAsStringAsync() |> Task.await"""
+        let host = HostInterop.ofExternsWithPermissions (HostPermissions.Native ||| HostPermissions.Threading) TaskFunctions.all
+        let actual = ScriptHost.loadSourceWithDotNetImports host source
+        Assert.That(Pretty.valueToString actual.LastValue, Is.EqualTo("\"ok\""))
+        let! request, _, _ = server.Request
+        Assert.That(request, Is.EqualTo("GET /test?q=1 HTTP/1.1"))
+    }
+
+    [<Test>]
+    member _.``Direct HTTP imports send and read synchronously over loopback with Native permission`` () = task {
+        use server = new HttpTestServer(HttpTestServer.Reply("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"))
+        let source = $"""import dotnet::System.Net.Http as Net
+let handler = {{ Net.HttpClientHandler() with UseProxy = false; AllowAutoRedirect = false }}
+use client = Net.HttpClient handler
+use request = Net.HttpRequestMessage Net.HttpMethod.Get "{server.Url}"
+use response = client.Send request
+use body = response.Content.ReadAsStream()
+(response.IsSuccessStatusCode, body.ReadByte(), body.ReadByte())"""
+        let trusted = HostInterop.withPermissions HostPermissions.Native HostInterop.empty
+        let actual = ScriptHost.loadSourceWithDotNetImports trusted source
+        Assert.That(Pretty.valueToString actual.LastValue, Is.EqualTo("(true, 111, 107)"))
+        let! request, _, _ = server.Request
+        Assert.That(request, Is.EqualTo("GET /test?q=1 HTTP/1.1"))
+    }
+
+    [<Test>]
     member _.``Permission is checked before request dispatch`` () =
         let source = "Http.get \"file:///tmp/file\" Http.defaults"
         for permissions in [HostPermissions.None; HostPermissions.IO; HostPermissions.Native; HostPermissions.Threading] do

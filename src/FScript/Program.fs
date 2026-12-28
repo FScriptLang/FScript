@@ -21,6 +21,11 @@ let reportTaskSharingWarning (warning: TaskSharingAnalysis.Diagnostic) =
     Console.Error.WriteLine($"{location warning.Span}: warning {warning.Code}: {warning.Message}")
     Console.Error.WriteLine($"  Related task access or capture: {location warning.RelatedSpan}")
 
+let formatSpan (span: Span) =
+    match span.Start.File with
+    | Some file -> sprintf "(%s:%d:%d)" file span.Start.Line span.Start.Column
+    | None -> sprintf "(line %d, col %d)" span.Start.Line span.Start.Column
+
 let runCompileCommand (argv: string array) =
     let usage () =
         Console.Error.WriteLine("Usage: fscript compile <program.fss> [--target <ir|csharp|dotnet>] [--output <directory>] [--reference <assembly.dll>] [--single-file|--aot] [--runtime <rid>] [--size-optimized|--no-size-optimized] [--no-aot] [--no-single-file] [--no-result]")
@@ -85,18 +90,21 @@ let runCompileCommand (argv: string array) =
                     let complete path =
                         report $"Compiled successfully in {timer.Elapsed.TotalSeconds:F1}s. Output: {path}"
                         0
-                    let program = FScript.parseFileWithIncludes sourceRoot scriptPath
                     settings.ConfigurationPath |> Option.iter (fun path -> report $"Loading configuration {path}...")
                     let loaded = EnvironmentLoader.loadWithInfoAndPermissions HostPermissions.All {settings with Permissions=None} |> function Ok environment -> environment | Error message -> failwith message
+                    let prepared = DotNetImports.prepareFileWithLibraries loaded.Libraries FScript.Compiler.Compiler.inferenceRegistration loaded.Registration [] sourceRoot scriptPath
                     let sdkReferences = if loaded.ProviderMethods.IsEmpty then [] else [typeof<FScript.Extensibility.ScriptValue>.Assembly.Location; typeof<Microsoft.FSharp.Core.Unit>.Assembly.Location]
                     let references = allOptions "--reference" @ loaded.AssemblyPaths @ sdkReferences |> List.distinct
                     let purity = FScript.Compiler.ClrBindings.providerPurity (loaded.ProviderMethods |> List.map snd)
-                    match FScript.Compiler.Compiler.compileWithRegistrationAndPurity loaded.Registration purity { Program = program; Externs = [] } with
+                    match FScript.Compiler.Compiler.compileWithRegistrationAndPurity prepared.Registration purity { Program = prepared.Program; Externs = [] } with
                     | Error diagnostics ->
                         diagnostics |> List.iter (fun diagnostic -> Console.Error.WriteLine($"{diagnostic.Code}: {diagnostic.Message}"))
                         4
                     | Ok compiled ->
                         let lir = loaded.ProviderMethods |> List.fold (fun program (names,method) -> FScript.Compiler.ClrBindings.bindProvider names method program) compiled.Lir
+                        let lir =
+                            let methods = prepared.Bindings |> List.map (fun b -> b.Function.Name, b.Method)
+                            FScript.Compiler.ClrBindings.bindDotNetImports prepared.NativeTypes methods lir
                         let nativeTarget = normalizedTarget = "dotnet" || normalizedTarget = "csharp"
                         let bundled =
                             if nativeTarget && settings.DefaultExterns then
@@ -158,17 +166,12 @@ let runCompileCommand (argv: string array) =
                         | _ -> usage ()
                 with
                 | ParseException error -> Console.Error.WriteLine($"Parse error: {error.Message}"); 1
-                | TypeException error -> Console.Error.WriteLine($"Type error: {error.Message}"); 2
+                | TypeException error -> Console.Error.WriteLine($"Type error {formatSpan error.Span}: {error.Message}"); 2
                 | :? UnauthorizedAccessException as ex -> Console.Error.WriteLine($"FSA5101: Cannot write compiler output: {ex.Message}"); 4
                 | :? IOException as ex -> Console.Error.WriteLine($"FSA5101: Cannot write compiler output: {ex.Message}"); 4
                 | ex -> Console.Error.WriteLine(ex.Message); 4
         | Ok _ -> Console.Error.WriteLine($"File not found: {scriptPath}"); 1
         | Error message -> Console.Error.WriteLine(message); usage ()
-
-let formatSpan (span: Span) =
-    match span.Start.File with
-    | Some file -> sprintf "(%s:%d:%d)" file span.Start.Line span.Start.Column
-    | None -> sprintf "(line %d, col %d)" span.Start.Line span.Start.Column
 
 let runTypedProgram printResult (registration: ExtensionRegistration) (program: Program) =
     let typed = TypeInfer.inferProgramWithRegistration registration program
@@ -238,17 +241,18 @@ let runAnalyzeCommand (argv: string array) =
             let loaded = EnvironmentLoader.loadWithInfoAndPermissions HostPermissions.All settings |> function Ok loaded -> loaded | Error message -> failwith message
             let providers = loaded.ProviderMethods |> List.map snd
             let purity = FScript.Compiler.ClrBindings.providerPurity providers
-            let options = TaskSharingContracts.fromProviders providers |> TaskSharingContracts.withRuntime loaded.Registration
-            let program = parseEnvironmentPrelude (Some(Path.GetFileName path)) [] @ FScript.parseFileWithIncludes settings.RootDirectory path
-            let resolved = TypeInfer.inferResolvedProgramWithRegistrationAndPurity loaded.Registration purity program
-            TaskSharingAnalysis.analyze loaded.Registration options resolved |> List.iter reportTaskSharingWarning
+            let prelude = parseEnvironmentPrelude (Some(Path.GetFileName path)) []
+            let prepared = DotNetImports.prepareFileWithLibraries loaded.Libraries id loaded.Registration prelude settings.RootDirectory path
+            let options = TaskSharingContracts.fromProviders providers |> TaskSharingContracts.withRuntime prepared.Registration
+            let resolved = TypeInfer.inferResolvedProgramWithRegistrationAndPurity prepared.Registration purity prepared.Program
+            TaskSharingAnalysis.analyze prepared.Registration options resolved |> List.iter reportTaskSharingWarning
             0
     with
     | ParseException error -> reportError error.Span error.Message
     | TypeException error -> reportError error.Span error.Message
     | error -> Console.Error.WriteLine(error.Message); 1
 
-let runFile printResult (registration: ExtensionRegistration) (rootDirectory: string) (scriptPath: string) (arguments: string list) =
+let runFile printResult (loaded: LoadedEnvironment) (rootDirectory: string) (scriptPath: string) (arguments: string list) =
     if not (File.Exists scriptPath) then
         Console.Error.WriteLine($"File not found: {scriptPath}")
         1
@@ -258,15 +262,12 @@ let runFile printResult (registration: ExtensionRegistration) (rootDirectory: st
             | "" -> scriptPath
             | value -> value
         let envProgram = parseEnvironmentPrelude (Some scriptName) arguments
-        let scriptProgram = FScript.parseFileWithIncludes rootDirectory scriptPath
-        let program = envProgram @ scriptProgram
-        runTypedProgram printResult registration program
+        let prepared = DotNetImports.prepareFileWithLibraries loaded.Libraries id loaded.Registration envProgram rootDirectory scriptPath
+        runTypedProgram printResult prepared.Registration prepared.Program
 
-let runSource printResult (registration: ExtensionRegistration) (_rootDirectory: string) (source: string) (arguments: string list) =
-    let combinedSource = $"{environmentPrelude None arguments}\n{source}"
-    let loaded = ScriptHost.loadSourceWithRegistration registration combinedSource
-    if printResult then Console.WriteLine(Pretty.valueToString loaded.LastValue)
-    loaded.ExitCode
+let runSource printResult (loaded: LoadedEnvironment) (_rootDirectory: string) (source: string) (arguments: string list) =
+    let prepared = DotNetImports.prepareSourceWithLibraries loaded.Libraries loaded.Registration (parseEnvironmentPrelude None arguments) source
+    runTypedProgram printResult prepared.Registration prepared.Program
 
 let tryGetLastExpressionType (typed: TypeInfer.TypedProgram) =
     typed
@@ -324,25 +325,20 @@ let printVersion () =
         | null -> "0.0.0"
         | v -> v.ToString()
 
-let runRepl printResult (registration: ExtensionRegistration) (_rootDirectory: string) =
+let runReplSession (input: TextReader) (output: TextWriter) (errors: TextWriter) printResult (loaded: LoadedEnvironment) =
     let initialProgram = parseEnvironmentPrelude None []
-    let initialSubmission = Interactive.createWithRegistration registration |> fun session -> Interactive.submit session initialProgram
+    let initialSubmission = ClrInteractive.create loaded initialProgram
     let mutable session = initialSubmission.Session
     let mutable exitCode = initialSubmission.State.ExitCode
     let mutable pendingLines: string list = []
     let mutable pendingBlankLines = 0
+    let mutable inBlock = false
     let mutable running = true
 
-    Console.CancelKeyPress.Add(fun args ->
-        args.Cancel <- true
-        running <- false
-        Console.WriteLine()
-        Environment.Exit(0))
-
     let tryRunPending () =
-        let source = String.concat "\n" pendingLines
+        let source = pendingLines |> List.rev |> String.concat "\n"
         let parsed = FScript.parse source
-        let submission = Interactive.submit session parsed
+        let submission = ClrInteractive.submit session parsed
         let typed = submission.TypedProgram
         let state = submission.State
         exitCode <- state.ExitCode
@@ -355,69 +351,58 @@ let runRepl printResult (registration: ExtensionRegistration) (_rootDirectory: s
             match tryGetLastExpressionType typed with
             | Some t ->
                 match tryFormatFunctionValueWithType state.LastValue t with
-                | Some signature -> Console.WriteLine(signature)
-                | None -> Console.WriteLine(Pretty.valueToString state.LastValue)
+                | Some signature -> output.WriteLine(signature)
+                | None -> output.WriteLine(Pretty.valueToString state.LastValue)
             | None ->
-                Console.WriteLine(Pretty.valueToString state.LastValue)
+                output.WriteLine(Pretty.valueToString state.LastValue)
         session <- submission.Session
         pendingLines <- []
         pendingBlankLines <- 0
 
-    while running do
-        if pendingLines.IsEmpty then
-            Console.Write("> ")
-        else
-            Console.Write(". ")
+    let submit force =
+        let reset () =
+            pendingLines <- []
+            pendingBlankLines <- 0
+        try tryRunPending ()
+        with
+        | ParseException _ when not force -> ()
+        | ParseException err ->
+            errors.WriteLine($"Parse error {formatSpan err.Span}: {err.Message}")
+            reset ()
+        | TypeException err ->
+            errors.WriteLine($"Type error {formatSpan err.Span}: {err.Message}")
+            reset ()
+        | EvalException err ->
+            errors.WriteLine($"Eval error {formatSpan err.Span}: {err.Message}")
+            reset ()
 
-        match Console.ReadLine() with
+    while running do
+        output.Write(if pendingLines.IsEmpty && not inBlock then "> " else ". ")
+        match input.ReadLine() with
         | null ->
-            if not pendingLines.IsEmpty then
-                try
-                    tryRunPending ()
-                with
-                | ParseException err ->
-                    Console.Error.WriteLine($"Parse error {formatSpan err.Span}: {err.Message}")
-                | TypeException err ->
-                    Console.Error.WriteLine($"Type error {formatSpan err.Span}: {err.Message}")
-                | EvalException err ->
-                    Console.Error.WriteLine($"Eval error {formatSpan err.Span}: {err.Message}")
+            if not pendingLines.IsEmpty then submit true
             running <- false
+        | "#begin" when not inBlock && pendingLines.IsEmpty -> inBlock <- true
+        | "#end" when inBlock ->
+            inBlock <- false
+            if not pendingLines.IsEmpty then submit true
+        | line when inBlock -> pendingLines <- line :: pendingLines
         | line when String.IsNullOrWhiteSpace(line) ->
             if not pendingLines.IsEmpty then
                 pendingBlankLines <- pendingBlankLines + 1
-                if pendingBlankLines >= 2 then
-                    try
-                        tryRunPending ()
-                    with
-                    | ParseException err ->
-                        Console.Error.WriteLine($"Parse error {formatSpan err.Span}: {err.Message}")
-                        pendingLines <- []
-                        pendingBlankLines <- 0
-                    | TypeException err ->
-                        Console.Error.WriteLine($"Type error {formatSpan err.Span}: {err.Message}")
-                        pendingLines <- []
-                        pendingBlankLines <- 0
-                    | EvalException err ->
-                        Console.Error.WriteLine($"Eval error {formatSpan err.Span}: {err.Message}")
-                        pendingLines <- []
-                        pendingBlankLines <- 0
+                if pendingBlankLines >= 2 then submit true
         | line ->
             pendingBlankLines <- 0
-            pendingLines <- pendingLines @ [ line ]
-            try
-                tryRunPending ()
-            with
-            | ParseException _ ->
-                ()
-            | TypeException err ->
-                Console.Error.WriteLine($"Type error {formatSpan err.Span}: {err.Message}")
-                pendingLines <- []
-                pendingBlankLines <- 0
-            | EvalException err ->
-                Console.Error.WriteLine($"Eval error {formatSpan err.Span}: {err.Message}")
-                pendingLines <- []
-                pendingBlankLines <- 0
+            pendingLines <- line :: pendingLines
+            submit false
     exitCode
+
+let runRepl printResult loaded =
+    Console.CancelKeyPress.Add(fun args ->
+        args.Cancel <- true
+        Console.WriteLine()
+        Environment.Exit(0))
+    runReplSession Console.In Console.Out Console.Error printResult loaded
 
 // Keep the adapter's assembly and protocol dependencies out of ordinary CLI
 // startup. The JIT resolves these calls only when a debugger mode is selected.
@@ -469,29 +454,29 @@ let runOrdinaryCommand argv =
             let externsResult =
                 settingsResult
                 |> Result.bind (fun settings ->
-                    EnvironmentLoader.loadWithPermissions HostPermissions.All settings
-                    |> Result.map (fun registration -> settings, registration))
+                    EnvironmentLoader.loadWithInfoAndPermissions HostPermissions.All settings
+                    |> Result.map (fun loaded -> settings, loaded))
 
             try
                 match externsResult with
                 | Error message ->
                     Console.Error.WriteLine(message)
                     1
-                | Ok (settings, registration) ->
+                | Ok (settings, loaded) ->
                     let rootDirectory = settings.RootDirectory
                     let printResult = not (args.Contains <@ No_Result @> || settings.NoResult)
                     match scriptPath with
                     | Some path ->
-                        runFile printResult registration rootDirectory path scriptArguments
+                        runFile printResult loaded rootDirectory path scriptArguments
                     | None when Console.IsInputRedirected ->
                         let source = Console.In.ReadToEnd()
-                        runSource printResult registration rootDirectory source scriptArguments
+                        runSource printResult loaded rootDirectory source scriptArguments
                     | None ->
                         if not scriptArguments.IsEmpty then
                             Console.Error.WriteLine("Script arguments require file or stdin mode. Use 'fscript <script.fss> -- <args...>' or pipe stdin with '--'.")
                             1
                         else
-                            runRepl printResult registration rootDirectory
+                            runRepl printResult loaded
             with
             | ParseException err ->
                 Console.Error.WriteLine($"Parse error {formatSpan err.Span}: {err.Message}")

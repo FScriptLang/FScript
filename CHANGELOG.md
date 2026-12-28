@@ -4,6 +4,40 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Match constant expressions such as `21 + 21` and exact combinations of imported flag enum members.
+- Use dotted paths such as `Address.City` in structural and declared record annotations, type patterns and record matches.
+- Clarify .NET overload resolution, resource lifetimes, nested updates and the limits of imported indexers.
+- Avoid temporary lists in compiled read-only LINQ calls, reversed sums and folds over reversed lists.
+- Reduce CPU time and allocations when passing numeric lists to .NET and NuGet APIs and reading their results.
+- Use closed generic classes and interfaces from .NET and NuGet and read indexers with `value[key]`.
+- Pass nested lists and maps to .NET and NuGet APIs and receive immutable snapshots, including through generic methods and callbacks.
+- Copy nested records with dotted updates such as `{ person with Address.City = "Paris" }`.
+- Use .NET and NuGet imports in the REPL and retain live objects across submissions.
+- Debug .NET and NuGet calls, inspect stored properties safely and step into FScript callbacks.
+- Fix compilation of records containing imported CLR values.
+- Let editors resolve .NET and NuGet imports in unsaved files and inspect supported signatures without invoking imported functions.
+- Import .NET libraries from NuGet with `import nuget::Namespace as Alias` and `mode = "library"` in `fscript.toml`.
+- Await .NET async APIs as FScript tasks, including file and HTTP operations with omitted cancellation tokens.
+- Speed up compiled map lookups and .NET dictionary reads while preserving immutable updates and deterministic key order.
+- Import `System.Net.Http` to create HTTP messages and send synchronous requests from trusted scripts.
+- Read concrete .NET collections such as regex matches as lists and exchange immutable maps with .NET dictionaries.
+- Fix compilation of scripts with multiple top-level `use` bindings.
+- Manage disposable .NET objects with scoped `use` bindings or call `.Dispose()` explicitly on a `let` binding.
+- Import `System` to call .NET instance methods and read properties on `string`, `int`, `float` and `bool` values.
+- Pass FScript functions as synchronous .NET callbacks to methods such as `Enumerable.Select`, `Array.Exists` and `Regex.Replace`.
+- Call generic .NET methods such as `Enumerable.Distinct` and `Enumerable.Empty` with type arguments inferred from inputs and result annotations.
+- Use .NET interfaces and abstract classes and pass compatible objects to imported calls such as `DateTime.ParseExact`.
+- Pass named arguments in one final group such as `(factor => 5, offset => 10)` and declare typed optional parameters with constant defaults in FScript.
+- Omit optional .NET arguments or override them by name on constructors, static methods and instance methods.
+- Use a space before a Boolean comparison argument, as in `f (x = 42)`. The ambiguous spelling `f(x = 42)` is rejected.
+- See which argument failed in a direct .NET call, why overloads were rejected and when a partial application still needs arguments.
+- Review 99 common .NET interop tasks, their compatibility across execution targets and workarounds for unsupported calls.
+- Use `|||`, `&&&`, `^^^` and `~` with integers and .NET flag enums, including in reusable functions with a `bitwise` constraint.
+- Use .NET enum constants in calls and patterns, and combine, remove, toggle or test flags with extension functions.
+- Call .NET methods with `out` parameters directly and unpack their outputs with ordinary tuple patterns.
+- Construct .NET objects, call instance methods and use `with` to update class properties in place or struct properties on a copy.
+- Use checked numeric conversions, lists for generic collections and options for nullable values in direct .NET calls.
+- Call supported .NET static methods directly from trusted scripts with namespace aliases and automatic list and array conversions.
 - Speed up interpreted calls to built-in functions on large collections.
 - Reuse list lengths and accelerate repeated indexed reads in the .NET and JavaScript interpreters.
 - Share repeated formatting and normalization across .NET list callbacks, including callbacks that build a result list.

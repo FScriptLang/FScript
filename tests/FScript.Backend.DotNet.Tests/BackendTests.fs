@@ -173,6 +173,60 @@ module private IL =
 type BackendTests() =
     [<TestCase(true)>]
     [<TestCase(false)>]
+    member _.``Dictionary backed maps preserve aliases and deterministic traversal across updates and spreads`` (assemblyTarget: bool) =
+        let source = """type Rank = | Zebra | Alpha
+let src = Map.ofList [("é", 5); ("z", 1); ("A", 2); ("a", 3); ("z", 4)]
+let original = src
+let changed = Map.add "z" 10 src |> Map.remove "A"
+let spread = { ["z"] = 20; ..src; ["a"] = 12 }
+let merged = Map.mergeWith (fun k a b -> a - b) src changed
+let updated = Map.update "a" (fun x -> Some 9) original
+let picked =
+    match src with
+    | { [k] = v; ..rest } -> (k,v,Map.keys rest)
+    | _ -> ("",0,[])
+let flags = { [true] = "yes"; [false] = "no" }
+let ranks = { [Zebra] = 2; [Alpha] = 1 }
+let nums = { [42] = 2; [-2] = 1 }
+(Map.toList original, Map.toList changed, Map.values spread, Map.values merged, updated["a"], picked, Map.keys flags, Map.keys ranks, Map.keys nums, original = Map.ofList (List.rev (Map.toList src)))"""
+        let program = Harness.compile source
+        let actual =
+            if assemblyTarget then Harness.execute program
+            else
+                let target = (Harness.csharpAssembly [] program).GetType("Generated.Program") |> nonNull
+                let result = (target.GetMethod("Run") |> nonNull).Invoke(null,[||])
+                ((target.GetMethod("FormatResult") |> nonNull).Invoke(null,[|result|]) |> nonNull) :?> string
+        Assert.That(actual, Is.EqualTo(Harness.legacy source))
+
+    [<Test>]
+    member _.``Dictionary backed maps delay sorting and protect the ordered cache from public consumers`` () =
+        let program = Harness.compile """let items = { ["z"] = 1; ["A"] = 2 }
+let checkedMap = if Map.count items = 2 && Map.containsKey "z" items && items["A"] = Some 2 then items else Map.empty
+checkedMap"""
+        let target = (Harness.csharpAssembly [] program).GetType("Generated.Program") |> nonNull
+        let value = (target.GetMethod("Run") |> nonNull).Invoke(null,[||]) |> nonNull
+        let typ = value.GetType()
+        let flags = BindingFlags.NonPublic ||| BindingFlags.Instance
+        let storage = typ.GetField("values",flags) |> nonNull
+        Assert.That(storage.IsPrivate && storage.IsInitOnly, Is.True)
+        Assert.That(storage.FieldType, Is.EqualTo(typeof<Collections.Generic.Dictionary<string,int64>>))
+        let cache = typ.GetField("ordered",flags) |> nonNull
+        Assert.That(cache.GetValue(value), Is.Null)
+        let entries () = ((typ.GetProperty("Entries") |> nonNull).GetValue(value) |> nonNull) :?> Array
+        let format () = ((target.GetMethod("FormatResult") |> nonNull).Invoke(null,[|value|]) |> nonNull) :?> string
+        let expected = """map { "A" => 2; "z" => 1 }"""
+        let results = Array.Parallel.init 32 (fun _ -> format())
+        Assert.That(results, Is.All.EqualTo(expected))
+        let cached = cache.GetValue(value) |> nonNull
+        let exposed = entries()
+        let constructed = Activator.CreateInstance(typ,[|box exposed|]) |> nonNull
+        Array.Clear(exposed)
+        Assert.That(format(), Is.EqualTo(expected))
+        Assert.That(cache.GetValue(value), Is.SameAs(cached))
+        Assert.That((target.GetMethod("FormatResult") |> nonNull).Invoke(null,[|constructed|]), Is.EqualTo(expected))
+
+    [<TestCase(true)>]
+    [<TestCase(false)>]
     member _.``Compiled generic functions and data types specialize at each use`` (assemblyTarget: bool) =
         let source = """type Box<'a> = { Content: 'a }
 type Outcome<'ok, 'err> = | Empty | Success of 'ok | Failure of 'err
@@ -893,6 +947,62 @@ let readString json : string option = Json.deserialize json
     [<TestCase("let make bias =\n    let step x=x+bias\n    let rec even n=if n=0 then step 1 else odd (n-1)\n    and odd n=if n=0 then step 2 else even (n-1)\n    even\n(make 3 20,make 7 21)")>]
     member _.``Capture specialization preserves escaping closures and distinct environments`` (source: string) =
         Assert.That(Harness.execute (Harness.compile source),Is.EqualTo(Harness.legacy source))
+
+    [<Test>]
+    member _.``Nested structural projections specialize locals for each layout``() =
+        let source = """let a = {| Home = {| City = "Paris"; Extra = true |} |}
+let b = {| Home = {| City = "London"; Extra = 4 |} |}
+let city (p: {| Home.City: string |}) =
+    let h = p.Home
+    h.City
+let get (p: {| Home.City: string |}) = p.Home
+(city a, city b, (get a).City, (get b).City)"""
+        let expected = """("Paris", "London", "Paris", "London")"""
+        Assert.That(Harness.legacy source, Is.EqualTo(expected))
+        Assert.That(Harness.execute (Harness.compile source), Is.EqualTo(expected))
+
+    [<Test>]
+    member _.``Dotted record patterns and annotations share nested named layouts``() =
+        let source = """type Address = { City: string; Zip: int; Street: string }
+type Person = { Name: string; Home: Address; Age: int }
+let person: Person = { Name = "Ada"; Home = { City = "Paris"; Zip = 75000; Street = "Rue" }; Age = 42 }
+let item = {| Owner = person; Other = true |}
+let describe (p: {| Owner.Home.City: string; Owner.Name: string; Owner.Home.Zip: int |}) =
+    (p.Owner.Name, p.Owner.Home.City, p.Owner.Home.Zip)
+let typed =
+    match item with
+    | {| Owner.Home.City: string; Owner.Home.Zip: int |} -> true
+    | _ -> false
+let found =
+    match item with
+    | { Owner.Home.City = "Lyon" } -> "wrong"
+    | { Owner.Home.City = city; Owner.Name = name; Owner.Home.Zip = zip } when zip = 75000 -> $"{name} {city}"
+    | _ -> "missing"
+(describe item, typed, found)"""
+        let expected = """(("Ada", "Paris", 75000), true, "Ada Paris")"""
+        Assert.That(Harness.legacy source, Is.EqualTo(expected))
+        Assert.That(Harness.execute (Harness.compile source), Is.EqualTo(expected))
+
+    [<Test>]
+    member _.``Compiled nested updates evaluate the base once and preserve field order``() =
+        let source = """type Pair = { Left: int; Right: int }
+type Box = { Pair: Pair; Other: int }
+let field label value =
+    Console.writeLine label
+    value
+let original: Box = { Pair = { Left = 1; Right = 2 }; Other = 0 }
+let make () = field "base" original
+let result = { make() with Pair.Left = field "left" 3; Other = field "middle" 4; Pair.Right = field "right" 5 }
+(original.Pair.Left, result.Pair.Left, result.Other, result.Pair.Right)"""
+        let previous = Console.Out
+        use captured = new StringWriter()
+        try
+            Console.SetOut captured
+            for run in [Harness.legacy; Harness.compile >> Harness.execute] do
+                captured.GetStringBuilder().Clear() |> ignore
+                Assert.That(run source,Is.EqualTo("(1, 3, 4, 5)"))
+                Assert.That(captured.ToString().Replace("\r\n","\n"),Is.EqualTo("base\nleft\nmiddle\nright\n"))
+        finally Console.SetOut previous
 
     [<Test>]
     member _.``Nonescaping record updates and width conversions allocate no containers`` () =

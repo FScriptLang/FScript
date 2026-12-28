@@ -72,7 +72,7 @@ module LirCommonSubexpressions =
             | TTuple values -> List.forall (immutable seen) values
             | TList t | TOption t -> immutable seen t
             | TMap(a,b) -> immutable seen a && immutable seen b
-            | TFun _ | TTask _ | TVar _ | TNumeric _ | TRecordShape _ -> false
+            | TFun _ | TTask _ | TVar _ | TBitwise _ | TNumeric _ | TRecordShape _ -> false
             | _ -> true
         let rec callableType = function
             | TFun(a,b) -> callableType a && callableType b
@@ -104,6 +104,7 @@ module LirCommonSubexpressions =
                 | Lir.Load id -> Some(Map.tryFind id environment.Values |> Option.defaultValue (Key(value.Type,"load",[string (Lir.symbolNumber id)],[])))
                 | Lir.Constant literal ->
                     let tag,text=match literal with
+                                 | Lir.Enum e -> e.TypeName,string e.Bits
                                  | Lir.Unit -> "unit","" | Lir.Int n -> "int",string n
                                  | Lir.Float n -> "float",string (System.BitConverter.DoubleToInt64Bits n)
                                  | Lir.Bool b -> "bool",string b | Lir.String s -> "string",s

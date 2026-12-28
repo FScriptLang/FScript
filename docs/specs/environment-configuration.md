@@ -1,6 +1,6 @@
 # Environment configuration
 
-`fscript.toml` describes external-function providers, interpreter permissions, and optional compile defaults. It supports local assemblies and NuGet extension packages, with no script entry point or import declarations.
+`fscript.toml` describes external-function providers, interpreter permissions, and optional compile defaults. It supports local provider assemblies, NuGet providers and ordinary NuGet libraries, with no script entry point or import declarations.
 
 ```toml
 [runtime]
@@ -13,7 +13,7 @@ name = "FScript.Numerics.Extensions"
 version = "0.1.0" # optional; omit for latest stable
 ```
 
-All properties are optional. The `runtime` and `compile` tables are accepted; the compile properties are specified below. `packages` is an array of tables, each with a required NuGet `name` and optional exact string `version`. Unknown package properties, invalid IDs/versions, and duplicate IDs (case-insensitive) are errors. Version ranges and wildcard strings are not accepted; omit the version for latest stable. Explicit prerelease versions are supported. `root` is a string, `default-externs` is a boolean, and `extern-assemblies` is an array of strings. Invalid TOML, unknown keys/tables, and incorrect property types are errors. Parsing and normalization never restore packages, access feeds, or load executable providers.
+All properties are optional. The `runtime` and `compile` tables are accepted; the compile properties are specified below. `packages` is an array of tables, each with a required NuGet `name` and optional exact string `version` and optional `mode` (`"provider"` or `"library"`). Unknown package properties, invalid IDs/versions, and duplicate IDs (case-insensitive) are errors. Version ranges and wildcard strings are not accepted; omit the version for latest stable. Explicit prerelease versions are supported. `root` is a string, `default-externs` is a boolean, and `extern-assemblies` is an array of strings. Invalid TOML, unknown keys/tables, and incorrect property types are errors. Parsing and normalization never restore packages, access feeds, or load executable providers.
 
 ## CLI
 
@@ -136,15 +136,34 @@ For example, `fscript compile main.fss --no-size-optimized` keeps configured AOT
 
 ## NuGet extension packages
 
+The package mode determines how Runtime uses each root in the shared graph.
+
+| Mode | Script access | Requirement |
+| --- | --- | --- |
+| `"provider"` (default) | Registered functions and types | A compatible SDK provider |
+| `"library"` | [`import nuget::Namespace as Alias`](direct-dotnet-interop.md#nuget-libraries) | A compatible managed runtime assembly |
+
+Both modes can appear in the same manifest. A package ID can be declared
+only once. Dependencies reachable only through library roots are never
+scanned for providers. An explicit library root also skips registration
+when a provider depends on it. Dependencies reachable through provider
+roots otherwise retain automatic provider discovery. A provider package
+does not implicitly expose its namespaces.
+
+The CLI checks `Native` before restoring packages for execution or analysis.
+Compilation trusts the selected manifest. File, stdin, analysis and compile
+commands use the selected entry environment. An imported file cannot add
+dependencies by placing a second manifest beside itself.
+
 The shared Runtime loader restores all configured packages as one dependency graph using the in-process NuGet client (6.14.3, compatible with Runtime's netstandard2.1 target). Execution needs no installed .NET SDK, MSBuild, or `dotnet` subprocess. Package build targets/scripts are not executed. Standard `NuGet.Config` package-source settings are resolved from the manifest directory; packages and runtime assets are cached in `.fscript` beside the selected manifest. Restoration is automatic: there is no install command. `.fscript/packages` stores extracted/downloaded NuGets, `.fscript/restore` contains resolution state, and `.fscript/environments` contains selected runtime assets. Add `.fscript/` to source-control exclusions; deleting it clears the cache (stop loaded editor/host processes first on Windows). Local feeds and explicitly configured source credentials are supported. With default NuGet settings, packages come from nuget.org. Changes to NuGet.Config require reinitializing the environment.
 
 Omitted versions float to the latest stable release and are reevaluated on each environment initialization, including editor-server restart. No background update polling is performed. Exact versions can reuse the package cache offline; floating versions require available source metadata. Pin versions for repeatable execution. A missing/incompatible package, unavailable source, dependency downgrade/range violation, or unusable provider fails initialization atomically.
 
 NuGet selects compatible runtime assets for the running .NET major version and process RID using an embedded portable runtime graph. Selected managed dependencies, satellite resources, and native libraries are staged under the manifest-local `.fscript` cache, with a separate directory for each resolved graph. Native assets retain both their normal library-search placement and RID-native paths. Reference assemblies, build targets, analyzers, and tools are not provider candidates. Cache writes are serialized and files are published atomically.
 
-Each explicitly requested package must contain at least one compatible runtime assembly with a public static `[FScriptExternProvider]` method. This **existing SDK attribute** identifies the registration entry point; no extra package/type attribute or assembly path is required. Each provider returns SDK `ExtensionRegistration` (type/union/function descriptors) or an SDK function list, with zero arguments or an SDK `HostContext`. Dependencies bearing the same provider attribute are registered automatically, once per assembly; ordinary dependencies contribute runtime assets only. This lets a plotting extension depend on the numerical provider that owns `NDArray`, without duplicating its descriptor. Explicitly listing that dependency as well does not register it twice. Multiple requested packages share dependency resolution; local DLL providers load first, then package providers in declaration order. Existing duplicate function/type checks apply across defaults, DLLs, and packages.
+Each explicitly requested provider package must contain at least one compatible runtime assembly with a public static `[FScriptExternProvider]` method. This **existing SDK attribute** identifies the registration entry point; no extra package/type attribute or assembly path is required. Each provider returns SDK `ExtensionRegistration` (type/union/function descriptors) or an SDK function list, with zero arguments or an SDK `HostContext`. Dependencies bearing the same provider attribute are registered automatically, once per assembly; ordinary dependencies contribute runtime assets only. This lets a plotting extension depend on the numerical provider that owns `NDArray`, without duplicating its descriptor. Explicitly listing that dependency as well does not register it twice. Multiple requested packages share dependency resolution; local DLL providers load first, then package providers in declaration order. Existing duplicate function/type checks apply across defaults, DLLs, and packages.
 
-All NuGet providers and their dependencies from one manifest use one private, non-collectible `AssemblyLoadContext`, sharing only the host SDK and FSharp.Core contracts. Compatible dependencies are resolved once for the whole environment, so numerical and plotting packages exchange the same CLR `NDArray` type. Host-loaded copies of private package assemblies are not reused. SDK ABI-version mismatches and requirements for a newer FSharp.Core assembly fail clearly. Conflicting package requirements fail during restore rather than loading two incompatible copies of a shared numerical type. A package that consumes another provider’s script type references its descriptor in local validation but returns only its own descriptors/functions. Local DLL injection keeps its existing load context. Change package versions in a fresh host process; CLI runs and editor restarts naturally provide this boundary. SDK-only extensions remain independently versioned from the FScript interpreter. Runtime restores and adapts their registrations; Language and Fable gain no NuGet dependency.
+All NuGet providers, libraries and their dependencies from one manifest use one private, non-collectible `AssemblyLoadContext`, sharing only the host SDK and FSharp.Core contracts. Compatible dependencies are resolved once for the whole environment, so numerical and plotting packages exchange the same CLR `NDArray` type. Host-loaded copies of private package assemblies are not reused. SDK ABI-version mismatches and requirements for a newer FSharp.Core assembly fail clearly. Conflicting package requirements fail during restore rather than loading two incompatible copies of a shared numerical type. A package that consumes another provider’s script type references its descriptor in local validation but returns only its own descriptors/functions. Local DLL injection keeps its existing load context. Change package versions in a fresh host process; CLI runs and editor restarts naturally provide this boundary. SDK-only extensions remain independently versioned from the FScript interpreter. Runtime restores and adapts their registrations; Language and Fable gain no NuGet dependency.
 
 ## VS Code
 
@@ -172,9 +191,9 @@ Environment loading is atomic. A failure reports diagnostics on the selected man
 
 ## Trust and boundaries
 
-Assembly providers execute arbitrary .NET code and may invoke native code. Configuration and filesystem roots are not security boundaries for provider code. Running a script trusts providers from its selected or automatically discovered manifest as well as explicit assembly flags. Use `--no-config` to prevent manifest loading.
+Providers and directly imported libraries execute arbitrary .NET code and may invoke native code. Configuration and filesystem roots are not security boundaries for provider code. Running a script trusts providers from its selected or automatically discovered manifest as well as explicit assembly flags. Use `--no-config` to prevent manifest loading.
 
-In VS Code Restricted Mode, discovery and TOML parsing are available but packages are never restored and providers never load. Default editor analysis remains available. Trust grants restart environments. Workspace-defined server and REPL executable settings are restricted, and REPL execution commands require trust. Selection is retained while blocked. VS Code REPL commands do not automatically forward the editor's selected manifest in this phase.
+In VS Code Restricted Mode, discovery and TOML parsing are available but packages are never restored and providers never load. Default editor analysis remains available. Trust grants restart environments. Workspace-defined server and REPL executable settings are restricted, and REPL execution commands require trust. Selection is retained while blocked. Automatic REPL sessions use the selected manifest only in trusted workspaces.
 
 ## Editor startup
 
@@ -182,7 +201,7 @@ The client is maintained in [FScriptLang/vscode-extension](https://github.com/FS
 
 ## Run a script with its selected environment
 
-**FScript: Run Current Script** saves the active file and starts a fresh CLI process using that document's effective configuration selection (including explicit none, setting overrides, and missing selected paths). It requires workspace trust and a saved file. The command always uses the installed `fscript` executable from PATH, including inside the FScript repository. Install CLI 0.81.5 or later and make it available to VS Code before running a script. Arguments are passed directly without shell interpolation. Imports resolve through normal CLI file loading; CLI root defaults apply. When no editor configuration is selected, the run command passes `--no-config`, preserving explicit none and default selections. REPL execution commands remain separate and do not forward configuration. Automatic REPL launch passes `--no-config` to preserve its default environment; custom REPL commands execute exactly as configured.
+**FScript: Run Current Script** saves the active file and starts a fresh CLI process using that document's effective configuration selection (including explicit none, setting overrides, and missing selected paths). It requires workspace trust and a saved file. The command always uses the installed `fscript` executable from PATH, including inside the FScript repository. Install CLI 0.81.5 or later and make it available to VS Code before running a script. Arguments are passed directly without shell interpolation. Imports resolve through normal CLI file loading; CLI root defaults apply. When no editor configuration is selected, the run command passes `--no-config`, preserving explicit none and default selections. Automatic REPL sessions use the active file’s configuration and CLI selection. With no selected manifest they pass `--no-config`. Without a CLI override, automatic REPL launch prefers a local FScript CLI project in the owning workspace folder and otherwise uses PATH. The terminal is reused for the same working directory, CLI and manifest path. Restart the terminal after editing the manifest. Custom REPL commands supply their own arguments.
 
 Provider registrations merge record and union descriptors together. Duplicate type names across either collection, built-ins, or script declarations are initialization errors. Union constructors and signatures are available in every configured CLI/editor environment. The language server offers union-type and short/qualified case completion plus descriptor-backed type/case hover, using the loaded registration.
 

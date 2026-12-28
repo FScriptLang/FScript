@@ -34,6 +34,8 @@ Try [batch pricing](samples/batch-pricing.fss) to process several orders with li
 
 FScript also compiles to optimized .NET assemblies and independently buildable C# projects. The .NET backend supports self-contained single-file and Native AOT executables, including typed FFI bindings.
 
+On the development branch, trusted scripts can also [call .NET APIs directly](docs/specs/direct-dotnet-interop.md). Try [the framework sample](samples/dotnet/main.fss) with `fscript --permissions Native samples/dotnet/main.fss`. See [overload resolution](docs/specs/direct-dotnet-interop.md#overloads), [scoped disposal](docs/specs/direct-dotnet-interop.md#disposable-objects) and [BCL compatibility](docs/bcl-compatibility.md) before choosing an API.
+
 See [Compilation](docs/guides/compilation.md) for target selection, [.NET output](docs/guides/compile-to-dotnet.md), [C# projects](docs/guides/compile-to-csharp.md), and [optimization behavior](docs/guides/compiler-optimizations.md).
 
 ## Language Snapshot
@@ -186,6 +188,7 @@ The CLI automatically loads `fscript.toml` beside the entry script, or in the wo
 
 Useful samples:
 
+- The [NuGet sample](samples/nuget/main.fss) uses [NodaTime](samples/nuget/fscript.toml) to calculate a date. Run `fscript --permissions Native samples/nuget/main.fss`. See [using NuGet libraries](docs/specs/direct-dotnet-interop.md#nuget-libraries).
 - [`samples/ffi`](samples/ffi/README.md): a rotating OpenGL teapot with FScript-generated geometry, lighting, and camera, typed host functions, and opaque GPU resources.
 - [`samples/types-showcase.fss`](samples/types-showcase.fss)
 - [`samples/generics.fss`](samples/generics.fss) demonstrates generic functions, records, and unions.

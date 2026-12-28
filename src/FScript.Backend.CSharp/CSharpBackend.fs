@@ -48,6 +48,25 @@ module CSharpBackend =
             else "global::" + (value.FullName |> nonNull).Replace('+', '.')
         render value
 
+    // Match the exact imported methods, including assembly and closed
+    // generic arguments. Never bypass a similarly named provider method.
+    let private listMethods<'T> () =
+        [ Func<seq<'T>,seq<'T>>(Linq.Enumerable.Reverse<'T>).Method
+          Func<'T[],seq<'T>>(Linq.Enumerable.Reverse<'T>).Method
+          Func<seq<'T>,int>(Linq.Enumerable.Count<'T>).Method
+          Func<seq<'T>,int64>(Linq.Enumerable.LongCount<'T>).Method
+          Func<seq<'T>,bool>(Linq.Enumerable.Any<'T>).Method
+          Func<seq<'T>,'T>(Linq.Enumerable.First<'T>).Method
+          Func<seq<'T>,'T>(Linq.Enumerable.Last<'T>).Method ]
+
+    let private reversePipelineLinks = lazy (
+        [ yield Func<seq<int64>,int64>(Linq.Enumerable.Sum).Method
+          yield! listMethods<int64>()
+          yield! listMethods<double>()
+          yield! listMethods<bool>() ]
+        |> Seq.map (fun m -> ClrBindings.directMethodLink m, m.Name)
+        |> Map.ofSeq)
+
     let private emit externalArities assemblyMode printResult options (program: Lir.Program) =
         let mutable usesTaskRuntime=false
         let rec sdkTransport (typ: System.Type) =
@@ -201,6 +220,7 @@ module CSharpBackend =
         let fresh prefix = temporary <- temporary + 1; prefix + string temporary
         let constant = function
             | Lir.Unit -> "default(Unit)"
+            | Lir.Enum e -> $"unchecked(({csType (TNamed e.TypeName)}){uint64 e.Bits}UL)"
             | Lir.Int value -> if value = Int64.MinValue then "long.MinValue" else string value + "L"
             | Lir.Float value -> if Double.IsNaN value then "double.NaN" elif Double.IsPositiveInfinity value then "double.PositiveInfinity" elif Double.IsNegativeInfinity value then "double.NegativeInfinity" else value.ToString("R", Globalization.CultureInfo.InvariantCulture) + "d"
             | Lir.Bool value -> if value then "true" else "false"
@@ -222,6 +242,7 @@ module CSharpBackend =
             let unary name item = $"{st}.New{name}({sdkType item})"
             match t with
             | TUnit -> st+".TUnit" | TInt | TBounded _ -> st+".TInt" | TFloat -> st+".TFloat" | TBool -> st+".TBool" | TString -> st+".TString" | TTypeToken -> st+".TTypeToken"
+            | TBitwise _ -> invalidOp "Expected a specialized bitwise type at the SDK boundary."
             | TVar id -> $"{st}.NewTVar({id})" | TNumeric id -> $"{st}.NewTNumeric({id})"
             | TNamed name -> $"{st}.NewTNamed({quote name})"
             | TList item -> unary "TList" item | TOption item -> unary "TOption" item | TTask item -> unary "TTask" item
@@ -400,13 +421,13 @@ module CSharpBackend =
                     | _ ->
                         if clrEquality key then $"FsPure.DistinctKeys({a.[1]}, {a.[0]})"
                         else $"{groups}.Select(group => group.Items[0]).ToArray()")
-            | "Map.keys", _ -> build (fun a r -> $"{a.[0]}.Entries.Select(entry => entry.Key).ToArray()")
-            | "Map.values", _ -> build (fun a r -> $"{a.[0]}.Entries.Select(entry => entry.Value).ToArray()")
-            | "Map.toList", _ -> build (fun a r -> match r with TList pair -> $"{a.[0]}.Entries.Select(entry => new {csType pair}(entry.Key,entry.Value)).ToArray()" | _ -> invalidOp "Expected list.")
-            | "Map.exists", _ -> build (fun a r -> $"{a.[1]}.Entries.Any(entry => {a.[0]}(entry.Key)(entry.Value))")
-            | "Map.forall", _ -> build (fun a r -> $"{a.[1]}.Entries.All(entry => {a.[0]}(entry.Key)(entry.Value))")
+            | "Map.keys", _ -> build (fun a r -> $"{a.[0]}.OrderedEntries.Select(entry => entry.Key).ToArray()")
+            | "Map.values", _ -> build (fun a r -> $"{a.[0]}.OrderedEntries.Select(entry => entry.Value).ToArray()")
+            | "Map.toList", _ -> build (fun a r -> match r with TList pair -> $"{a.[0]}.OrderedEntries.Select(entry => new {csType pair}(entry.Key,entry.Value)).ToArray()" | _ -> invalidOp "Expected list.")
+            | "Map.exists", _ -> build (fun a r -> $"{a.[1]}.OrderedEntries.Any(entry => {a.[0]}(entry.Key)(entry.Value))")
+            | "Map.forall", _ -> build (fun a r -> $"{a.[1]}.OrderedEntries.All(entry => {a.[0]}(entry.Key)(entry.Value))")
             | "Map.update", _ -> build (fun a r -> $"FsPure.Update({a.[0]}, {a.[1]}, {a.[2]})")
-            | "Map.mergeWith", _ -> build (fun a r -> $"FsPure.Merge({a.[0]}, {a.[1]}, {a.[2]})")
+            | "Map.mergeWith", _ -> build (fun a r -> $"{csType r}.Merge({a.[0]}, {a.[1]}, {a.[2]})")
             | "Option.bind", _ -> build (fun a r -> $"({a.[1]}.HasValue ? {a.[0]}({a.[1]}.Value) : default({csType r}))")
             | "Option.flatten", _ -> build (fun a r -> $"({a.[0]}.HasValue ? {a.[0]}.Value : default({csType r}))")
             | "Option.filter", _ -> build (fun a r -> $"({a.[1]}.HasValue && {a.[0]}({a.[1]}.Value) ? {a.[1]} : default({csType r}))")
@@ -469,7 +490,8 @@ module CSharpBackend =
                 build (fun a _ ->
                     if clrEquality parameters.[0] then $"Enumerable.Contains({a.[1]}, {a.[0]})"
                     else $"{a.[1]}.Any(item => {equal parameters.[0] a.[0] itemCode})")
-            | "List.rev", _ -> build (fun a _ -> $"{a.[0]}.Reverse().ToArray()")
+            | "List.rev", _ ->
+                build (fun a _ -> $"FsRuntime.ReverseCopy(FsRuntime.Items<{csType (arrayType parameters.Head)}>({a.Head}))")
             | "List.distinct",_ ->
                 build (fun a _ ->
                     let item = arrayType parameters.[0]
@@ -490,8 +512,8 @@ module CSharpBackend =
             | "Option.isSome", _ -> build (fun a _ -> $"{a.[0]}.HasValue")
             | "Option.map", _ -> build (fun a r -> $"({a.[1]}.HasValue ? {csType r}.Some({a.[0]}({a.[1]}.Value)) : default)")
             | "Map.tryGet", _ -> build (fun a _ -> $"{a.[1]}.Find({a.[0]})")
-            | "Map.containsKey", _ -> build (fun a _ -> $"{a.[1]}.Find({a.[0]}).HasValue")
-            | "Map.count", _ -> build (fun a _ -> $"{a.[0]}.Entries.LongLength")
+            | "Map.containsKey", _ -> build (fun a _ -> $"{a.[1]}.ContainsKey({a.[0]})")
+            | "Map.count", _ -> build (fun a _ -> $"{a.[0]}.Count")
             | "Map.add", _ -> build (fun a _ -> $"{a.[2]}.Add({a.[0]}, {a.[1]})")
             | "Map.remove", _ -> build (fun a _ -> $"{a.[1]}.Remove({a.[0]})")
             | "Map.ofList", _ -> build (fun a r ->
@@ -500,9 +522,9 @@ module CSharpBackend =
                 $"FsRuntime.MapOfArray<{csType key},{csType value}>({a.[0]}.Select(pair => (pair.Item0,pair.Item1)).ToArray())")
             | "Map.fold", _ -> build (fun a _ -> $"FsRuntime.MapFold({a.[0]}, {a.[1]}, {a.[2]})")
             | "Map.iter", _ -> build (fun a _ -> $"FsRuntime.MapIter({a.[0]}, {a.[1]})")
-            | "Map.filter", _ -> build (fun a r -> $"new {csType r}({a.[1]}.Entries.Where(e => {a.[0]}(e.Key)(e.Value)).ToArray())")
-            | "Map.map", _ -> build (fun a r -> $"new {csType r}({a.[1]}.Entries.Select(e => new {csType r}.Entry(e.Key, {a.[0]}(e.Value))).ToArray())")
-            | "Map.choose", _ -> build (fun a r -> $"new {csType r}({a.[1]}.Entries.Select(e => (e.Key, Value: {a.[0]}(e.Key)(e.Value))).Where(e => e.Value.HasValue).Select(e => new {csType r}.Entry(e.Key,e.Value.Value)).ToArray())")
+            | "Map.filter", _ -> build (fun a r -> $"new {csType r}({a.[1]}.OrderedEntries.Where(e => {a.[0]}(e.Key)(e.Value)).ToArray())")
+            | "Map.map", _ -> build (fun a r -> $"new {csType r}({a.[1]}.OrderedEntries.Select(e => new {csType r}.Entry(e.Key, {a.[0]}(e.Value))).ToArray())")
+            | "Map.choose", _ -> build (fun a r -> $"new {csType r}({a.[1]}.OrderedEntries.Select(e => (e.Key, Value: {a.[0]}(e.Key)(e.Value))).Where(e => e.Value.HasValue).Select(e => new {csType r}.Entry(e.Key,e.Value.Value)).ToArray())")
             | "Env.setExitCode", _ -> build (fun a _ -> $"SetExitCode({a.[0]})")
             | "Console.writeLine", _ -> build (fun a _ -> $"FsRuntime.WriteLine({a.[0]})")
             | "Console.readLine", _ -> build (fun a _ -> $"FsRuntime.ReadLine({a.[0]})")
@@ -532,6 +554,131 @@ module CSharpBackend =
             | "Task.whenAny", _ -> build (fun a _ -> $"FsTasks.WhenAny({a.[1]}, {a.[0]})")
             | "Task.awaitAll", _ -> build (fun a _ -> $"FsTasks.AwaitAll({a.[0]})")
             | _ -> fail "FSC6005" $"External or intrinsic '{name}' has no compiled CLR implementation. Bind host functions with ClrBindings.bindMethod." None
+        // Direct imports retain both halves of the selected conversion in LIR.
+        // Cast to the precise parameter type so C# cannot reselect an overload.
+        let directElement (native: System.Type) =
+            if native.IsArray then native.GetElementType() |> nonNull
+            elif native.IsGenericType && native.GetGenericTypeDefinition() = typedefof<Collections.Generic.IEnumerable<_>> then
+                native.GenericTypeArguments[0]
+            else
+                native.GetInterfaces()
+                |> Array.filter (fun t -> t.IsGenericType && t.GetGenericTypeDefinition() = typedefof<Collections.Generic.IEnumerable<_>>)
+                |> Array.exactlyOne |> fun t -> t.GenericTypeArguments[0]
+        let scalarIdentity semantic native =
+            match semantic with
+            | TInt -> native = typeof<int64>
+            | TFloat -> native = typeof<double>
+            | TBool -> native = typeof<bool>
+            | _ -> false
+        let rec directArgument semantic (native: System.Type) code =
+            let core = Nullable.GetUnderlyingType(native) |> Option.ofObj |> Option.defaultValue native
+            let target = typeName native
+            match semantic with
+            | TOption t ->
+                let v = fresh "optional"
+                let converted = directArgument t core (valueMember v)
+                wrap target $"var {v} = {code}; return {v}.HasValue ? ({target})({converted}) : default!;"
+            | TMap(k,v) ->
+                let entry = fresh "entry"
+                let key = directArgument k native.GenericTypeArguments[0] (entry + ".Key")
+                let value = directArgument v native.GenericTypeArguments[1] (entry + ".Value")
+                $"(({target})({code}).OrderedEntries.ToDictionary({entry} => {key}, {entry} => {value}))"
+            | TList t when scalarIdentity t (directElement native) ->
+                // Use Enumerable explicitly. ListView.ToArray can expose the
+                // original buffer, which a CLR callee could modify or retain.
+                let copy = if native.IsArray then "ToArray" else "ToList"
+                $"(({target})global::System.Linq.Enumerable.{copy}<{csType t}>({code}))"
+            | TList t ->
+                let item = fresh "element"
+                let converted = directArgument t (directElement native) item
+                let snapshot = if native.IsArray then "ToArray" else "ToList"
+                $"(({target})({code}).Select({item} => {converted}).{snapshot}())"
+            | TFloat when core = typeof<single> ->
+                let v = fresh "number"
+                wrap target $"double {v} = {code}; if (double.IsFinite({v}) && float.IsInfinity((float){v})) throw new OverflowException(\"Value exceeds Single range.\"); return (float){v};"
+            | TInt -> $"checked(({target})({code}))"
+            | _ -> $"(({target})({code}))"
+        let rec directResult message (native: System.Type) semantic code =
+            let guarded = $"({code} ?? throw new global::System.InvalidOperationException({message}))"
+            match semantic with
+            | TTask t ->
+                usesTaskRuntime <- true
+                if native = typeof<System.Threading.Tasks.Task> then $"FsTasks.Import({guarded})"
+                else
+                    let item = fresh "completed"
+                    let payload = native.GenericTypeArguments[0]
+                    let projected =
+                        match t with
+                        | TOption value -> directOptional message payload value item
+                        | _ -> directResult message payload t item
+                    $"FsTasks.Import({guarded}, {item} => {projected})"
+            | TUnit -> wrap "Unit" $"{code}; return default;"
+            | TOption t ->
+                let v = fresh "returned"
+                wrap (csType semantic) $"var {v} = {code}; return {directOptional message native t v};"
+            | TMap(k,v) ->
+                let entry = fresh "entry"
+                let source,key,value =
+                    if native = typeof<Collections.IDictionary> then
+                        // Only Environment.GetEnvironmentVariables uses this legacy shape.
+                        $"{guarded}.Cast<global::System.Collections.DictionaryEntry>()",
+                        $"((string){entry}.Key)", $"((string?)({entry}.Value) ?? throw new InvalidOperationException({message}))"
+                    else
+                        let element = native.GenericTypeArguments[1]
+                        let value =
+                            match v with
+                            | TOption t -> directOptional message element t (entry + ".Value")
+                            | _ -> directResult message element v (entry + ".Value")
+                        guarded, directResult message native.GenericTypeArguments[0] k (entry + ".Key"), value
+                let target = csType semantic
+                $"{target}.Snapshot({source}, {entry} => new {target}.Entry({key}, {value}))"
+            | TList t when scalarIdentity t (directElement native) ->
+                $"global::System.Linq.Enumerable.ToArray<{csType t}>({guarded})"
+            | TList t ->
+                let item = fresh "element"
+                let element = directElement native
+                let converted =
+                    match t with
+                    | TOption value -> directOptional message element value item
+                    | _ -> directResult message element t item
+                $"{guarded}.Select({item} => {converted}).ToArray()"
+            | TNamed _ when not native.IsValueType -> guarded
+            | TString -> guarded
+            | TInt -> $"checked((long)({code}))"
+            | TFloat -> $"((double)({code}))"
+            | _ -> code
+        // A stored out value can be tested and read in the call's own block.
+        // This keeps nullable flow analysis intact when native blocks are lifted.
+        and directOptional message native t local =
+            let core, value =
+                match Nullable.GetUnderlyingType(native) |> Option.ofObj with
+                | Some core -> core, valueMember local
+                | None -> native, local
+            let converted = directResult message core t value
+            $"({local} is null ? default : {csType (TOption t)}.Some({converted}))"
+        // Capture the FScript function once, at its original argument position.
+        // CLR arguments flow in through the result conversions and the return
+        // value flows out through the checked argument conversion.
+        let directCallback thread signature (native: System.Type) code =
+            let invoke = native.GetMethod("Invoke") |> nonNull
+            let original = fresh "callback"
+            let parameters = invoke.GetParameters() |> Array.map (fun p -> fresh "item", p.ParameterType)
+            let message = quote "Unexpected null argument to a .NET callback."
+            let rec apply index typ call =
+                match typ with
+                | TFun(input,rest) when index < parameters.Length ->
+                    let name,t = parameters[index]
+                    let value = directResult message t input name
+                    apply (index+1) rest $"{call}({value})"
+                | TFun(TUnit,rest) when parameters.Length = 0 -> rest,$"{call}(default)"
+                | _ -> typ,call
+            let result,call = apply 0 signature original
+            let body =
+                if invoke.ReturnType = typeof<Void> then $"{call};"
+                else $"return {directArgument result invoke.ReturnType call};"
+            let args = parameters |> Array.map fst |> String.concat comma
+            let check = $"if ({thread} != global::System.Environment.CurrentManagedThreadId) throw new global::System.InvalidOperationException(\"A .NET callback must run synchronously on the calling thread.\");"
+            wrap (typeName native) $"{csType signature} {original} = {code}; return new {typeName native}(({args}) => {{ {check} {body} }});"
         let rec toClr semantic (native: System.Type) code =
             if native.FullName = "FScript.Extensibility.ScriptValue" then $"{encName semantic}({code})"
             elif native = typeof<Void> then code
@@ -665,12 +812,24 @@ module CSharpBackend =
                 let declaring = nonNull declaring
                 let method: MethodBase | null =
                     if link.GenericArity > 0 then
-                        declaring.GetMethods(BindingFlags.Public ||| BindingFlags.Static)
+                        let flags = if link.IsStatic then BindingFlags.Static else BindingFlags.Instance
+                        declaring.GetMethods(BindingFlags.Public ||| flags)
                         |> Array.filter (fun method ->
                             method.Name = memberName && method.IsGenericMethodDefinition
                             && method.GetGenericArguments().Length = link.GenericArity
                             && (method.GetParameters() |> Array.map (fun p -> string p.ParameterType)) = link.Parameters)
-                        |> function [| method |] -> method | _ -> null
+                        |> function
+                        | [| definition |] ->
+                            match link.GenericArguments with
+                            | null -> definition
+                            | names ->
+                                let arguments = names |> Array.map (fun name ->
+                                    match System.Type.GetType(name,false) with
+                                    | null -> fail "FSC6003" $"Cannot resolve CLR generic argument '{name}'." (Some span)
+                                    | t -> t)
+                                try definition.MakeGenericMethod(arguments)
+                                with :? ArgumentException -> null
+                        | _ -> null
                     else
                         let parameterTypes = link.Parameters |> Array.map (fun name ->
                             let t = System.Type.GetType(name,false)
@@ -681,9 +840,19 @@ module CSharpBackend =
                 if isNull method then fail "FSC6006" $"Cannot resolve exact CLR overload '{declaring.FullName}.{memberName}'." (Some span)
                 let method = nonNull method
                 if method.IsStatic <> link.IsStatic || not method.IsPublic then fail "FSC6006" "CLR linkage accessibility or calling convention is invalid." (Some span)
-                let parameters = method.GetParameters() |> Array.map _.ParameterType
+                let metadata = method.GetParameters()
+                let parameters = metadata |> Array.map _.ParameterType
+                // The serialized parameter identities retain the original CLR
+                // positions. Revalidate direction before emitting any out locals.
+                let outputs =
+                    metadata |> Array.choose (fun p ->
+                        if not p.ParameterType.IsByRef then None
+                        elif link.DirectImport && p.IsOut && not p.IsIn && not link.IsConstructor then
+                            Some(p.Position, p.ParameterType.GetElementType() |> nonNull, fresh "output")
+                        else fail "FSC6006" "Only direct .NET methods support pure out parameters." (Some span))
                 let parameterTypes =
-                    if link.SchedulesWorker then
+                    if outputs.Length > 0 then parameters |> Array.filter (fun t -> not t.IsByRef)
+                    elif link.SchedulesWorker then
                         if not link.IsStatic || link.Inline || (parameters |> Array.tryLast) <> Some typeof<Action<Action>> then
                             fail "FSC6006" "Invalid compiled worker linkage." (Some span)
                         usesTaskRuntime <- true
@@ -692,7 +861,7 @@ module CSharpBackend =
                 let rec arguments = function TFun(a,b) -> a :: arguments b | _ -> []
                 let argumentTypes = arguments signature |> List.take (externalArity (Lir.TargetImport(path,memberName)) signature)
                 let receiverCount = if link.IsStatic || link.IsConstructor then 0 else 1
-                if argumentTypes.Length <> parameterTypes.Length + receiverCount && not (parameterTypes.Length = 0 && argumentTypes = [TUnit]) then
+                if argumentTypes.Length <> parameterTypes.Length + receiverCount && not (parameterTypes.Length = 0 && List.skip receiverCount argumentTypes = [TUnit]) then
                     fail "FSC6006" $"CLR binding '{memberName}' does not match the FScript arity." (Some span)
                 curryApplied (externalArity (Lir.TargetImport(path,memberName)) signature) supplied signature [] (fun args result ->
                     let inputs = if parameterTypes.Length = 0 then [] else args |> List.skip receiverCount
@@ -700,13 +869,72 @@ module CSharpBackend =
                     let returnType = match method with :? MethodInfo as m -> m.ReturnType | _ -> declaring
                     let genericSuffix =
                         if link.GenericArity = 0 then ""
+                        elif not method.ContainsGenericParameters then
+                            "<" + (method.GetGenericArguments() |> Array.map typeName |> String.concat comma) + ">"
                         else
                             let generic = genericArguments span method (List.zip semanticInputs (Array.toList parameterTypes)) result returnType
                             "<" + generic + ">"
-                    let converted = List.map3 (fun t (native: System.Type) value ->
-                        if native.ContainsGenericParameters then value else toClr t native value) semanticInputs (Array.toList parameterTypes) inputs
-                    let converted = (if link.SchedulesWorker then converted @ ["FsTasks.SpawnWorker"] else converted) |> String.concat comma
-                    let call = if link.IsConstructor then $"new {typeName declaring}({converted})" elif link.IsStatic then $"{typeName declaring}.@{memberName}{genericSuffix}({converted})" else $"({args.[0]}).@{memberName}({converted})"
+                    let isCallback (t: System.Type) = link.DirectImport && t.BaseType = typeof<MulticastDelegate>
+                    let thread = if Array.exists isCallback parameterTypes then fresh "callbackThread" else ""
+                    // Only these two synchronous BCL lookups can use the map
+                    // directly. Optional and nested values need the regular conversion.
+                    let directLookup =
+                        link.DirectImport && declaring = typeof<Collections.Generic.CollectionExtensions> &&
+                        memberName = "GetValueOrDefault" &&
+                        (match semanticInputs with TMap(_,(TOption _ | TMap _ | TList _))::_ -> false | TMap _::_ -> true | _ -> false)
+                    // Only trusted, callback-free, unary LINQ overloads may see
+                    // existing storage. The closed element type must match exactly.
+                    let readOnlyElement =
+                        match semanticInputs,parameterTypes with
+                        | [TList item],[|native|] when link.DirectImport && declaring = typeof<Linq.Enumerable> &&
+                                                      memberName = "Reverse" && native.IsSZArray &&
+                                                      scalarIdentity item (native.GetElementType() |> nonNull) -> Some item
+                        | [TList item],[|native|] when link.DirectImport && declaring = typeof<Linq.Enumerable> &&
+                                                      native.IsGenericType && native.GetGenericTypeDefinition() = typedefof<seq<_>> &&
+                                                      scalarIdentity item native.GenericTypeArguments[0] ->
+                            match memberName with
+                            | "Sum" | "Average" | "Min" | "Max" | "Count" | "LongCount"
+                            | "Any" | "First" | "Last" | "Single" | "Reverse" -> Some item
+                            | _ -> None
+                        | _ -> None
+                    let convert t (native: System.Type) value =
+                        if isCallback native then directCallback thread t native value
+                        elif link.DirectImport then directArgument t native value
+                        elif native.ContainsGenericParameters then value else toClr t native value
+                    let converted =
+                        let parameters = Array.toList parameterTypes
+                        match readOnlyElement with
+                        | Some item when memberName = "Reverse" -> [$"FsRuntime.Items<{csType item}>({inputs.Head})"]
+                        | Some item -> [$"FsRuntime.ReadOnlyInput<{csType item}>({inputs.Head})"]
+                        | None when directLookup -> List.map3 convert semanticInputs.Tail parameters.Tail inputs.Tail
+                        | None -> List.map3 convert semanticInputs parameters inputs
+                    let converted =
+                        if outputs.Length > 0 then
+                            (converted, Array.toList outputs)
+                            ||> List.fold (fun args (position, native, name) ->
+                                let suffix = if native.IsValueType then "" else "?"
+                                List.insertAt position $"out {typeName native}{suffix} {name}" args)
+                        elif link.SchedulesWorker then converted @ ["FsTasks.SpawnWorker"]
+                        else converted
+                        |> String.concat comma
+                    let setter = link.DirectImport && method.IsSpecialName && memberName.StartsWith("set_",StringComparison.Ordinal)
+                    let call =
+                        if directLookup then $"({inputs.Head}).GetValueOrDefault({converted})"
+                        elif link.IsConstructor then $"new {typeName declaring}({converted})"
+                        elif setter then
+                            let receiver = fresh "updated"
+                            let field = memberName.Substring(4)
+                            let target = if declaring.IsInterface then $"(({typeName declaring}){receiver})" else receiver
+                            wrap (csType result) $"var {receiver} = {args.Head}; {target}.@{field} = {converted}; return {receiver};"
+                        else
+                            let target =
+                                if link.IsStatic then typeName declaring
+                                elif link.DirectImport && (declaring.IsValueType || declaring.IsInterface) then $"(({typeName declaring})({args.Head}))"
+                                else $"({args.Head})"
+                            if link.DirectImport && method.IsSpecialName && memberName.StartsWith("get_",StringComparison.Ordinal) then
+                                if parameterTypes.Length = 1 then $"{target}[{converted}]"
+                                else $"{target}.@{memberName.Substring(4)}"
+                            else $"{target}.@{memberName}{genericSuffix}({converted})"
                     let call =
                         if assemblyMode && link.Inline then
                             let name=ClrBindings.inlineMarkerName path
@@ -720,7 +948,40 @@ module CSharpBackend =
                             let receiver=if receiverCount=1 then args.[0]+(if converted="" then "" else comma) else ""
                             name+"("+receiver+converted+")"
                         else call
-                    if returnType.ContainsGenericParameters then call else fromClr returnType result call)
+                    if link.DirectImport && declaring = typeof<Activator> && link.GenericArity = 1 && memberName = "CreateInstance" then
+                        $"new {csType result}()"
+                    elif memberName = "Reverse" && readOnlyElement.IsSome then
+                        $"FsRuntime.ReverseCopy({converted})"
+                    elif setter then call
+                    elif link.DirectImport then
+                        let message = quote $".NET method '{declaring.FullName}.{memberName}' returned an unexpected null."
+                        let projected =
+                            if outputs.Length = 0 then directResult message returnType result call
+                            else
+                                let returned = fresh "returned"
+                                let slots = outputs |> Array.toList |> List.map (fun (_,t,name) -> t,name)
+                                let statement, values =
+                                    if returnType = typeof<Void> then $"{call};", slots
+                                    else $"var {returned} = {call};", (returnType,returned)::slots
+                                let project t (native,value) =
+                                    match t with
+                                    | TOption item -> directOptional message native item value
+                                    | _ -> directResult message native t value
+                                let projection =
+                                    match result, values with
+                                    | TTuple items, _ when items.Length = values.Length ->
+                                        let fields =
+                                            List.map2 project items values
+                                            |> String.concat comma
+                                        $"new {csType result}({fields})"
+                                    | _, [slot] -> project result slot
+                                    | _ -> fail "FSC6006" "Incorrect .NET output tuple shape." (Some span)
+                                wrap (csType result) $"{statement} return {projection};"
+                        if thread = "" then projected
+                        else
+                            // Materialize deferred sequences inside the guard.
+                            wrap (csType result) $"int {thread} = global::System.Environment.CurrentManagedThreadId; try {{ return {projected}; }} finally {{ {thread} = 0; }}"
+                    elif returnType.ContainsGenericParameters then call else fromClr returnType result call)
         for declaration in program.Declarations do knownBindings.[declaration.Id] <- declaration.Value
         let mutable recursiveClosureEnvironment: Map<Lir.SymbolId,string> option=None
         let mutable available=Set.ofSeq globalIds
@@ -774,6 +1035,17 @@ module CSharpBackend =
             | _ -> None
         let partitionCall source pivot less rest =
             $"FsRuntime.Partition({sym source}, {sym pivot}, false, out var {sym less}, out var {sym rest});"
+        let unary (node:Lir.Expression) =
+            match node.Node with
+            | Lir.CallClosure(fn,arg) | Lir.TailCallClosure(fn,arg)
+            | Lir.PipeClosure(arg,fn) | Lir.TailPipeClosure(arg,fn) -> Some(knownNode fn,arg)
+            | _ -> None
+        let reversedSource node =
+            match unary node with
+            | Some(_,source) when source.Type <> node.Type -> None
+            | Some(Lir.Intrinsic "List.rev",source) -> Some source
+            | Some(Lir.TargetImport(path,"Reverse"),source) when reversePipelineLinks.Value.TryFind path = Some "Reverse" -> Some source
+            | _ -> None
         let rec expression (value: Lir.Expression) =
             let emit = expression
             let directApplication () =
@@ -822,7 +1094,14 @@ module CSharpBackend =
                         match collectionCallback with
                         | Some(_,_,captures) -> captures |> List.filter (fun id -> not (globalIds.Contains id)) |> List.map (fun id -> id,fresh "callbackCapture")
                         | None -> []
+                    // Evaluate the source at its original argument position,
+                    // then traverse backwards without constructing a reversed list.
+                    let reverseFold =
+                        match collectionCallback with
+                        | Some("List.fold",_,_) -> reversedSource (snd args[2])
+                        | _ -> None
                     let setup=order |> List.map (fun (index,argument) ->
+                        let argument = if index=2 then defaultArg reverseFold argument else argument
                         if index=callbackIndex && collectionCallback.IsSome then
                             callbackCaptures |> List.map (fun (id,name) -> $"{nativeType symbolTypes.[id]} {name}={sym id};") |> String.concat space
                         else $"var {names.[index]}={emit argument};") |> String.concat space
@@ -876,6 +1155,9 @@ module CSharpBackend =
                                 | "List.init",TList output -> $"if ({source}==0) return System.Array.Empty<{csType output}>(); var {result}=new {csType output}[{source}]; for (int {index}=0; {index}<{result}.Length; {index}++) {{ long {item}={index}; {result}[{index}]={call}; }} return {result};"
                                 | "List.map",TList output -> $"var {result}=new {csType output}[{source}.Length]; for (int {index}=0; {index}<{source}.Length; {index}++) {{ var {item}={source}[{index}]; {result}[{index}]={call}; }} return {result};"
                                 | "List.iter",_ -> $"foreach (var {item} in {source}) {{ _={call}; }} return default;"
+                                | "List.fold",_ when reverseFold.IsSome ->
+                                    let items = fresh "reversedItems"
+                                    $"{csType parameters.[1]} {state}={arguments.[1]}; var {items}=FsRuntime.Items<{csType itemType}>({source}); for (int {index}={items}.Length-1; {index}>=0; --{index}) {{ var {item}={items}[{index}]; {state}={call}; }} return {state};"
                                 | "List.fold",_ -> $"{csType parameters.[1]} {state}={arguments.[1]}; foreach (var {item} in {source}) {{ {state}={call}; }} return {state};"
                                 | "List.exists",_ -> $"foreach (var {item} in {source}) {{ if ({call}) return true; }} return false;"
                                 | "List.tryFind",_ -> $"foreach (var {item} in {source}) {{ if ({call}) return {csType value.Type}.Some({item}); }} return default;"
@@ -903,7 +1185,24 @@ module CSharpBackend =
                         else setup.Replace($"var {name}=", "_=")) setup
                     Some(wrap (nativeType value.Type) $"{setup} return {result};")
             let code =
-                match (if assemblyMode then directApplication () else None) with
+                let fused =
+                    match unary value with
+                    | Some(Lir.TargetImport(path,("Sum" | "Count" | "LongCount" | "Any" | "First" | "Last" as name)),arg) ->
+                        match arg.Type,reversedSource arg with
+                        | TList item,Some source when reversePipelineLinks.Value.TryFind path = Some name ->
+                            let input = emit source
+                            let items = $"FsRuntime.Items<{csType item}>({input})"
+                            match name with
+                            | "Sum" -> Some $"FsRuntime.SumReversed({items})"
+                            | "Count" | "LongCount" -> Some $"((long){items}.Length)"
+                            | "Any" -> Some $"({items}.Length != 0)"
+                            | _ ->
+                                // Let LINQ report an empty sequence just as in the unfused call.
+                                let opposite = if name = "First" then "Last" else "First"
+                                Some $"global::System.Linq.Enumerable.{opposite}(FsRuntime.ReadOnlyInput<{csType item}>({input}))"
+                        | _ -> None
+                    | _ -> None
+                match fused |> Option.orElseWith (fun () -> if assemblyMode then directApplication () else None) with
                 | Some direct -> direct
                 | None ->
                     match value.Node with
@@ -941,11 +1240,16 @@ module CSharpBackend =
                         let noCode=coerce no.Type value.Type (emit no)
                         if assemblyMode then $"({emit condition} ? ({nativeType value.Type})({yesCode}) : ({nativeType value.Type})({noCode}))"
                         else $"({emit condition} ? {yesCode} : {noCode})"
+                    | Lir.Operation(Lir.Complement,[operand]) -> $"(~({emit operand}))"
                     | Lir.Operation(operation,[left;right]) ->
                         let op =
                             match operation with
                             | Lir.IntAdd | Lir.FloatAdd | Lir.NumericAdd -> "+" | Lir.IntSubtract | Lir.FloatSubtract | Lir.NumericSubtract -> "-"
                             | Lir.IntMultiply | Lir.FloatMultiply | Lir.NumericMultiply -> "*" | Lir.IntDivide | Lir.FloatDivide | Lir.NumericDivide -> "/"
+                            | Lir.Bitwise AndBits -> "&" | Lir.Bitwise OrBits -> "|" | Lir.Bitwise XorBits -> "^"
+                            | Lir.Complement -> invalidOp "Complement requires one operand."
+                            | Lir.Flags Combine -> "|" | Lir.Flags Toggle -> "^"
+                            | Lir.Flags Remove -> "& ~" | Lir.Flags Has -> "&"
                             | Lir.IntRemainder -> "%" | Lir.NumericLessThan -> "<" | Lir.NumericGreaterThan -> ">"
                             | Lir.NumericLessThanOrEqual -> "<=" | Lir.NumericGreaterThanOrEqual -> ">="
                             | Lir.BooleanAnd -> "&&" | Lir.BooleanOr -> "||" | Lir.StructuralEqual -> "="
@@ -958,6 +1262,9 @@ module CSharpBackend =
                         | (Lir.IntDivide | Lir.NumericDivide | Lir.IntRemainder), Lir.Constant(Lir.Int Int64.MinValue), Lir.Constant(Lir.Int -1L) ->
                             let methodName = if operation = Lir.IntRemainder then "IntRemainder" else "IntDivide"
                             $"FsPure.{methodName}({emit left}, {emit right})"
+                        | Lir.Flags Has,_,_ ->
+                            let flags,mask = fresh "flags",fresh "mask"
+                            wrap "bool" $"var {flags} = {emit left}; var {mask} = {emit right}; return ({flags} & {mask}) == {mask};"
                         | _ when op = "=" -> equal left.Type (emit left) (coerce right.Type left.Type (emit right))
                         | _ -> $"({emit left} {op} {emit right})"
                     | Lir.Tuple items ->
@@ -1061,9 +1368,9 @@ module CSharpBackend =
                     | Lir.Map entries ->
                         let target = fresh "map"
                         let operations = entries |> List.map (function
-                            | Lir.KeyValue(key,item) -> $"{target} = {target}.Add({emit key}, {emit item});"
-                            | Lir.Spread item -> $"foreach (var entry in ({emit item}).Entries) {{ if (!{target}.Find(entry.Key).HasValue) {target} = {target}.Add(entry.Key,entry.Value); }}") |> String.concat space
-                        wrap (nativeType value.Type) $"var {target} = new {csType value.Type}(); {operations} return {target};"
+                            | Lir.KeyValue(key,item) -> $"{target}.Set({emit key}, {emit item});"
+                            | Lir.Spread item -> $"{target}.Spread({emit item});") |> String.concat space
+                        wrap (nativeType value.Type) $"var {target} = new {csType value.Type}.Builder({entries.Length}); {operations} return {target}.Build();"
                     | Lir.Intrinsic name | Lir.HostExternal(name,_) -> intrinsic name value.Type []
                     | Lir.TargetImport(path,memberName) -> targetImport path memberName value.Type value.Span []
                     | Lir.RuntimeContext ->
@@ -1174,7 +1481,7 @@ module CSharpBackend =
                                     let firstOnly=Lir.simpleKeyBinding clause.Key |> Option.exists (fun id -> not (Set.contains id locallyBound))
                                     let limit=if firstOnly then $"Math.Min(1,{remainingEntries}.Length)" else $"{remainingEntries}.Length"
                                     $"for (int {candidate}=0; {candidate}<{limit}; {candidate}++) {{ bool {attempt}() {{ {code} }} if ({attempt}()) {{ {continuation} }} }} return false;"
-                            $"var {entries} = ({source}).Entries; {clauses 0 entries seen Set.empty}"
+                            $"var {entries} = ({source}).OrderedEntries; {clauses 0 entries seen Set.empty}"
                     let checks = checks |> List.filter ((<>) "true")
                     let prefix = if checks.IsEmpty then "" else "if (!(" + String.concat " && " (checks |> List.map (fun c -> "("+c+")")) + ")) return false; "
                     if List.contains "false" checks then "return false;"
@@ -1205,7 +1512,7 @@ module CSharpBackend =
                     let kind=if assemblyMode && items.Length<=4 && List.forall smallItem items then "readonly record struct" else "sealed record"
                     addLine $"public {kind} {name}({args});"
                 | TRecord fields ->
-                    let args = fields |> Map.toList |> List.map (fun (field,t) -> $"{csType t} {fieldName t field}") |> String.concat comma
+                    let args = fields |> Map.toList |> List.map (fun (field,fieldType) -> $"{csType fieldType} {fieldName t field}") |> String.concat comma
                     addLine $"public sealed record {name}({args});"
                 | TUnion(_,cases) when cases |> Map.forall (fun _ -> Option.isNone) ->
                     addLine $"public enum {name} {{ {cases |> Map.toList |> List.map (fst >> ident) |> String.concat comma} }}"
@@ -1237,13 +1544,16 @@ module CSharpBackend =
                     | TTuple items ->
                         items |> List.mapi (fun i t -> $"{eqName t}(a.Item{i},b.Item{i})") |> joinChecks,
                         "\"(\" + " + (items |> List.mapi (fun i t -> $"{fmtName t}(value.Item{i})") |> String.concat " + \", \" + ") + " + \")\""
+                    | THostManaged(name,_) when Types.isEnumName name -> "a == b","value.ToString()"
+                    | THostManaged(name,_) when Types.isDotNetName name ->
+                        "throw new InvalidOperationException(\"CLR objects do not support structural equality.\")", quote $"<{Types.displayName name}>"
                     | TRecord fields | THostManaged(_,fields) ->
                         let checks = fields |> Map.toList |> List.map (fun (field,ft) -> $"{eqName ft}({readField t field aCode},{readField t field bCode})") |> joinChecks
                         let parts = fields |> RecordField.visible |> Map.toList |> List.map (fun (field,ft) -> quote (field+" = ") + " + " + fmtName ft + "(" + readField t field "value" + ")")
                         checks, "\"{ \" + " + (if parts.IsEmpty then "\"\"" else String.concat " + \"; \" + " parts) + " + \" }\""
                     | TMap(k,v) ->
-                        $"a.Entries.Length == b.Entries.Length && !a.Entries.Where((e,i) => !{eqName k}(e.Key,b.Entries[i].Key) || !{eqName v}(e.Value,b.Entries[i].Value)).Any()",
-                        $"\"map {{ \" + string.Join(\"; \",value.Entries.Select(e => {fmtName k}(e.Key) + \" => \" + {fmtName v}(e.Value))) + \" }}\""
+                        $"a.Count == b.Count && !a.OrderedEntries.Where((e,i) => !{eqName k}(e.Key,b.OrderedEntries[i].Key) || !{eqName v}(e.Value,b.OrderedEntries[i].Value)).Any()",
+                        $"\"map {{ \" + string.Join(\"; \",value.OrderedEntries.Select(e => {fmtName k}(e.Key) + \" => \" + {fmtName v}(e.Value))) + \" }}\""
                     | TUnion(_,cases) when cases |> Map.forall (fun _ -> Option.isNone) ->
                         "a == b", "value switch { " + (cases |> Map.toList |> List.map (fun (case,_) -> $"{csType t}.{ident case} => {quote case}") |> String.concat comma) + ", _ => throw new InvalidOperationException() }"
                     | TUnion(_,cases) ->
@@ -1267,7 +1577,7 @@ module CSharpBackend =
                 let interpolation =
                     match resolve t with
                     | TString -> "value"
-                    | TMap(k,v) -> $"\"map {{ \" + string.Join(\"; \",value.Entries.Select(e => {fmtName k}(e.Key) + \" => \" + {interpName v}(e.Value))) + \" }}\""
+                    | TMap(k,v) -> $"\"map {{ \" + string.Join(\"; \",value.OrderedEntries.Select(e => {fmtName k}(e.Key) + \" => \" + {interpName v}(e.Value))) + \" }}\""
                     | _ -> Text.RegularExpressions.Regex.Replace(formatBody,@"\bFormat_([0-9a-f]{12})\(","Interpolate_$1(")
                 addHelper $"private static string {interpName t}({csType t} value) => {interpolation};"
         for t in types |> Seq.sort do
@@ -1310,8 +1620,8 @@ module CSharpBackend =
                             | _ -> unsupported,unsupported
                         if keyText=unsupported then unsupported,unsupported else
                             let quotedKey=if assemblyMode then $"FsRuntime.JsonString({keyText})" else $"JsonSerializer.Serialize({keyText})"
-                            $"\"{{\" + string.Join(\",\",value.Entries.Select(e=>{quotedKey}+\":\"+{jsonEncodeName v}(e.Value))) + \"}}\"",
-                            $"value.EnumerateObject().Aggregate(new {csType t}(),(map,property)=>map.Add({keyParse},{jsonDecodeName v}(property.Value)))"
+                            $"\"{{\" + string.Join(\",\",value.OrderedEntries.Select(e=>{quotedKey}+\":\"+{jsonEncodeName v}(e.Value))) + \"}}\"",
+                            $"new {csType t}(value.EnumerateObject().Select(property=>new {csType t}.Entry({keyParse},{jsonDecodeName v}(property.Value))).ToArray())"
                     | _ -> unsupported,unsupported
                 addHelper $"private static string {jsonEncodeName t}({csType t} value) => {encode};"
                 addHelper $"private static {csType t} {jsonDecodeName t}(JsonElement value) => {decode};"
@@ -1373,7 +1683,7 @@ module CSharpBackend =
                         | TMap(k,v) ->
                             let encodedKey=keyEncode k "e.Key"
                             let decodedKey=keyDecode k "e.Key"
-                            $"{sv}.NewVMap(global::Microsoft.FSharp.Collections.MapModule.OfSeq(value.Entries.Select(e => Tuple.Create({encodedKey},{encName v}(e.Value)))))",
+                            $"{sv}.NewVMap(global::Microsoft.FSharp.Collections.MapModule.OfSeq(value.OrderedEntries.Select(e => Tuple.Create({encodedKey},{encName v}(e.Value)))))",
                             $"new {csType t}((({sv}.VMap)value).Item.Select(e => new {csType t}.Entry({decodedKey},{decName v}(e.Value))).ToArray())"
                         | TUnion(name,cases) ->
                             let isEnum=cases |> Map.forall (fun _ -> Option.isNone)
@@ -1552,6 +1862,37 @@ module CSharpBackend =
                 fail "FSC6009" $"Export '{declaration.Name}' requires a concrete native type." (Some declaration.Span)
         LirMonomorphization.specializeWithExports program
 
+    // A direct import may pin a different version of a dependency used by
+    // the compiler itself. Resolve CLR links against the supplied graph and
+    // keep the same context active during the IL inlining pass.
+    let internal referenceScope paths (program: Lir.Program) : IDisposable | null =
+        let direct () =
+            (program.ImportedRecords |> List.exists (fun record -> Types.isDotNetName record.Name)) ||
+            (program.Declarations |> List.exists (fun d ->
+                match d.Value.Node with
+                | Lir.TargetImport(path,_) -> ClrBindings.tryMethodLink path |> Option.exists _.DirectImport
+                | _ -> false))
+        if List.isEmpty paths then null
+        elif not (direct ()) then
+            for path in paths do Assembly.LoadFrom(Path.GetFullPath path) |> ignore
+            null
+        else
+            let files = Collections.Generic.Dictionary<string,string>(StringComparer.OrdinalIgnoreCase)
+            for path in paths do
+                let name = AssemblyName.GetAssemblyName(path).Name |> nonNull
+                files[name] <- Path.GetFullPath path
+            let context =
+                { new System.Runtime.Loader.AssemblyLoadContext("FScript compilation",true) with
+                    override this.Load(name) =
+                        match files.TryGetValue(nonNull name.Name) with
+                        | true,path -> this.LoadFromAssemblyPath(path)
+                        | _ -> null }
+            let scope = context.EnterContextualReflection()
+            { new IDisposable with
+                member _.Dispose() =
+                    scope.Dispose()
+                    context.Unload() }
+
     let private generateWith assemblyMode printResult optimize options (program: Lir.Program) =
         try
             for path in options.References do
@@ -1559,9 +1900,7 @@ module CSharpBackend =
             let options={options with References=ClrBindings.referenceClosure options.References}
             let validIdentifier (value: string) = not (String.IsNullOrWhiteSpace value) && SyntaxFacts.IsValidIdentifier(value) && SyntaxFacts.GetKeywordKind(value)=SyntaxKind.None
             if not (validIdentifier options.ClassName && options.Namespace.Split('.') |> Array.forall validIdentifier) then fail "FSC6001" "Namespace and class names must be valid C# identifiers." None
-            for path in options.References do
-                if not (File.Exists path) then fail "FSC6003" $"Reference assembly does not exist: {path}" None
-                Reflection.Assembly.LoadFrom(Path.GetFullPath path) |> ignore
+            use scope = if assemblyMode then null else referenceScope options.References program
             program |> LirValidation.validate
             |> Result.map (if printResult then id else LirResultPolicy.discard)
             |> Result.bind (if assemblyMode then specializeAssembly else LirMonomorphization.specialize)

@@ -71,6 +71,20 @@ type CliTests() =
             | _ -> "--permissions" :: "All" :: args
         runCliRaw repo workingDir granted stdin
 
+    let compiledOutput (dir:string) script target output =
+        let code,_,error = runCli (findRepoRoot()) dir ["compile";script;"--target";target;"--output";output] None
+        Assert.That(code,Is.Zero,error)
+        let start = ProcessStartInfo("dotnet",WorkingDirectory=dir,RedirectStandardOutput=true,RedirectStandardError=true)
+        let args = if target = "dotnet" then [Path.Combine(output,"main.dll")] else ["run";"--project";output;"-c";"Release"]
+        for arg in args do start.ArgumentList.Add(arg)
+        use proc = new Process(StartInfo=start)
+        proc.Start() |> ignore
+        let stdout = proc.StandardOutput.ReadToEnd()
+        let stderr = proc.StandardError.ReadToEnd()
+        proc.WaitForExit()
+        Assert.That(proc.ExitCode,Is.Zero,stdout+stderr)
+        stdout
+
     let validProviderAssemblyPath () =
         typeof<ValidExternProvider>.Assembly.Location
 
@@ -1158,6 +1172,94 @@ let upper = String.toUpper snapshot
         finally Directory.Delete(dir, true)
 
     [<Test>]
+    member _.``NuGet library namespaces work for files stdin analysis and serialized LIR with trusted bindings`` () =
+        use fixture = new NuGetFixture()
+        fixture.AddProvider "1.0.0"
+        fixture.WriteManifest "1.0.0"
+        File.AppendAllText(fixture.ConfigPath,"mode = 'library'\n")
+        let repo = findRepoRoot()
+        let dir = fixture.Directory
+        let script = Path.Combine(dir,"main.fss")
+        let source = "import nuget::FScript.Cli.Tests.Fixtures.Valid as Api\n(Api.LibraryItem 42).Value"
+        File.WriteAllText(script,source)
+        for args,input in [ [script],None; [],Some source ] do
+            let code,stdout,error = runCli repo dir args input
+            Assert.That(code,Is.Zero,error)
+            Assert.That(stdout.Trim(), Is.EqualTo("42"))
+        let output = Path.Combine(dir,"ir")
+        for args in [ ["analyze";script]; ["compile";script;"--target";"ir";"--output";output] ] do
+            let code,_,error = runCli repo dir args None
+            Assert.That(code, Is.Zero, error)
+        let unwrap = function Ok x -> x | Error errors -> failwithf "%A" errors
+        let settings = EnvironmentConfiguration.resolve (Some fixture.ConfigPath) dir dir None false [] |> unwrap
+        let env = EnvironmentLoader.loadWithInfoAndPermissions FScript.Language.HostPermissions.Native settings |> unwrap
+        let prepared = DotNetImports.prepareFileWithLibraries env.Libraries id env.Registration [] dir script
+        let links = prepared.Bindings |> List.map (fun b -> b.Function,b.Method)
+        let ir = FScript.Compiler.IrArtifact.deserialize (File.ReadAllBytes(Path.Combine(output,"main.fsir"))) |> unwrap
+        let execute bindings = FScript.Compiler.LirInterpreter.executeWithDotNetImports { ScriptName=None; Arguments=[] } env.Registration.Permissions bindings ir
+        Assert.That((execute []).IsError,Is.True)
+        Assert.That((execute links |> unwrap).Value,Is.EqualTo(FScript.Compiler.LirValue.VInt 42L))
+        let code,_,error = runCli repo dir ["--no-config";script] None
+        Assert.That(code,Is.Not.Zero)
+        Assert.That(error,Does.Contain("library"))
+
+    [<TestCase("dotnet")>]
+    [<TestCase("csharp")>]
+    member _.``NuGet nested arrays concrete lists and dictionaries are isolated in compiled scripts`` (target:string) =
+        use fixture = new NuGetFixture()
+        fixture.AddProvider "1.0.0"
+        fixture.WriteManifest "1.0.0"
+        File.AppendAllText(fixture.ConfigPath,"mode = 'library'\n")
+        let dir = fixture.Directory
+        let script = Path.Combine(dir,"main.fss")
+        let output = Path.Combine(dir,"output")
+        let source = """import nuget::FScript.Cli.Tests.Fixtures.Valid as Api
+import dotnet::System.Linq as L
+let xs = [1;2]
+let changed = L.Enumerable.Sum (Api.NestedCollections.Reverse xs)
+let foreign = Api.NestedCollections.Sum (L.Enumerable.Reverse xs)
+let overwritten = Api.NestedCollections.Sum xs
+let row = [1]
+let rows = [row;row]
+let arrays = Api.NestedCollections.Rows rows
+let groups = Api.NestedCollections.Groups rows
+let tables = Api.NestedCollections.Tables { ["z"] = [3]; ["a"] = row }
+let nullable = Api.NestedCollections.NullableRows [None;Some ["hi"]]
+[changed = 44; foreign = 42; overwritten = 42; xs = [1;2]; arrays = [[42];[1]]; groups = [[1;42];[1]]; rows = [[1];[1]]; List.map Map.values tables = [[[42];[3]]]; nullable = [None;Some ["hi"]]]"""
+        File.WriteAllText(script,source)
+        let stdout = compiledOutput dir script target output
+        Assert.That(stdout.Trim(),Is.EqualTo("[true;true;true;true;true;true;true;true;true]"))
+
+    [<TestCase("dotnet")>]
+    [<TestCase("csharp")>]
+    member _.``NuGet library compilation uses the pinned assembly even when the CLI has another version`` (target:string) =
+        use fixture = new NuGetFixture()
+        // The CLI uses Newtonsoft.Json internally. Give the fixture a different
+        // assembly version and a member absent from the host's copy.
+        let assembly = Path.Combine(fixture.Directory,"Newtonsoft.Json.dll")
+        do
+            use fixtureAssembly = Mono.Cecil.AssemblyDefinition.CreateAssembly(
+                Mono.Cecil.AssemblyNameDefinition("Newtonsoft.Json", Version(99,0,0,0)), "Newtonsoft.Json", Mono.Cecil.ModuleKind.Dll)
+            let m = fixtureAssembly.MainModule
+            let api = Mono.Cecil.TypeDefinition("Newtonsoft.Json","JsonConvert",Mono.Cecil.TypeAttributes.Public,m.TypeSystem.Object)
+            let method = Mono.Cecil.MethodDefinition("TestVersion",Mono.Cecil.MethodAttributes.Public ||| Mono.Cecil.MethodAttributes.Static,m.TypeSystem.Int64)
+            let il = method.Body.GetILProcessor()
+            il.Emit(Mono.Cecil.Cil.OpCodes.Ldc_I8,42L)
+            il.Emit(Mono.Cecil.Cil.OpCodes.Ret)
+            api.Methods.Add(method)
+            m.Types.Add(api)
+            fixtureAssembly.Write(assembly)
+        fixture.AddPackage(fixture.Name,"1.0.0",[|assembly|],"")
+        fixture.WriteManifest "1.0.0"
+        File.AppendAllText(fixture.ConfigPath,"mode = 'library'\n")
+        let dir = fixture.Directory
+        let script = Path.Combine(dir,"main.fss")
+        let output = Path.Combine(dir,"output")
+        File.WriteAllText(script,"import nuget::Newtonsoft.Json as Api\nApi.JsonConvert.TestVersion()")
+        let stdout = compiledOutput dir script target output
+        Assert.That(stdout.Trim(),Is.EqualTo("42"))
+
+    [<Test>]
     member _.``NuGet configuration loads attributed providers in file and stdin modes`` () =
         use fixture = new NuGetFixture()
         fixture.AddProvider "1.0.0"
@@ -1449,3 +1551,150 @@ let upper = String.toUpper snapshot
         let code, _, error = runCliRaw repo repo ["compile"; script; "--permissions"; "All"] None
         Assert.That(code, Is.Not.Zero)
         Assert.That(error, Does.Contain("not compilation"))
+
+    [<Test>]
+    member _.``Direct overload errors have the same location in scripts and compilation`` () =
+        let repo = findRepoRoot()
+        use temp = new PermissionDirectory("fscript-overload-")
+        let script = Path.Combine(temp.FullName, "bad.fss")
+        File.WriteAllText(script, "import dotnet::System as Bcl\nBcl.Math.Abs \"42\"")
+        for args in [["--permissions"; "Native"; script]; ["compile"; script; "--target"; "ir"]] do
+            let status, _, error = runCliRaw repo temp.FullName args None
+            Assert.That(status, Is.EqualTo(2), error)
+            Assert.That(error, Does.Contain("bad.fss:2:14").And.Contain("Argument 1").And.Contain("got string"))
+
+    [<Test>]
+    member _.``Direct BCL calls require Native in scripts and publish standalone with AOT`` () =
+        let repo = findRepoRoot()
+        use temp = new PermissionDirectory("fscript-bcl-")
+        let root = temp.FullName
+        let script = Path.Combine(root, "bcl.fss")
+        let source = """import dotnet::System as Bcl
+import dotnet::System.Linq as Linq
+import dotnet::System.Drawing as Drawing
+import dotnet::System.Net as Net
+import dotnet::System.Text.Json as Json
+import dotnet::System.Text as Text
+import dotnet::System.Globalization as Culture
+import dotnet::System.Text.RegularExpressions as Rx
+import dotnet::System.IO as IO
+import dotnet::System.Net.Http as Http
+import dotnet::System.Collections.Generic as Generic
+use request = Http.HttpRequestMessage Http.HttpMethod.Get "https://example.com"
+use content = Http.StringContent "hello"
+let matches = Rx.Regex.Matches "a1b2" "[0-9]"
+let bySize = Linq.Enumerable.ToDictionary ["bb";"a"] String.length
+let collections = (request.Method.Method, List.length matches, Generic.CollectionExtensions.GetValueOrDefault bySize 2 "missing")
+let scoped (stream: IO.MemoryStream) =
+    use copy = stream
+    use doc = Json.JsonDocument.Parse "42"
+    (copy.CanRead, doc.RootElement.GetInt32())
+let owned = IO.MemoryStream()
+let during = scoped owned
+let manual = IO.MemoryStream()
+manual.Dispose()
+let resources = (during, owned.CanRead, manual.CanRead)
+let factor = 2
+let doubled = Linq.Enumerable.Select [1;2] (fun n -> n * factor)
+let replaced = Rx.Regex.Replace "ab" "." (fun m -> $"[{m.Value}]")
+let partsFromText = " a,b ".Split "," (options => Bcl.StringSplitOptions.TrimEntries)
+let primitives = (partsFromText, (42).ToString "X", (1.5).CompareTo 1.0, true.ToString())
+let callbacks = (doubled, replaced)
+let dateFromText = Bcl.DateTime.ParseExact "20261225" (provider => Culture.CultureInfo.InvariantCulture, format => "yyyyMMdd")
+let bytes = Text.Encoding.UTF8.GetBytes "A"
+let empty: string list = Linq.Enumerable.Empty()
+let generic = Linq.Enumerable.Concat empty (Linq.Enumerable.Distinct ["a";"a";"b"])
+let scale (x: int) (factor: int = 2) = x * factor
+let answer = Json.JsonElement.Parse "21"
+let computed = scale (factor => 2, x => answer.GetInt32())
+let (parsed, number) = Bcl.Int32.TryParse (s => "42")
+let (valid, address) = Net.IPAddress.TryParse "bad"
+let parts = (Bcl.DateOnly 2026 12 25).Deconstruct()
+let outputs = (parsed, number, valid, address, parts, computed, scale 2 (factor => 3), dateFromText.Year, bytes, List.length generic, callbacks, primitives, resources, collections)
+let (accepted, url) = Bcl.Uri.TryCreate "https://example.com" Bcl.UriKind.Absolute
+let options = Bcl.StringSplitOptions.TrimEntries ||| Bcl.StringSplitOptions.RemoveEmptyEntries
+let enums = (accepted, (options &&& ~Bcl.StringSplitOptions.RemoveEmptyEntries).has Bcl.StringSplitOptions.TrimEntries, (Bcl.DateTime 2026 12 25).DayOfWeek)
+let builder = Bcl.UriBuilder "https://example.com"
+let changed = { builder with Port = 8080; Path = "/native" }
+let point = Drawing.Point 1 2
+let moved = { point with X = 9 }
+let date = Bcl.DateTime 2026 (day => 25, month => 12)
+let next = date.AddDays (value => 1.0)
+let encoded = Bcl.Convert.ToBase64String (Linq.Enumerable.Range 1 4)
+let largest = Linq.Enumerable.Max [Some 3; None; Some 7]
+let args = Bcl.Environment.GetCommandLineArgs()
+let suffix = args |> List.rev |> List.tryHead |> Option.defaultValue "missing"
+let n = Bcl.Math.Abs (List.length Env.Arguments)
+(Bcl.String.Join "-" ["hello"; suffix], changed.Uri.AbsoluteUri, builder.Port, point.X, moved.X, next.Day, outputs, enums, encoded, largest, Bcl.MathF.Sqrt 16.0, n)"""
+        File.WriteAllText(script, source)
+        let denied, _, reason = runCliRaw repo root [script] None
+        Assert.That(denied, Is.Not.Zero)
+        Assert.That(reason, Does.Contain("Native"))
+        let code, text, error = runCliRaw repo root ["--permissions"; "Native"; script; "--"; "test"] None
+        Assert.That(code, Is.Zero, error)
+        Assert.That(text, Does.Contain("hello-test"))
+        let output = Path.Combine(root, "compiled")
+        let status, _, diagnostics = runCliRaw repo root ["compile"; script; "--target"; "dotnet"; "--aot"; "--output"; output] None
+        Assert.That(status, Is.Zero, diagnostics)
+        let executable = Directory.GetFiles(output) |> Array.exactlyOne
+        let start = ProcessStartInfo(executable, WorkingDirectory=root, RedirectStandardOutput=true, UseShellExecute=false)
+        start.ArgumentList.Add("standalone")
+        use proc = Process.Start(start) |> nonNull
+        let text = proc.StandardOutput.ReadToEnd()
+        proc.WaitForExit()
+        Assert.That(proc.ExitCode, Is.Zero)
+        Assert.That(text, Does.Contain("https://example.com:8080/native").And.Contain("8080, 1, 9, 26"))
+        Assert.That(text, Does.Contain("(true, 42, false, None, (2026, 12, 25), 42, 6, 2026, [65], 2, ([2;4], \"[a][b]\"),"))
+        Assert.That(text, Does.Contain("([\"a\";\"b\"], \"2A\", 1, \"True\")"))
+        Assert.That(text, Does.Contain("((true, 42), false, false)"))
+        Assert.That(text, Does.Contain("""("GET", 2, "bb")"""))
+        Assert.That(text, Does.Contain("(true, true, Friday)"))
+        Assert.That(text, Does.Contain("hello-standalone").And.Contain("AQIDBA==").And.Contain("Some 7, 4, 1)"))
+
+    [<Test>]
+    member _.``REPL blocks resolve imports as one submission and recover after errors``() =
+        let unwrap = function Ok x -> x | Error message -> failwithf "%A" message
+        let dir = findRepoRoot()
+        let settings = EnvironmentConfiguration.resolve None dir dir None true [] |> unwrap
+        let loaded = EnvironmentLoader.loadWithInfoAndPermissions FScript.Language.HostPermissions.Native settings |> unwrap
+        let source = """#begin
+import dotnet::System as Bcl
+let parse text =
+    match Bcl.Int32.TryParse text with
+    | (true, n) -> n
+    | (false, _) -> 0
+
+
+parse "42"
+#end
+import dotnet::System.IO as Bcl
+parse "17"
+"""
+        use input = new StringReader(source)
+        use output = new StringWriter()
+        use errors = new StringWriter()
+        Assert.That(Program.runReplSession input output errors true loaded, Is.EqualTo 0)
+        Assert.That(output.ToString(), Does.Contain("42" + Environment.NewLine))
+        Assert.That(output.ToString(), Does.Contain("17" + Environment.NewLine))
+        Assert.That(errors.ToString(), Does.Contain("Duplicate import alias"))
+
+    [<TestCase("dotnet")>]
+    [<TestCase("csharp")>]
+    member _.``Generic NuGet classes and interface indexers compile with concrete arguments`` (target:string) =
+        use fixture = new NuGetFixture()
+        fixture.AddProvider "1.0.0"
+        fixture.WriteManifest "1.0.0"
+        File.AppendAllText(fixture.ConfigPath,"mode = 'library'\n")
+        let dir = fixture.Directory
+        let script = Path.Combine(dir,"main.fss")
+        let source = """import nuget::FScript.Cli.Tests.Fixtures.Valid as Api
+let slot: Api.Slot<int> = Api.Slot<int> 10
+let view: Api.IReadSlot<int> = Api.Slots.View slot
+let before = slot[0]
+let updated = { slot with Value = 42 }
+let text = Api.Slots.StringSlot "abc"
+(before, slot["first"], view[0], Api.Slots.Read slot, updated.Echo "ok", text.Value)
+"""
+        File.WriteAllText(script,source)
+        let stdout = compiledOutput dir script target (Path.Combine(dir,"output"))
+        Assert.That(stdout.Trim(), Is.EqualTo("""(10, 42, 42, 42, "ok", "abc")"""))

@@ -12,6 +12,8 @@ This document defines the security model for running FScript programs with host 
 
 ## Hosted interpreter permissions
 
+[Direct .NET imports](./direct-dotnet-interop.md) require host opt-in and `Native`. They run with the authority of the process and can bypass script root and IO restrictions. Compiled programs remain unrestricted.
+
 Language `HostPermissions` is a flags enum: `None=0`, `Interactive=1`, `Threading=2`, `IO=4`, `Native=8`, and `Network=16`. `All` sets every bit, including bits assigned to future capabilities. Host contexts and native registrations carry explicit grants; `HostInterop.empty`, extern-list APIs, SDK adaptation, and default `EnvironmentLoader` loading grant none. Interpreted CLI execution, debugging, static analysis, and editor catalogs default to None and use CLI/manifest permission selections. Compilation and generated programs remain unrestricted. Source reads and resolver callbacks are trusted host plumbing, not script IO grants.
 
 Native `ExternalFunction.RequiredPermissions` declares required bits. `ScriptHost` removes unavailable functions before inference; evaluator dispatch and `HostInterop.invoke` check requirements again, including arity-zero values, returned callable values, canonical tasks, and callback execution. The active execution context, retained REPL state, and `LoadedScript` retain host grants for exported invocations. SDK 3 contexts cannot spawn or await; script Task operations require `Threading`. Host callbacks can inspect their own trusted context but cannot grant capabilities through script values.
@@ -91,6 +93,8 @@ Provider trust, atomic loading, configuration selection, and reload rules are un
 
 ## NuGet extension environments
 
+The CLI requires `Native` before restoring packages for script execution or analysis. Direct NuGet imports are trusted CLR code with process-wide access. Library mode skips provider registration and restricts name lookup to declared package roots. Neither constraint sandboxes library calls. Compilation trusts all selected dependencies.
+
 CLI manifest selection can restore and execute NuGet providers as well as local DLLs. These providers and native dependencies are trusted host code, outside script filesystem/runtime-limit enforcement. `--no-config` disables automatic manifest providers. VS Code gates both NuGet restoration and provider execution on workspace trust; parsing and discovery remain available in Restricted Mode. Package build targets/scripts are not run. Restore/source/provider errors fail the environment atomically.
 
 ## Debugger inspection
@@ -119,6 +123,11 @@ externs, including loopback and private destinations reachable by the host.
 `IO` and `Native` alone leave these externs unavailable. Request tasks inherit
 host cancellation. Script task operations still require `Threading`. Explicit
 `All` selections include `Network`. See the [HTTP contract](./http.md).
+
+A trusted `System.Net.Http` import uses the direct .NET route. Granting
+`Native` to a host that enables these imports allows synchronous network
+access independently of `Network`. The standard HTTP module policy above
+continues to apply to its own calls.
 
 ## Child process execution
 

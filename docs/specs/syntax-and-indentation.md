@@ -7,8 +7,11 @@ This document describes the concrete syntax accepted by the interpreter and the 
 - A program is a sequence of top-level statements.
 - Top-level statements are:
   - `import "relative/path/file.fss" as Alias` directives
+  - [`import dotnet::System.IO as IO`](./direct-dotnet-interop.md) for trusted .NET scripts
+  - [`import nuget::NodaTime as Time`](./direct-dotnet-interop.md#nuget-libraries) for configured libraries
   - `type` / `type rec` declarations
   - `let` / `let rec` bindings
+  - [`use` bindings for disposable .NET objects](direct-dotnet-interop.md#disposable-objects)
   - `[<export>] let` / `[<export>] let rec` bindings
   - expressions
 - Parsing is layout-aware: the lexer emits `Indent`/`Dedent` tokens from leading whitespace.
@@ -51,6 +54,9 @@ Expressions, literal patterns and range endpoints accept decimal digits or a `$`
 - Literals: `int`, `float`, `bool`, `string`, `()`
 - Variables and function application by whitespace:
   - `f x y`
+  - `f x (size => 42, offset => 1)` supplies [named arguments](function-annotations.md#named-arguments-and-defaults) in a single final group. Each entry requires a name and `=>`. Commas separate entries, including across lines.
+  - `f (x = 42)` passes a Boolean comparison. Write the separating space here. Adjacent `f(x = 42)` is a syntax error.
+  - `f (x, y)` passes one tuple. A tuple can also be the value of a named argument, as in `f (point => (x, y))`.
 - Lambda:
   - `fun x -> expr`
   - `fun () -> expr`
@@ -76,7 +82,10 @@ Expressions, literal patterns and range endpoints accept decimal digits or a `$`
 - Match:
   - `match expr with | ...`
   - case guards: `| pattern when condition -> expr`
+  - [Constant expressions](#constant-patterns) match their folded literal, for example `| 21 + 21 -> "answer"`.
   - record patterns in cases: `{ Field = pattern; ... }`
+  - Nested record patterns accept dotted paths. `{ Address.City = city; Address.Zip = 75000 }` expands to `{ Address = { City = city; Zip = 75000 } }`. The leaf accepts any ordinary subpattern, including a literal, variable, wildcard or union case. Guard scope and coverage use the expanded pattern.
+  - A structural type pattern such as `{| Address.City: string |}` checks the nested shape without binding a value. A declared type pattern such as `{ Address.City: string; Address.Zip: int; Name: string }` requires unique declared shapes at each level. Include a fallback case.
   - map patterns in cases support keyed lookup and extraction:
     - keyed lookup: `{ ["key"] = v }`
     - multiple keys: `{ ["a"] = x; ["b"] = y }`
@@ -92,7 +101,11 @@ Expressions, literal patterns and range endpoints accept decimal digits or a `$`
     Age = 1 }
   ```
   - field access `p.Name`
-  - copy-update `{ p with Age = 2 }`
+  - copy-update `{ p with Age = 2 }`. The first update can start on the next line after `with`. Keep the closing brace with the final field.
+  - A dotted path updates a nested field. For example, `{ person with Address.City = "Paris"; Address.Zip = 75000 }` copies the address and the person. The original records and all unmentioned fields keep their values. See the [nested records sample](../../samples/nested-records.fss).
+  - The base runs once. Assignments run in source order, carrying previous changes forward. Expressions on the right still refer to the original bindings. Paths can share a prefix, but a dotted update cannot repeat a path or replace both a parent and its child.
+  - Each nested step must exist and accept the supplied type. Structural updates (`{| person with Address.City = "Paris"; Active = true |}`) can still add fields at the outer level.
+  - [Direct .NET property updates](direct-dotnet-interop.md#updating-properties-with-with) use the same syntax. Class aliases observe the writes and structs are copied.
 - Maps:
   - empty `{}`
   - literal `{ ["a"] = 1; ["b"] = 2 }`
@@ -112,6 +125,7 @@ Expressions, literal patterns and range endpoints accept decimal digits or a `$`
   - index access `xs[0]`
   - list index keys must infer to `int`
   - list index access returns an option value
+  - [imported CLR indexers](direct-dotnet-interop.md#read-only-clr-indexers) use the same syntax and return the projected getter result
   - `[a; b; c]`
   - multiline examples:
   ```fsharp
@@ -135,16 +149,61 @@ Expressions, literal patterns and range endpoints accept decimal digits or a `$`
   - `nameof identifier`
   - interpolated strings `$"hello {name}"` (placeholders accept regular expressions, including string literals)
 
+## Constant patterns
+
+Write `match n with | 21 + 21 -> true | _ -> false` to match the integer
+`42`. A constant pattern is folded before type inference and coverage
+checking. The result follows ordinary literal rules, including contextual
+integer bounds. Group a calculation used as a payload, as in `Some (6 * 7)`.
+
+- Integer and float literals support `+`, `-`, `*`, `/` and numeric comparisons.
+  The operands must have the same type. Integer division truncates toward
+  zero. Only integers support `%`.
+- Integer literals and [imported flag constants](direct-dotnet-interop.md#constant-flag-patterns)
+  support `~`, `&&&`, `^^^` and `|||`. Keep operands in one type.
+- `=` compares two integers, floats, strings or Booleans of the same type.
+  `&&` and `||` combine Boolean constants. Both sides must be valid constants.
+- Parentheses and operator precedence follow the expression rules below.
+  Division or remainder by zero, signed division overflow and non-finite
+  float arithmetic results are errors even in unreachable cases.
+
+Calls, variables and other runtime expressions are invalid as operands.
+A lowercase name alone still binds a value. To compare with an existing
+binding, write `| actual when actual = expected -> ...`. Pattern checking
+never calls user code.
+
 ## Operator precedence
 From highest to lowest:
-1. `* / %`
-2. `+ -`
-3. `@`
-4. `::`
-5. `= < > <= >=`
-6. `&&`
-7. `||`
-8. `|>`
+1. Prefix complement `~`
+2. `* / %`
+3. `+ -`
+4. Bitwise AND `&&&`
+5. Bitwise XOR `^^^`
+6. Bitwise OR `|||`
+7. `@`
+8. `::`
+9. `= < > <= >=`
+10. `&&`
+11. `||`
+12. `|>`
+
+Prefix complement includes member and index access. Write `~(f x)` to
+complement a function result and `f ~x` to pass a complemented argument.
+The binary bitwise operators associate to the left. They evaluate both
+operands in order. Only `&&` and `||` short-circuit.
+
+```fsharp
+let read = 1
+let write = 2
+let both = read ||| write
+let canWrite = both &&& write = write
+let readOnly = both &&& ~write
+let toggled = readOnly ^^^ write
+(canWrite, readOnly, toggled) // (true, 1, 3)
+```
+
+See [bitwise types](supported-types.md#type-inference-model) and
+[.NET flags](direct-dotnet-interop.md#enum-values-and-flag-extensions).
 
 ## Indentation and layout rules
 
@@ -171,6 +230,18 @@ let double (Distance x) = Distance (x * 2.0)
 let unwrap = fun (Distance x) -> x
 unwrap (double (Distance 3.0)) // 6.0
 ```
+
+### Resource bindings
+
+At the start of a statement, `use name = expression` and
+`use name: Type = expression` bind one synchronous .NET resource. The
+initializer may use an indented block. Write `use _ = expression` if only
+the lifetime matters. Elsewhere `use` remains an ordinary identifier.
+
+A local binding scopes over the remaining statements of its block, which
+must end in an expression. A top-level binding scopes over the rest of the
+file. See [disposable objects](direct-dotnet-interop.md#disposable-objects)
+for cleanup order, explicit disposal and fail-fast behavior.
 
 ### Let parameter alignment
 - Single-line function declarations remain valid:
@@ -276,8 +347,12 @@ let ops =
 - Parameter annotations accept inline record types:
   - structural: `let format_address (address: {| City: string; Zip: int |}) = ...`
   - structural lambda: `fun (x: {| Name: string; Tags: string list |}) -> ...`
+  - nested structural fields: `{| Address.City: string; Address.Zip: int |}` is shorthand for `{| Address: {| City: string; Zip: int |} |}`. Each level permits additional fields.
   - declared-type-by-shape: `let say_hello (person: { Name: string }) = ...`
+  - nested declared-type-by-shape: `{ Address.City: string; Name: string; Address.Zip: int }` expands to `{ Address: { City: string; Zip: int }; Name: string }`. The inner shape must resolve first. See [named record resolution](supported-types.md#named-record-declarations).
 - Inline record annotation fields are `;`-separated in single-line form.
+- Inline record annotations, type patterns and record value patterns merge shared path prefixes in first occurrence order, including interleaved siblings. A repeated path or a parent and descendant at the same level is a parse error in either order. Dotted paths apply only through record fields. Use an explicit nested type or subpattern to traverse a container such as `option`.
+- Record declarations and record construction retain simple field names. See [annotations and matching](../../samples/annotations-and-matching.fss).
 - Let-bound function return annotations are supported before `=`:
   - `let f x : int = x + 1`
 
@@ -287,7 +362,8 @@ let ops =
 - Imports are top-level only.
 - Imported symbols are available only through the alias selected by the importer.
   - `import "shared/helpers.fss" as Helpers` exposes symbols under `Helpers.*`.
-- Import loading is recursive.
+- `dotnet` and `nuget` are contextual after `import`. All three forms share one file-local alias space. Quoted paths remain file imports.
+- File import loading is recursive.
 - Cycles are fatal and reported as parse errors.
 - File paths in imports must be `.fss`.
 - Import resolution is file-relative:

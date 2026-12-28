@@ -780,3 +780,183 @@ let ys = List.tail xs
         let head = EvalTests.IndexedHead()
         System.GC.Collect()
         Assert.That(head.IsAlive, Is.False)
+
+    [<Test>]
+    member _.``Bitwise precedence and signed 64 bit complements`` () =
+        Helpers.eval "1 ||| 6 ^^^ 2 &&& 3 = 5 && true" |> assertBool true
+        Helpers.eval "1 &&& 2 + 1" |> assertInt 1L
+        Helpers.eval "~0 * 3" |> assertInt -3L
+        Helpers.eval "~~4294967296" |> assertInt 4294967296L
+        Helpers.eval "let flip x = ~x\nflip 9223372036854775807" |> assertInt System.Int64.MinValue
+
+    [<Test>]
+    member _.``Bitwise operations always evaluate the right operand`` () =
+        for expression in ["0 &&& (raise \"right\")"; "-1 ||| (raise \"right\")"] do
+            (fun () -> Helpers.eval expression |> ignore) |> should throw typeof<EvalException>
+
+    [<Test>]
+    member _.``Required arguments curry and omitted optional arguments complete immediately`` () =
+        Helpers.evalToString """let scale x y (factor: int = 2) = x * y * factor
+let times = scale 3
+let answer (value: int = 42) = value
+(times 4, scale 3 4 (factor => 5), answer(), answer (value => 7), List.map times [2;3])"""
+        |> should equal "(24, 60, 42, 7, [12;18])"
+
+    [<Test>]
+    member _.``Named groups support multiline calls, local declarations and tuples`` () =
+        Helpers.evalToString """let pair x y = (x,y)
+let make a =
+    let local v (suffix: string = "!") = $"{v}{suffix}"
+    pair (
+        y => local a,
+        x => local (suffix => "?", v => a)
+    )
+make "hi" """ |> should equal "(\"hi?\", \"hi!\")"
+
+    [<Test>]
+    member _.``A final group can override multiple defaults after a positional tuple`` () =
+        Helpers.evalToString """let f pair (factor: int = 2) (offset: int = 0) =
+    let (a,b) = pair
+    a * b * factor + offset
+(f (3,4), f (3,4) (offset => 10, factor => 5), f (pair => (3,4), offset => 1))"""
+        |> should equal "(24, 70, 25)"
+
+    [<Test>]
+    member _.``Parentheses allow positional application of a returned function`` () =
+        Helpers.eval "let make x = fun y -> x + y\n(make (x => 2)) 3" |> assertInt 5L
+
+    [<Test>]
+    member _.``Named calls evaluate expressions in source order`` () =
+        try
+            Helpers.eval """let f (x: int) (y: int) = x+y
+f (y => raise "first", x => raise "second")""" |> ignore
+            Assert.Fail("Expected evaluation failure")
+        with EvalException e -> Assert.That(e.Message,Does.Contain("first"))
+
+    [<Test>]
+    member _.``Default values preserve recursive calls and option types`` () =
+        Helpers.evalToString """let rec sum n (acc: int = 0) =
+    if n = 0 then acc else sum (n - 1) (acc => acc + n)
+let choose (v: int option = None) = Option.defaultValue 7 v
+(sum 4, choose(), choose (v => Some 9))""" |> should equal "(10, 7, 9)"
+
+    [<TestCase("let f (x: int = true) = x\n1")>]
+    [<TestCase("let f (x: int = 1 + 1) = x\nf()")>]
+    [<TestCase("let f x (y: int = 2) = x+y\nf 1 3")>]
+    [<TestCase("let f x y = x+y\nf (x => 1, x => 3)")>]
+    [<TestCase("let f x y = x+y\nf 1 (x => 3)")>]
+    [<TestCase("let f x y = x+y\nf (y => 1)")>]
+    [<TestCase("let f x = x\nf (missing => 1)")>]
+    [<TestCase("let f x = x\nlet g f = f (x => 1)\ng f")>]
+    member _.``Invalid names defaults and optional currying are rejected`` (src: string) =
+        (fun () -> Helpers.infer src |> ignore) |> should throw typeof<TypeException>
+
+    [<TestCase("let f (x: int = 1) y = x+y")>]
+    [<TestCase("f(x = 42)")>]
+    [<TestCase("f (x => 1) (y => 2)")>]
+    [<TestCase("f (x => 1) 2")>]
+    [<TestCase("f (x => 1, 2)")>]
+    [<TestCase("f (1, y => 2)")>]
+    [<TestCase("f (x => 1,)")>]
+    [<TestCase("f\n    (x => 1)\n    (y => 2)")>]
+    [<TestCase("f (x => 1)\n    2")>]
+    [<TestCase("let x = (y => 1)")>]
+    member _.``Named arguments require one final group`` (src: string) =
+        (fun () -> Helpers.parse src |> ignore) |> should throw typeof<ParseException>
+
+    [<Test>]
+    member _.``Spaced comparisons remain Boolean arguments`` () =
+        Helpers.eval "let f b = b\nlet x = 42\nf (x = 42)" |> assertBool true
+
+    [<Test>]
+    member _.``Nested record copies preserve originals and interleaved sibling changes``() =
+        let source = """type Address = { City: string; Zip: int }
+type Person = { Name: string; Home: Address }
+type State = { Person: Person }
+let home: Address = { City = "Lyon"; Zip = 69000 }
+let p: Person = { Name = "Ada"; Home = home }
+let state: State = { Person = p }
+let next = { state with
+               Person.Home.City = "Paris"
+               Person.Name = "Marie"
+               Person.Home.Zip = 75000 }
+(state.Person.Home.City, next.Person.Home.City, next.Person.Name, next.Person.Home.Zip)"""
+        Helpers.eval source |> Pretty.valueToString |> should equal """("Lyon", "Paris", "Marie", 75000)"""
+
+    [<Test>]
+    member _.``Structural updates can follow an existing nested field``() =
+        Helpers.eval "let outer = {| Inner = {| Count = 2 |} |}\nlet changed = {| outer with Inner.Count = 9; Extra = 1 |}\nchanged.Inner.Count + changed.Extra" |> assertInt 10L
+
+    [<TestCase("Inner = p.Inner; Inner.Count = 2")>]
+    [<TestCase("Inner.Count = 2; Inner = p.Inner")>]
+    [<TestCase("Inner.Count = 2; Inner.Count = 1")>]
+    member _.``Nested updates reject overlapping paths`` fields =
+        Assert.Throws<ParseException>(System.Action(fun () -> FScript.parse ("{ p with " + fields + " }") |> ignore)) |> ignore
+
+    [<TestCase("Inner.Missing = 2")>]
+    [<TestCase("Inner.Count = true")>]
+    [<TestCase("Inner.Count.Value = 2")>]
+    member _.``Nested updates check the complete field path and the replacement type`` fields =
+        Assert.Throws<TypeException>(System.Action(fun () -> Helpers.eval ("let p = {| Inner = {| Count = 1 |} |}\n{ p with " + fields + " }") |> ignore)) |> ignore
+
+    [<Test>]
+    member _.``Dotted annotations and patterns allow extra fields and nested payload patterns``() =
+        let source = """let field (r: {| Data.Info.Count: int; Data.Label: string |}) = r.Data.Info.Count
+let row = {| Data = {| Info = {| Count = 2; Value = Some 7 |}; Label = "ok" |}; Other = true |}
+match row with
+| { Data.Info.Value = None } -> 0
+| { Data.Info.Value = Some n; Data.Label = "ok" } -> n + field row
+| _ -> -1"""
+        Helpers.eval source |> assertInt 9L
+
+    [<TestCase("{| A = {| B = true |} |}")>]
+    [<TestCase("{| A = {| C = 3 |} |}")>]
+    [<TestCase("{| A = 3 |}")>]
+    member _.``Dotted annotations check field presence and type`` value =
+        let source = "let get (r: {| A.B: int |}) = r.A.B\nget " + value
+        Assert.Throws<TypeException>(System.Action(fun () -> Helpers.eval source |> ignore)) |> ignore
+
+    [<TestCase("{ Address.City: string; Name: string; Address.Zip: int }")>]
+    [<TestCase("{ Name: string; Address: { City: string; Zip: int } }")>]
+    [<TestCase("{ Name: string; Address: Address }")>]
+    member _.``Nested declared annotations and type patterns resolve the same shape`` (shape: string) =
+        let source = """type Address = { City: string; Zip: int }
+type Person = { Name: string; Address: Address }
+let person: Person = { Name = "Ada"; Address = { City = "Paris"; Zip = 75000 } }
+let city (p: SHAPE) = p.Address.City
+match person with
+| SHAPE -> city person
+| _ -> "missing" """
+        Helpers.eval (source.Replace("SHAPE", shape)) |> Pretty.valueToString |> should equal "\"Paris\""
+
+    [<TestCase("type Address = { City: string; Zip: int }", "No declared")>]
+    [<TestCase("type Address = { City: string }\ntype Other = { City: string }", "Ambiguous")>]
+    [<TestCase("type Address = { City: string }", "No declared")>]
+    member _.``Declared paths require a unique complete shape at every level`` (types: string, issue: string) =
+        for expr in ["let read (p: { Address.City: string }) = p"; "let read p = match p with | { Address.City: string } -> true | _ -> false"] do
+            let source = types + "\ntype Person = { Address: Address; Name: string }\n" + expr
+            let err = Assert.Throws<TypeException>(System.Action(fun () -> Helpers.eval source |> ignore)) |> nonNull
+            Assert.That(err.Message, Does.Contain(issue))
+
+    [<Test>]
+    member _.``Nested declared patterns preserve union field identity``() =
+        let source = """type Role = | User | Admin
+type Info = { Role: Role }
+type Person = { Info: Info }
+let p: Person = { Info = { Role = Admin } }
+match p with
+| { Info.Role: Role } -> true
+| _ -> false"""
+        Helpers.eval source |> assertBool true
+
+    [<Test>]
+    member _.``Constant patterns in nested records and options participate in coverage``() =
+        let source = """let record = {| Data = {| Code = Some 42 |} |}
+let matches =
+    match record with
+    | { Data.Code = Some (21 + 21) } -> true
+    | _ -> false
+match matches with
+| 1 + 1 = 2 && 2 < 3 -> 1
+| false -> 0"""
+        Helpers.eval source |> assertInt 1L

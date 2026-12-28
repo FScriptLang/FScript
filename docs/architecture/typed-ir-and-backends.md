@@ -1,5 +1,269 @@
 # Typed IR and Backend Architecture
 
+## Named and optional calls
+
+The parser stores default expressions on parameters. It accepts a single
+named group at the end of an application and expands the group into labeled
+operands in source order. Each operand retains its own span. This expansion
+introduces no runtime tuple. After module qualification, `CallArguments`
+resolves labels in lexical scope. Ordered temporary bindings preserve source
+evaluation order when a call supplies arguments out of declaration order.
+A defaulted declaration produces a full implementation and a public function
+with required arity. The latter supplies constants and checks their types.
+The interactive session retains source declarations for subsequent named calls.
+
+For direct imports, candidate signatures follow the written input order.
+Each candidate keeps its original CLR projection and a mapping from native
+slots to supplied arguments or metadata defaults. After selection a curried
+adapter restores native order, preserving receiver evaluation and the original
+output positions. Ordinary applications and exact CLR linkage enter typed HIR.
+The evaluator, serialized IR and native backends need no named-call protocol.
+
+## Direct .NET imports
+
+`IncludeResolver` keeps namespace directives separate from file paths. Its
+optional resolver maps alias-qualified annotations to reserved nominal names
+and assigns a unique external binding per constructor or static member use.
+`DotNetImports` in Runtime inspects the active framework's metadata by exact
+type name, caches candidates within one preparation, and builds ordinary
+permission-checked descriptors. For `nuget::`, a second resolver searches a
+lazy index of exported types from the selected environment's library roots.
+It shares the framework resolver's candidate selection and CLR projection logic.
+Inference does not invoke imported methods. If several signatures remain, a provisional scheme preserves
+common type information. Inference narrows the candidate sets until each use
+has a single signature or no further progress is possible. Only exact
+descriptors enter the final type check and evaluation.
+
+The serializer keeps exact assembly-qualified CLR identities for both import
+schemes. Executable LIR still requires trusted bindings from its host.
+For direct calls with external references, the compiler resolves metadata in
+a temporary load context covering code generation and IL inlining. Explicit
+references take precedence over the CLI's own copies in Roslyn. This allows
+a library version to differ from a compiler dependency.
+
+Generic methods on supported closed types enter discovery as templates.
+Each method type parameter has a distinct variable shared by its occurrences
+in inputs, collection elements, results and pure outputs. Provisional schemes
+instantiate these variables independently per use. Runtime gathers concrete
+types from the inferred call, including annotations and the supplied arguments
+of an alias, and checks CLR constraints with `MakeGenericMethod` during
+preparation. It substitutes the same types into the source-order signature
+and the reordered call plan. An unresolved template can never enter a host
+binding. Nullable generic returns are resolved after the type arguments are
+known so a nullable reference can introduce an option without changing
+ordinary value types.
+
+The framework set includes `System.Net.Http`. Synchronous HTTP operations
+use the same direct imports and resource cleanup as other framework calls.
+Concrete collection results must expose one unambiguous `IEnumerable<T>`.
+Dictionary detection precedes enumerable projection to retain key and value
+types. The closed `Dictionary<K,V>` constructor produces a map snapshot.
+
+Include resolution passes explicit type arguments to the import resolver
+for annotations, constructors and static members. The resolver checks CLR
+constraints and registers closed classes and interfaces under nominal names.
+During method inference a signature such as `IComparer<T>` retains its CLR
+definition until argument evidence identifies `T`. The resolver then checks
+assignability and applies nullability metadata to the specialized signature.
+
+The member inference pass lowers indexed access on an imported receiver to
+a getter call. The same overload selection and conversion checks apply as
+for other imported methods. Serialized LIR retains the closed declaring type
+and getter binding. C# emits bracket syntax while .NET IL calls the getter.
+Editor metadata lists indexers separately so ordinary property discovery
+does not suggest or invoke them.
+
+Projection descends through element types and dictionary values, carrying
+nullability metadata and summing conversion costs. A concrete enumerable
+that repeats its own definition without consuming a type argument is rejected.
+Generic inference uses arrays and dictionaries when the collection itself
+fills a type variable. A closed method retains its actual parameter types
+through serialization. For `Func` callbacks the resolver reads the delegate's
+type argument metadata at the call site so collection results such as
+`SelectMany` selectors keep their declared nullability.
+
+The interpreter selects scalar argument conversions when binding an overload.
+For common primitive list elements it fills a typed array or a pre-sized
+`List<T>` directly. Reading a typed sequence builds FScript values in one
+pass. Signed and unsigned arrays can satisfy the same CLR sequence cast, so
+the fast path verifies the actual array element type before reading integers.
+Other shapes use recursive projection with checked conversions.
+
+The C# emitter recognizes [read-only LINQ overloads](../guides/compiler-optimizations.md#read-only-linq-and-reversal)
+by declaring type, method, arity and closed parameter shape. A full view can
+lend its array to a synchronous reader. Slices expose only their own range.
+Reversal fusion checks the serialized method binding against exact closed BCL
+methods. No name-based purity rule extends to other libraries. The assembly
+emitter substitutes the original source at its evaluation position when a
+known fold consumes an immediate reversal. Its typed loop indexes a read-only
+span backwards. Serialized LIR and interpreter semantics are unchanged.
+
+Other generated calls copy lists of matching Int64, Double and Boolean elements
+with the static `Enumerable.ToList` or `Enumerable.ToArray` methods. Calling
+`ListView.ToArray` directly could expose the original buffer to a mutating
+callee. Elements requiring narrowing, null checks or nested conversions keep
+their per-element projection. See the [interop benchmarks](../../benchmarks/dotnet-interop/README.md).
+
+The interpreter builds a new CLR dictionary for every map argument and
+checks decoded entries for key collisions. Executable LIR reuses the map
+adapters from library calls. Generated C# and assembly output use typed
+dictionary copies and an `OrderedMap` snapshot with duplicate checks.
+Only direct BCL `CollectionExtensions.GetValueOrDefault` calls with compatible
+scalar or nominal values bypass the copy. A read-only interface alone cannot prevent
+a callee from retaining or casting the dictionary.
+
+Each compiled map owns a private `Dictionary<K,V>`. Bulk builders transfer
+ownership once. Updates copy the dictionary in O(n) time and leave published
+maps untouched. Lookups take O(1) on average. The first ordered traversal
+sorts entries in O(n log n) time and atomically publishes an O(n) cache.
+Concurrent readers may sort independently but share the winning array.
+Generated operations use that cache internally and public array access
+returns a clone.
+
+These conversions use the existing LIR map and list shapes. The only
+legacy `IDictionary` projection is the string contract on the environment API.
+
+For synchronous delegate parameters, Runtime reads the delegate's `Invoke`
+signature and projects it as a curried function. A literal lambda's arity
+helps distinguish indexed overloads and string replacements before member
+discovery. Method type parameters remain shared across the collection,
+callback inputs, callback result and method result. The eligible APIs are
+listed in the [callback contract](../specs/direct-dotnet-interop.md#synchronous-callbacks).
+The delegate type alone cannot establish a callback's lifetime.
+
+The interpreter builds a typed delegate factory lazily per selected parameter
+using interpreted expression trees. Each call supplies a fresh scope and
+the current `ExternalCallContext`. The bridge checks the thread and runtime,
+decodes CLR arguments, applies the script function and converts its result.
+Executable LIR forwards closures through a typed external carrying the actual
+function signature. The LIR evaluator retains responsibility for each curried
+application and the host still validates the arguments and result.
+
+The shared C# emitter constructs strongly typed delegates directly. Both
+execution paths keep the guard active through enumeration of a deferred
+result and invalidate it on exit, including failure. The generated program
+needs neither expression trees nor runtime delegate discovery.
+
+For imported calls with non-sealed reference parameters, provisional input
+variables let inference observe the source type before checking CLR
+assignability. Only supplied arguments can specialize an external signature.
+Runtime compares applicable targets by specificity and maps named inputs back
+to CLR parameter order. The selected descriptor consumes the source types
+while the exact CLR method retains its declared parameters. Interface lookup
+includes base interfaces and keeps the selected declaring type for dispatch.
+This leaves type equality in the language and the serialized IR format unchanged.
+
+For object calls, `TypeInfer.prepareMemberCalls` asks the runtime for member
+signatures after checking FScript extensions. A callback receiver can become
+known only after its enclosing application is inferred. The probe revisits
+these sites with the resulting type evidence. It lowers property reads and
+instance methods to applications with an explicit receiver. An update lowers
+to nested calls, each returning the updated receiver to the next assignment.
+This preserves source order and evaluates the base only once. The rewritten
+program goes through ordinary overload resolution and final type checking.
+The language layer imports no CLR reflection machinery.
+
+The runtime tracks explicit `System` imports by source file and checks the
+member access span before looking up a primitive receiver. The receiver
+becomes the first input of an ordinary import call with its canonical CLR
+type. This keeps the existing LIR representation and backend call paths.
+When callback inference reveals a primitive receiver late, a typed local
+binding preserves single evaluation and lets extension lookup run again
+before CLR lookup.
+
+The parser lowers each `use` to a binding and a saved result followed by
+a compiler-only member call. The resource reference lies outside the body
+so shadowing cannot redirect cleanup. Top-level bindings capture a hidden
+alias and wrap the file result in reverse acquisition order. The import
+resolver checks the static receiver and binds the call to
+`System.IDisposable.Dispose`, including explicit interface implementations.
+The regular effectful import path preserves the ordering through optimization,
+serialization and code generation. This is normal-return sequencing with
+no exception unwinding or runtime resource registry.
+
+During direct import preparation the optional call observer in
+`TypeInfer.prepareMemberCallsWithReceiverHints` records argument spans, inferred input types,
+failed applications and member selections. A selection on an unresolved
+partial call can determine its arity. Observed arguments also narrow
+overloads and close generic methods when a subsequent member selection
+needs the result type. The runtime repeats discovery with these candidates. Lexical
+bindings track the original call and the number of applied arguments through
+aliases and pipelines. Runtime maps those observations to the occurrence's
+candidate set and removes the implicit receiver from user-facing positions.
+Rejected projections remain separate from the ranked candidates. Runtime
+attaches a `DotNetDiagnostics.Diagnostic` to the original `TypeException`
+via its data dictionary and formats the same detail for CLI clients. These
+observations are local to preparation and never enter typed IR.
+
+The parser reduces scalar pattern operations directly to `PLiteral`, using
+the same operator precedence as expressions. Qualified enum operands need
+the import environment. The parser retains only their constant expression
+tree in `PFlagExpression`. Include resolution checks each member's nominal
+flag type and folds the bits to `PLiteral(LEnum ...)` before inference.
+Neither path emits arithmetic or bitwise operations for the pattern.
+
+Enum constants and patterns share a typed literal. Runtime resolves public
+literal fields by exact name, including nested CLR types. Reserved nominal
+names distinguish enums and flags from opaque objects. The portable evaluator
+and serialized LIR carry bits and display names as data. Only the trusted
+call boundary converts between these values and boxed CLR enums. Equality
+and pattern checks use the nominal type and bits, so aliases compare equal.
+Match coverage treats enums as open sets.
+
+After ordinary extension lookup, flag extensions lower to the same bitwise
+expressions that scripts can write. The all-bits check binds the receiver
+and mask before comparing the intersection with the mask. A partial
+application captures the receiver once. Inference tracks a shared bitwise
+constraint until specialization. HIR and LIR represent binary operations
+and unary complement independently. LIR folds literal operands and carries
+enum width and signedness so complement preserves narrow unsigned values.
+The reader still accepts earlier flag operations in serialized artifacts.
+C# and IL use native enum constants and bitwise operations. These are pure,
+while a property read or method call used as an operand retains its effects.
+
+The interpreter carries objects in opaque payloads with no field snapshots.
+It copies boxed structs before property access and preserves class references.
+LIR transports the payload and descriptor, then validates results against
+the program's type definitions. The compiler binds `Prepared.NativeTypes`
+to native type imports and emits typed constructors, property reads and
+assignments directly. An implicit value-type constructor uses a closed
+parameterless factory in the interpreter and native construction in generated
+code. No public getter or setter functions are introduced.
+
+For a method parameter with a by-reference type, only `IsOut && !IsIn`
+qualifies for output projection. The binder records the original CLR slot
+and projected element type separately from the input signature. It keeps
+distinct output shapes until inference has considered the result type.
+The interpreter allocates a fresh argument array per call and decodes output
+slots only after invocation succeeds. The exact by-reference type identities
+survive serialization. Executable LIR transports the projected tuple through
+the supplied descriptor. Compiled targets reconstruct the positions from
+the selected method, emit typed `out` locals and assemble the result from a
+single invocation. Ordinary provider linkage continues to reject byrefs.
+
+For a specialized direct import, `ClrMethodLink` records the open definition's
+parameter identities and generic arity plus an ordered array of assembly-qualified
+type arguments. This distinguishes even parameterless calls such as
+`Enumerable.Empty<int64>()` and `Enumerable.Empty<string>()`. Executable LIR
+compares that identity with the supplied binding. The compiler resolves the
+definition, closes it before planning conversions, and emits explicit type
+arguments in generated C# and the assembly build. Native AOT sees direct,
+closed calls. Ordinary generic FFI links and synthetic default constructors
+keep their existing representation.
+
+HIR and optimization see effectful host externals. After optimization,
+`ClrBindings.bindDotNetImports` replaces reachable declarations with exact
+CLR target imports. The selected CLR overload together with the typed
+LIR signature describes each conversion. Runtime reads nullability metadata
+during binding on hosts with `NullabilityInfoContext`. The option structure
+in the signature preserves the decision through serialization. Older hosts
+use strict reference projections. Executable LIR checks both the method and
+the supplied external scheme. The direct-import flag selects checked casts,
+explicit overload arguments, option conversions and collection snapshots in
+the shared C# and IL emitter. Generated programs need no runtime metadata
+lookup. Provider conversions are independent.
+See [supported signatures](../specs/direct-dotnet-interop.md).
+
 ## Pipeline
 
 ```text
@@ -71,6 +335,17 @@ The pipeline is resolved inference, HIR lowering and validation, LIR lowering, `
 Validation checks IDs, references, types, schemes, spans, closure captures, call signatures, branches, pattern projections, aggregates, primitives, and import linkage. Artifact loading and every execution/generation entry point validate caller-provided LIR. Canonical debug printers normalize type variables, paths, source locations, and ordering; snapshots protect determinism.
 
 ## Native specialization and assembly optimization
+
+The parser expands dotted structural fields and match patterns into nested
+`TRStructuralRecord`, `TRRecord` and `PRecord` nodes before inference.
+Inference and evaluation compare a nested declared name against its expanded
+public record layout when looking up an exact shape. Union leaves retain
+their nominal identity. No new IR node is
+needed. When a helper reads an intermediate field such as `p.Address` in
+`p.Address.City`, specialization resolves the field against the concrete
+receiver layout. This also supplies the type for a local bound to that
+projection, so reading a nested record once preserves its full layout and
+does not require cloning the binding.
 
 `NativeSpecialization`, `LirMonomorphization`, and `LirSimplification` are shared by the C# and .NET backends. They instantiate reachable polymorphic declarations, functions, local bindings, and captures at concrete use types. Keys combine source identity and normalized concrete types, and recursive bodies are memoized before traversal. Unused pure generalized declarations may disappear; effectful generalized initializers cannot be cloned. Bottom expressions do not need an invented storage representation.
 
@@ -232,6 +507,22 @@ Strict encodings and SHA-256 are separately registered by `PureExterns.functions
 The evaluator shares a tracked-task launcher for spawn, delay, and continuations. Debugger-owned timers observe the session cancellation token. Timer/all/any waits produce Execution.Waiting instructions; worker continuations resume on the debugger's selected scheduler. All/any callbacks run through ordinary evaluator application, retaining lexical frames, breakpoints, and failure reporting. Combinators transfer prerequisite observation to their returned task, with whenAny observing only its winner. Task-sharing analysis joins prerequisite vector clocks for continuations/all, keeps only ordering shared by every possible winner for any, and preserves resources carried by completed task results.
 
 Generated programs include BCL-only RuntimeTasks.cs. Typed generic wrappers preserve nested Task results, asynchronous callbacks use await rather than blocked scheduler workers, and per-Run AsyncLocal scopes track task observation/failures across callbacks. SDK task transport preserves completed status through synchronous typed conversions and maps wrapper observation back to the originating task, without creating extra lifetime obligations. No interpreter/runtime dependency is added to native output. Host-invoked exported functions retain normal CLR task lifetimes outside Run scopes.
+
+### Direct .NET task results
+
+The resolver recognizes an outer `Task` or `Task<T>` on method and property
+returns. It reads payload nullability from the generic argument and applies
+the ordinary result projection. The existing default-argument plan supplies
+a zero-initialized optional cancellation token. The runtime binds the declared
+result property once and reads it only after successful asynchronous completion.
+`HostInterop.startTask` tracks the conversion in the evaluator scope.
+
+Executable LIR uses one evaluator scope across trusted bindings and canonical
+task functions. Calls return pending handles immediately. LIR closures used as
+continuations re-enter the LIR interpreter. The execution boundary joins tasks
+before taking its output snapshot. Generated programs use typed `FsTasks.Import`
+helpers and a statically generated payload conversion, including on Native AOT.
+Neither path schedules an extra worker to wait for I/O.
 
 ### Task execution boundaries
 

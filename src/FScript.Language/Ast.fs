@@ -31,12 +31,61 @@ and TypeRef =
     | TRRecord of (string * TypeRef) list
     | TRStructuralRecord of (string * TypeRef) list
 
-type Param =
-    { Name: string
-      Annotation: TypeRef option
-      Span: Span }
+/// Data-only enum values keep the portable evaluator independent of CLR reflection.
+/// Members are in unsigned value order, with aliases collapsed by the importer.
+type EnumValue =
+    { TypeName: string
+      Bits: int64
+      Width: int
+      Unsigned: bool
+      Members: (int64 * string) list }
+    member x.Complement() =
+        // Signed values already have sign extension. Narrow unsigned values
+        // need the high bits cleared after complementing the 64-bit carrier.
+        let bits =
+            if x.Unsigned && x.Width < 64 then (~~~x.Bits) &&& ((1L <<< x.Width) - 1L)
+            else ~~~x.Bits
+        { x with Bits = bits }
+    override x.ToString() =
+        let numeric () = if x.Unsigned then string (uint64 x.Bits) else string x.Bits
+        match List.tryFind (fun (n,_) -> n = x.Bits) x.Members with
+        | Some(_,label) -> label
+        | None when Types.isFlagsName x.TypeName && x.Bits <> 0L ->
+            let mutable rest = x.Bits
+            let mutable names = []
+            for n,label in List.rev x.Members do
+                if n <> 0L && rest &&& n = n then
+                    rest <- rest &&& ~~~n
+                    names <- label :: names
+            if rest = 0L then String.concat ", " names else numeric ()
+        | None -> numeric ()
+
+type BitwiseOperator =
+    | AndBits | OrBits | XorBits
+    member op.Apply(a: int64, b: int64) =
+        match op with
+        | AndBits -> a &&& b
+        | OrBits -> a ||| b
+        | XorBits -> a ^^^ b
+    static member TryParse = function
+        | "&&&" -> Some AndBits | "|||" -> Some OrBits | "^^^" -> Some XorBits
+        | _ -> None
+
+type FlagOperation =
+    | Combine | Remove | Toggle | Has
+    member op.Apply(a: EnumValue, b: EnumValue) =
+        match op with
+        | Has -> Choice2Of2(a.Bits &&& b.Bits = b.Bits)
+        | Combine -> Choice1Of2 { a with Bits = a.Bits ||| b.Bits }
+        | Remove -> Choice1Of2 { a with Bits = a.Bits &&& ~~~b.Bits }
+        | Toggle -> Choice1Of2 { a with Bits = a.Bits ^^^ b.Bits }
+    static member TryParse = function
+        | "combine" -> Some Combine | "remove" -> Some Remove
+        | "toggle" -> Some Toggle | "has" -> Some Has
+        | _ -> None
 
 type Literal =
+    | LEnum of EnumValue
     | LInt of int64
     | LFloat of float
     | LBool of bool
@@ -58,6 +107,13 @@ type Attribute =
       Metadata: StaticData option
       Span: Span }
 
+/// Only qualified enum members can appear in a constant flag pattern.
+/// Import resolution folds this tree to a single LEnum before inference.
+type FlagPattern =
+    | FlagMember of qualifier: string * memberName: string * Span
+    | FlagComplement of FlagPattern
+    | FlagBinary of BitwiseOperator * FlagPattern * FlagPattern
+
 type Pattern =
     | PWildcard of Span
     | PVar of string * Span
@@ -71,6 +127,13 @@ type Pattern =
     | PNone of Span
     | PUnionCase of string option * string * Pattern option * Span
     | PTypeRef of TypeRef * Span
+    | PFlagExpression of FlagPattern * Span
+
+and Param =
+    { Name: string
+      Annotation: TypeRef option
+      Default: Expr option
+      Span: Span }
 
 and Expr =
     | EUnit of Span
@@ -80,6 +143,7 @@ and Expr =
     // Evaluator-only annotations added after type inference.
     | EEvaluationType of Expr * Type
     | EClosureSignature of Expr * Type
+    | ENamedArgument of name: string * value: Expr * span: Span
     | EParen of Expr * Span
     | ELambda of Param * Expr * Span
     | EApply of Expr * Expr * Span
@@ -102,6 +166,7 @@ and Expr =
     | EIndexGet of Expr * Expr * Span
     | ECons of Expr * Expr * Span
     | EAppend of Expr * Expr * Span
+    | EComplement of Expr * Span
     | EBinOp of string * Expr * Expr * Span
     | ESome of Expr * Span
     | ENone of Span
@@ -126,6 +191,8 @@ and Stmt =
     | SBackendImport of string * TypeRef * BackendImport * Span
     | SAttributed of Attribute list * Stmt * Span
     | SExpr of Expr
+    | SNuGetImport of alias: string * namespaceName: string * Span
+    | SDotNetImport of alias: string * namespaceName: string * Span
 
 type Program = Stmt list
 
@@ -133,6 +200,11 @@ module Ast =
     // Internal syntax markers use names that cannot be spelled as source attributes.
     [<Literal>]
     let receiverAttribute = "#this"
+
+    // Compiler-only member for the synchronous IDisposable contract.
+    [<Literal>]
+    let disposeMember = "#dispose"
+
     [<Literal>]
     let internal importedByAttribute = "#importedBy"
 
@@ -149,18 +221,18 @@ module Ast =
 
     // Ordinary scripts can still infer literals as TInt immediately and run
     // without collecting expression types for the evaluator.
-    let usesIntegerRanges (program: Program) =
+    let private usesSyntax calls (program: Program) =
         let rec annotation = function
-            | TRRange _ -> true
+            | TRRange _ -> not calls
             | TRForall(_, t) -> Option.exists annotation t
             | TRPostfix(t, _) -> annotation t
             | TRMap(a,b) | TRFun(a,b) -> annotation a || annotation b
             | TRApplied(_,ts) | TRTuple ts -> List.exists annotation ts
             | TRRecord fields | TRStructuralRecord fields -> List.exists (snd >> annotation) fields
             | TRName _ | TRVariable _ -> false
-        let parameter (p: Param) = Option.exists annotation p.Annotation
+        let parameter (p: Param) = if calls then p.Default.IsSome else Option.exists annotation p.Annotation
         let rec expression = function
-            | ETypeApply(EFieldGet(EVar("Int",_), ("convert" | "tryConvert"),_), _, _) -> true
+            | ETypeApply(EFieldGet(EVar("Int",_), ("convert" | "tryConvert"),_), _, _) -> not calls
             | ETypeApply(e,ts,_) -> List.exists annotation ts || expression e
             | ELambda(p,e,_) -> parameter p || expression e
             | ELet(_,a,b,_,t,_,_) -> Option.exists annotation t || expression a || expression b
@@ -169,7 +241,8 @@ module Ast =
             | EIf(c,a,b,_) -> expression c || expression a || expression b
             | ELetPattern(_,a,b,_) | EFor(_,a,b,_) | EApply(a,b,_) | ERange(a,b,_)
             | EIndexGet(a,b,_) | ECons(a,b,_) | EAppend(a,b,_) | EBinOp(_,a,b,_) -> expression a || expression b
-            | EParen(e,_) | ERaise(e,_) | EFieldGet(e,_,_) | ESome(e,_)
+            | ENamedArgument(_,e,_) -> calls || expression e
+            | EComplement(e,_) | EParen(e,_) | ERaise(e,_) | EFieldGet(e,_,_) | ESome(e,_)
             | EEvaluationType(e,_) | EClosureSignature(e,_) -> expression e
             | ETuple(es,_) | EList(es,_) -> List.exists expression es
             | ERecord(fs,_) | EStructuralRecord(fs,_) -> List.exists (snd >> expression) fs
@@ -179,14 +252,17 @@ module Ast =
             | EUnit _ | ELiteral _ | EVar _ | ENone _ | ETypeOf _ | ENameOf _ -> false
         and binding (_,ps,t,e,_) = List.exists parameter ps || Option.exists annotation t || expression e
         let rec statement = function
-            | SType def -> def.Bounds.IsSome || List.exists (snd >> annotation) def.Fields || List.exists (snd >> Option.exists annotation) def.Cases
+            | SType def -> (not calls && def.Bounds.IsSome) || List.exists (snd >> annotation) def.Fields || List.exists (snd >> Option.exists annotation) def.Cases
             | SLet(n,ps,t,e,_,_,s) -> binding(n,ps,t,e,s)
             | SLetRecGroup(bs,_,_) -> List.exists binding bs
             | SBackendImport(_,t,_,_) -> annotation t
             | SLetPattern(_,e,_,_) | SExpr e -> expression e
             | SAttributed(_,s,_) -> statement s
-            | SImport _ -> false
+            | SImport _ | SNuGetImport _ | SDotNetImport _ -> false
         List.exists statement program
+
+    let usesIntegerRanges program = usesSyntax false program
+    let internal usesCallSyntax program = usesSyntax true program
 
     /// Constructor references retain their own source locations for editor tooling.
     let staticDataReferences fallback data =
@@ -211,7 +287,7 @@ module Ast =
         | PSome (_, s) -> s
         | PNone s -> s
         | PUnionCase (_, _, _, s) -> s
-        | PTypeRef (_, s) -> s
+        | PTypeRef (_, s) | PFlagExpression (_, s) -> s
 
     let rec spanOfExpr expr =
         match expr with
@@ -220,7 +296,7 @@ module Ast =
         | EVar (_, s) -> s
         | ETypeApply (_, _, s) -> s
         | EEvaluationType (inner, _) | EClosureSignature (inner, _) -> spanOfExpr inner
-        | EParen (_, s) -> s
+        | ENamedArgument(_,_,s) | EParen (_, s) -> s
         | ELambda (_, _, s) -> s
         | EApply (_, _, s) -> s
         | EIf (_, _, _, s) -> s
@@ -242,6 +318,7 @@ module Ast =
         | EIndexGet (_, _, s) -> s
         | ECons (_, _, s) -> s
         | EAppend (_, _, s) -> s
+        | EComplement (_, s) -> s
         | EBinOp (_, _, _, s) -> s
         | ESome (_, s) -> s
         | ENone s -> s
@@ -252,6 +329,6 @@ module Ast =
     let spanOfStmt statement =
         match statement with
         | SType definition -> definition.Span
-        | SImport(_, _, span) | SLet(_, _, _, _, _, _, span) | SLetPattern(_, _, _, span)
+        | SNuGetImport(_, _, span) | SDotNetImport(_, _, span) | SImport(_, _, span) | SLet(_, _, _, _, _, _, span) | SLetPattern(_, _, _, span)
         | SLetRecGroup(_, _, span) | SBackendImport(_, _, _, span) | SAttributed(_, _, span) -> span
         | SExpr expression -> spanOfExpr expression

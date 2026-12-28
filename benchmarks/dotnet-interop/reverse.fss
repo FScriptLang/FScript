@@ -1,0 +1,3 @@
+let values = [1..1024]
+let measure (offset: int) = offset + List.fold (fun acc x -> acc + x) 0 (List.rev values)
+measure

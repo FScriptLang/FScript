@@ -35,6 +35,7 @@ type Type =
     | TTypeToken
     | TVar of int
     | TNumeric of int
+    | TBitwise of int
     | THostManaged of name: string * fields: Map<string, Type>
     // The witness retains the whole argument type through structural readers.
     | TRecordShape of id: int * fields: Map<string, Type> * requiresConstruction: bool
@@ -98,6 +99,21 @@ module RecordField =
             |> Option.defaultValue name
 
 module Types =
+    // A reserved name keeps imported nominal identities distinct from user
+    // declarations even when two files choose different namespace aliases.
+    [<Literal>]
+    let dotNetPrefix = "#dotnet."
+
+    let isDotNetName (name: string) = name.StartsWith(dotNetPrefix, System.StringComparison.Ordinal)
+    let enumPrefix = dotNetPrefix + "enum."
+    let flagsPrefix = dotNetPrefix + "flags."
+    let isFlagsName (name: string) = name.StartsWith(flagsPrefix, System.StringComparison.Ordinal)
+    let isEnumName (name: string) = isFlagsName name || name.StartsWith(enumPrefix, System.StringComparison.Ordinal)
+    let displayName (name: string) =
+        if isEnumName name then name.Substring(name.IndexOf('.', dotNetPrefix.Length) + 1).Replace('+', '.')
+        elif isDotNetName name then name.Substring(dotNetPrefix.Length)
+        else name
+
     let mutable private nextId = 0
 
     let freshVar () =
@@ -108,6 +124,11 @@ module Types =
         let id = System.Threading.Interlocked.Increment(&nextId) - 1
 #endif
         TVar id
+
+    let freshBitwise () =
+        match freshVar () with
+        | TVar id -> TBitwise id
+        | _ -> failwith "Expected fresh type variable"
 
     let freshNumeric () =
         match freshVar () with
@@ -149,7 +170,7 @@ module Types =
 
     let rec substitute (replacements: Map<int, Type>) typ =
         match typ with
-        | TVar id | TNumeric id -> replacements.TryFind id |> Option.defaultValue typ
+        | TVar id | TNumeric id | TBitwise id -> replacements.TryFind id |> Option.defaultValue typ
         | TGenericDefinition (parameters, body) ->
             let scope = List.fold (fun state parameter -> Map.remove parameter state) replacements parameters
             TGenericDefinition (parameters, substitute scope body)
@@ -211,7 +232,7 @@ module Types =
         | TApplied (_, arguments) -> arguments |> List.map ftvType |> List.fold Set.union Set.empty
         | TGenericDefinition (parameters, body) -> Set.difference (ftvType body) (Set.ofList parameters)
         | TNamed _ | TUnion _ | TTypeToken -> Set.empty
-        | TVar v | TIntegerLiteral(v, _) | TNumeric v -> Set.singleton v
+        | TVar v | TIntegerLiteral(v, _) | TNumeric v | TBitwise v -> Set.singleton v
 
     let ftvScheme (Forall (vars, t)) =
         Set.difference (ftvType t) (Set.ofList vars)
@@ -239,7 +260,7 @@ module Types =
             | TList t1 -> sprintf "%s list" (postfixArg t1)
             | TTask t1 -> sprintf "%s task" (postfixArg t1)
             | TTuple ts -> ts |> List.map go |> String.concat " * " |> sprintf "(%s)"
-            | THostManaged (name, _) -> name
+            | THostManaged (name, _) -> displayName name
             | TRecordShape (_, fields, _) -> go (TRecord fields)
             | TRecord fields ->
                 fields
@@ -254,12 +275,13 @@ module Types =
                 | _ -> sprintf "%s map[%s]" (postfixArg tv) (go tk)
             | TOption t1 -> sprintf "%s option" (postfixArg t1)
             | TFun (a, b) -> sprintf "(%s -> %s)" (go a) (go b)
-            | TNamed n -> n
+            | TNamed n -> displayName n
             | TApplied (name, arguments) -> sprintf "%s<%s>" name (arguments |> List.map go |> String.concat ", ")
             | TGenericDefinition (_, body) -> go body
             | TUnion (name, _) -> name
             | TTypeToken -> "type"
             | TNumeric _ -> "numeric"
+            | TBitwise _ -> "bitwise"
             | TVar v ->
                 let letter = char (int 'a' + (v % 26))
                 let suffix = v / 26

@@ -289,3 +289,9 @@ test('script union constructors take precedence over unqualified host cases', ()
   assert.equal(run(source, {registration: types}).value, 'local');
   assert.doesNotThrow(() => run('Mode.Off', {registration: types}));
 });
+
+test('named arguments and defaulted functions retain their required arity', () => {
+  const scale = 'let scale x y (factor: int = 2) = x * y * factor\n';
+  assert.equal(run(scale + 'let times = scale 3\ntimes 4').value, 24n);
+  assert.equal(run(scale + 'scale (factor => 5, y => 4, x => 3)').value, 60n);
+});

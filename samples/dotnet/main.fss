@@ -1,0 +1,99 @@
+import dotnet::System as Bcl
+import dotnet::System.Text.Json as Json
+import dotnet::System.Text as Text
+import dotnet::System.Globalization as Culture
+import dotnet::System.IO as IO
+import dotnet::System.Linq as Linq
+import dotnet::System.Net.Http as Http
+import dotnet::System.Collections.Generic as Generic
+import dotnet::System.Drawing as Drawing
+import dotnet::System.Net as Net
+import dotnet::System.Text.RegularExpressions as Rx
+
+// The process arguments include the launcher. Env.Arguments contains only script arguments.
+let processArgs: string list = Bcl.Environment.GetCommandLineArgs()
+let names = ["reports"; "2026"; "sales.csv"]
+let relativePath = IO.Path.Combine names
+// Parse supplies the CLR default for options. Use (options => ...) to override it.
+// Read the number before use disposes the document at the end of the block.
+let readNumber (text: string) =
+    use document = Json.JsonDocument.Parse (json => text)
+    document.RootElement.GetInt32()
+let magnitude = Bcl.Math.Abs (readNumber "-42")
+let scale = Bcl.Math.Abs (0.0 - 0.5)
+// Importing System enables instance members on strings, integers, floats and booleans.
+let raw = " red,red, blue ".Trim()
+let items = raw.Split "," (options => Bcl.StringSplitOptions.TrimEntries)
+// Distinct infers string from the list. Empty needs a result annotation.
+let empty: string list = Linq.Enumerable.Empty()
+let colors = Linq.Enumerable.Distinct items
+// The indexed Select overload passes the element first, then its zero-based index.
+let labels = Linq.Enumerable.Select (Linq.Enumerable.Concat empty colors) (fun color i -> $"{i + 1}. {color}")
+let summary = Bcl.String.Join ", " labels
+
+// Range returns IEnumerable<Int32>. Base64 works with Byte arrays.
+let numbers = Linq.Enumerable.Range 1 4
+let encoded = Bcl.Convert.ToBase64String numbers
+let decoded = Bcl.Convert.FromBase64String encoded
+
+// Nullable values and nullable references both use options.
+let largest = Linq.Enumerable.Max [Some 3; None; Some 7]
+let hasHome = Bcl.Environment.GetEnvironmentVariable "HOME" |> Option.isSome
+
+// A class update changes the object seen through every alias.
+let builder = Bcl.UriBuilder "https://example.com"
+let changed =
+    { builder with
+        Port = 8080
+        Path = "/manual" }
+let describe (uri: Bcl.Uri) = (uri.Host, uri.AbsolutePath)
+let destination = describe changed.Uri
+
+// A struct update makes a copy. The original still has X = 1.
+let point = Drawing.Point 1 2
+let moved = { point with X = 10 }
+
+// Encoding is abstract. ParseExact accepts CultureInfo as an IFormatProvider.
+let encoding: Text.Encoding = Text.Encoding.UTF8
+let stamp = encoding.GetBytes "20261225" |> encoding.GetString
+let date = Bcl.DateTime.ParseExact stamp (provider => Culture.CultureInfo.InvariantCulture, format => "yyyyMMdd")
+let tomorrow = date.AddDays 1.0
+
+// Omit out parameters. The return value comes first, followed by each output.
+let parseNumber text =
+    match Bcl.Int32.TryParse text with
+    | (true, value) -> Some value
+    | _ -> None
+
+let parsed = ["42"; "invalid"; "666"] |> List.map parseNumber
+let (quotient, remainder) = Bcl.Math.DivRem 17 5
+let (year, month, day) = (Bcl.DateOnly 2026 12 25).Deconstruct()
+let (valid, address) = Net.IPAddress.TryParse "127.0.0.1"
+let outputs = (parsed, quotient, remainder, year, month, day, valid, Option.isSome address)
+
+let basics = (List.length processArgs > 0, IO.Path.GetFileName relativePath, magnitude, scale, summary)
+let conversions = (decoded, largest, hasHome)
+let objects = (builder.Port, destination, point.X, moved.X, tomorrow.Day)
+
+// Enum values are nominal. Match unknown values with a catch-all.
+let weekend =
+    match date.DayOfWeek with
+    | Bcl.DayOfWeek.Saturday -> true
+    | Bcl.DayOfWeek.Sunday -> true
+    | _ -> false
+
+// Bitwise operators preserve the flag type. Clear a mask with &&& and ~.
+let both = Rx.RegexOptions.IgnoreCase ||| Rx.RegexOptions.Multiline
+let options = both &&& ~Rx.RegexOptions.Multiline
+let matched = Rx.Regex.IsMatch "Hello" "^hello$" options
+let enums = (date.DayOfWeek, weekend, matched, options.has Rx.RegexOptions.IgnoreCase)
+
+// Construct a request locally. No network request is sent.
+use request = Http.HttpRequestMessage Http.HttpMethod.Get "https://example.com"
+// MatchCollection becomes a list. ToDictionary returns an immutable FScript map.
+let matches = Rx.Regex.Matches "red blue" "[a-z]+"
+let words = List.map (fun m -> m.Value) matches
+let byLength = Linq.Enumerable.ToDictionary words String.length
+let word = Generic.CollectionExtensions.GetValueOrDefault byLength 4 "missing"
+
+(basics, conversions, objects, outputs, enums, request.Method.Method, word)

@@ -294,3 +294,24 @@ let ys = List.tail xs
 [item 90; item 75; item 400; xs[64] |> Option.defaultValue (-1); item 501; item 4294967296; List.length xs; List.length ys; ys[64] |> Option.defaultValue (-1)]`);
   assert.equal(formatValue(values), "[90;75;400;64;-1;-1;501;500;65]");
 });
+
+test("direct .NET imports require a capable host", () => {
+  assert.throws(() => run("import dotnet::System as Bcl\nBcl.Math.Abs 1"), /\.NET imports/);
+  assert.equal(formatValue(run("let dotnet = 1\ndotnet :: [2]")), "[1;2]");
+});
+
+test("bitwise operators preserve signed 64-bit values and precedence", () => {
+  assert.equal(run("~0").value, -1n);
+  assert.equal(run("~9223372036854775807").value, -9223372036854775808n);
+  assert.equal(run("let mask x y = x &&& ~y\nmask 4294967303 3").value, 4294967300n);
+  assert.equal(run("1 ||| 6 ^^^ 2 &&& 3 = 5").value, true);
+  assert.throws(() => run("true ||| false"));
+});
+
+test("match folds constant patterns and rejects runtime operands", () => {
+  const result = run(`match Some 42 with
+    | Some (21 + 21) -> true
+    | _ -> false`);
+  assert.equal(result.value, true);
+  assert.throws(() => run("match 2 with | 1 + x -> true | _ -> false"));
+});

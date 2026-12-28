@@ -146,19 +146,9 @@ internal static class FsPure
         }
         return groups.Select(group=>(group.Key,group.Items.ToArray())).ToArray();
     }
-    public static OrderedMap<K,V> Update<K,V>(K key,Func<Option<V>,Option<V>> updater,OrderedMap<K,V> source)
+    public static OrderedMap<K,V> Update<K,V>(K key,Func<Option<V>,Option<V>> updater,OrderedMap<K,V> source) where K : notnull
     {
         var next=updater(source.Find(key)); return next.HasValue ? source.Add(key,next.Value) : source.Remove(key);
-    }
-    public static OrderedMap<K,V> Merge<K,V>(Func<K,Func<V,Func<V,V>>> resolver,OrderedMap<K,V> left,OrderedMap<K,V> right)
-    {
-        var result=left;
-        foreach(var entry in right.Entries)
-        {
-            var old=result.Find(entry.Key);
-            result=result.Add(entry.Key,old.HasValue ? resolver(entry.Key)(old.Value)(entry.Value) : entry.Value);
-        }
-        return result;
     }
     public static string NormalizePath(string path)
     {

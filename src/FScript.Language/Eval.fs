@@ -200,6 +200,9 @@ module Eval =
 
     let private literalToValue lit =
         match lit with
+        | LEnum value ->
+            let descriptor = { Name = value.TypeName; Fields = Map.empty; HostManaged = true; TypeParameters = [] }
+            VHostManaged { Descriptor = descriptor; Fields = Map.empty; Payload = value }
         | LInt v -> VInt v
         | LFloat v -> VFloat v
         | LBool v -> VBool v
@@ -216,6 +219,8 @@ module Eval =
             xs |> List.map valueToInterpolationString |> String.concat ";" |> sprintf "[%s]"
         | VTuple xs ->
             xs |> List.map valueToInterpolationString |> String.concat ", " |> sprintf "(%s)"
+        | VHostManaged host when Types.isEnumName host.Descriptor.Name -> string host.Payload
+        | VHostManaged host when Types.isDotNetName host.Descriptor.Name -> $"<{Types.displayName host.Descriptor.Name}>"
         | VRecord fields
         | VHostManaged { Fields = fields } ->
             fields
@@ -258,6 +263,10 @@ module Eval =
             xs.Length = ys.Length && List.forall2 valuesEqual xs ys
         | VTuple xs, VTuple ys ->
             xs.Length = ys.Length && List.forall2 valuesEqual xs ys
+        | VHostManaged a, VHostManaged b when Types.isEnumName a.Descriptor.Name && Types.isEnumName b.Descriptor.Name ->
+            a.Descriptor.Name = b.Descriptor.Name && (unbox<EnumValue> a.Payload).Bits = (unbox<EnumValue> b.Payload).Bits
+        | VHostManaged host, _ | _, VHostManaged host when Types.isDotNetName host.Descriptor.Name ->
+            raise (EvalException { Message = "CLR objects do not support structural equality."; Span = unknownSpan })
         | VHostManaged left, VHostManaged right when not (left.Descriptor.TypeParameters.IsEmpty && right.Descriptor.TypeParameters.IsEmpty) ->
             left.Descriptor.Name = right.Descriptor.Name && obj.ReferenceEquals(left.Payload, right.Payload)
         | VHostManaged value, _ | _, VHostManaged value when not value.Descriptor.TypeParameters.IsEmpty -> false
@@ -308,7 +317,10 @@ module Eval =
             | TRName "bool" -> Some TBool
             | TRName "string" -> Some TString
             | TRName name ->
-                typeDefs |> Map.tryFind name
+                // Keep nominal leaves (notably unions) intact during shape lookup.
+                typeDefs |> Map.tryFind name |> Option.map (function
+                    | TBounded _ as bounded -> bounded
+                    | _ -> TNamed name)
             | TRTuple ts ->
                 resolveTypeList ts |> Option.map TTuple
             | TRFun _ -> None
@@ -321,7 +333,7 @@ module Eval =
             | TRPostfix (inner, "option") -> resolve inner |> Option.map TOption
             | TRPostfix (inner, "map") -> resolve inner |> Option.map (fun t -> TMap (TString, t))
             | TRMap (keyType, valueType) ->
-                match (if keyType = TRName "numeric" then Some TInt else resolve keyType), resolve valueType with
+                match (if keyType = TRName "numeric" || keyType = TRName "bitwise" then Some TInt else resolve keyType), resolve valueType with
                 | Some key, Some value -> Some (TMap(key, value))
                 | _ -> None
             | TRPostfix _ -> None
@@ -334,7 +346,7 @@ module Eval =
                     |> Map.toSeq
                     |> Seq.tryPick (fun (name, t) ->
                         match t with
-                        | TRecord f when f = s -> Some (TNamed name)
+                        | TRecord f when TypeInfer.matchesDeclaredShape typeDefs f s -> Some (TNamed name)
                         | _ -> None)
             | TRStructuralRecord fields ->
                 resolveFieldList fields |> Option.map (Map.ofList >> TRecord)
@@ -375,7 +387,7 @@ module Eval =
                     match values.TryFind name with
                     | Some fv -> valueHasType fv ft
                     | None -> false)
-            | (TApplied _ | THostManaged _), _ -> HostInterop.matches typeDefs t value
+            | (TApplied _ | THostManaged _ | TUnion _), _ -> HostInterop.matches typeDefs t value
             | TRecordShape (_, fields, _), RecordFields values ->
                 fields |> Map.forall (fun name ft -> values.TryFind name |> Option.exists (fun fv -> valueHasType fv ft))
             | TNamed name, v ->
@@ -566,7 +578,17 @@ module Eval =
                 | "<=" -> VBool(x <= y)
                 | _ -> VBool(x >= y)
             | _ -> raise (EvalException { Message = "Numeric operands required"; Span = span })
-        | "=" -> VBool (valuesEqual av bv)
+        | "&&&" | "|||" | "^^^" ->
+            let operation = BitwiseOperator.TryParse(op).Value
+            match av,bv with
+            | VInt a,VInt b -> VInt(operation.Apply(a,b))
+            | VHostManaged a,VHostManaged b when Types.isFlagsName a.Descriptor.Name && a.Descriptor.Name = b.Descriptor.Name ->
+                let x,y = unbox<EnumValue> a.Payload, unbox<EnumValue> b.Payload
+                literalToValue (LEnum { x with Bits = operation.Apply(x.Bits,y.Bits) })
+            | _ -> raise (EvalException { Message = "Expected matching bitwise operands."; Span = span })
+        | "=" ->
+            try VBool (valuesEqual av bv)
+            with EvalException error -> raise (EvalException { error with Span = span })
         | "&&" | "||" ->
             match av, bv with
             | VBool x, VBool y ->
@@ -820,6 +842,9 @@ module Eval =
 #if !FABLE_COMPILER
                 match runtime.Debug with
                 | None -> return! evalExpr runtime typeDefs scope body
+                | Some _ when argName.StartsWith("#arg",System.StringComparison.Ordinal) ->
+                    // Generated argument reordering must not introduce a user frame.
+                    return! evalExpr runtime typeDefs scope body
                 | Some observer ->
                     let name = closureEnv.Value |> Map.toSeq |> Seq.tryPick (fun (name, value) -> if obj.ReferenceEquals(value, fnValue) then Some name else None) |> Option.defaultValue "<lambda>"
                     observer.EnterFrame(runtime.TaskId, name, Ast.spanOfExpr body, Map.ofList [argName, argValue], visibleEnvironment closureEnv.Value)
@@ -967,6 +992,7 @@ module Eval =
             | _ -> do! debugPoint runtime expr env.Snapshot "before"
 #endif
         match expr with
+        | ENamedArgument _ -> return invalidOp "Named argument survived type checking"
         | EClosureSignature(inner, _) | EParen(inner,_) | ETypeApply(inner, _, _) -> return! evalExpr runtime typeDefs env inner
         | EApply(EApply(fn, firstArg, innerSpan), secondArg, span) when not (tracing runtime) ->
             let! f = evalExpr runtime typeDefs env fn
@@ -1131,6 +1157,13 @@ module Eval =
             | VMap _, _ -> return raise (EvalException { Message = "Map index key must be string, int, bool, or a payload-free union case"; Span = span })
             | VList _, _ -> return raise (EvalException { Message = "List index must be int"; Span = span })
             | _ -> return raise (EvalException { Message = "Index access requires a list or map value"; Span = span })
+        | EComplement(item,span) ->
+            let! value = evalExpr runtime typeDefs env item
+            match value with
+            | VInt n -> return VInt(~~~n)
+            | VHostManaged host when Types.isFlagsName host.Descriptor.Name ->
+                return literalToValue (LEnum ((unbox<EnumValue> host.Payload).Complement()))
+            | _ -> return raise (EvalException { Message = "Expected a bitwise operand."; Span = span })
         | EBinOp(("&&" | "||") as op, a, b, span) ->
             let! first = evalExpr runtime typeDefs env a
             match first with
@@ -1178,20 +1211,30 @@ module Eval =
             return invalidOp "Immediate expressions are handled before compound evaluation."
     }
 
-    let invokeValueWithPermissionsAndExitCode permissions (typeDefs: Map<string, Type>) (fnValue: Value) (args: Value list) : InvocationResult =
-        let runtime =
-            { Permissions = permissions
-              SyncRoot = obj ()
-              ExitCode = ref 0
-              Active = Activity()
-              PendingTasks = ResizeArray()
+    let private invocationRuntime permissions =
+        { Permissions = permissions
+          SyncRoot = obj ()
+          ExitCode = ref 0
+          Active = Activity()
+          PendingTasks = ResizeArray()
 #if !FABLE_COMPILER
-              Cancellation = System.Threading.CancellationToken.None
-              Debug = None
-              TaskId = 1
+          Cancellation = System.Threading.CancellationToken.None
+          Debug = None
+          TaskId = 1
 #endif
-            }
+        }
 
+#if !FABLE_COMPILER
+    // An executable LIR program is one invocation. Joining each import here
+    // would serialize independent I/O and lose the calling task scope.
+    let internal withExternalScope permissions typeDefs body =
+        let runtime = invocationRuntime permissions
+        let invoke span fn args = invokeExternal runtime typeDefs span fn args |> Execution.run
+        runRuntime runtime (fun () -> body invoke (fun () -> joinRuntime runtime))
+#endif
+
+    let invokeValueWithPermissionsAndExitCode permissions (typeDefs: Map<string, Type>) (fnValue: Value) (args: Value list) : InvocationResult =
+        let runtime = invocationRuntime permissions
         let applyExternal (ext: ExternalFunction) (existingArgsRev: Value list) (newArgs: Value list) =
             if ext.Name = JsonDeserialization.name && ext.Scheme = JsonDeserialization.scheme then
                 raise (EvalException { Message = "Json.deserialize requires a concrete target type"; Span = unknownSpan })
@@ -1333,32 +1376,7 @@ module Eval =
         let result = runRuntime runtime (fun () -> evaluateStatements runtime state.TypeDefs state.Env program)
         { result with ExitCode = withRuntimeLock runtime (fun () -> runtime.ExitCode.Value) }
 
-    let private evaluateRegistered
-#if !FABLE_COMPILER
-        (debugger: IDebugObserver option) (cancellation: System.Threading.CancellationToken)
-#endif
-        (registration: ExtensionRegistration) (program: TypeInfer.TypedProgram) : ProgramState =
-        let registration = HostInterop.permitted registration
-        let externs = registration.Functions
-        let reserved = BuiltinSignatures.builtinReservedNames
-        let runtime =
-            { Permissions = registration.Permissions
-              SyncRoot = obj ()
-              ExitCode = ref 0
-              Active = Activity()
-              PendingTasks = ResizeArray()
-#if !FABLE_COMPILER
-              Cancellation = cancellation
-              Debug = debugger
-              TaskId = (match debugger with Some observer -> observer.TaskStarted None | None -> 1)
-#endif
-            }
-
-        externs
-        |> List.tryFind (fun ext -> Set.contains ext.Name reserved)
-        |> Option.iter (fun ext ->
-            raise (EvalException { Message = $"Host extern '{ext.Name}' collides with reserved stdlib symbol"; Span = unknownSpan }))
-
+    let private registeredTypes (registration: ExtensionRegistration) (program: TypeInfer.TypedProgram) =
         let decls =
             (BuiltinTypes.typeDefs |> List.map (fun def -> def.Name, def))
             @ (program |> List.choose (function | TypeInfer.TSType def -> Some(def.Name, def) | _ -> None))
@@ -1386,6 +1404,49 @@ module Eval =
                 descriptor.Cases |> Map.toList |> List.collect (fun (caseName, payload) ->
                     let value = if payload.IsNone then VUnionCase(descriptor.Name, caseName, None) else VUnionCtor(descriptor.Name, caseName)
                     [caseName, value; $"{descriptor.Name}.{caseName}", value]))) @ constructorValues
+
+        typeDefs,constructorValues
+
+#if !FABLE_COMPILER
+    /// Rebuild type information and link call sites without re-running earlier
+    /// declarations or invoking zero-argument host functions a second time.
+    let internal resumeWithBindings state registration declarations (bindings: ExternalFunction list) =
+        let typeDefs,constructors = registeredTypes registration declarations
+        let env =
+            constructors |> List.fold (fun (acc: Env) (name,value) ->
+                if acc.ContainsKey name then acc else acc.Add(name,value)) state.Env
+        let env =
+            bindings |> List.fold (fun (acc: Env) fn -> acc.Add(fn.Name,VExternal(fn,[]))) env
+        { state with TypeDefs = typeDefs; Env = env }
+#endif
+
+    let private evaluateRegistered
+#if !FABLE_COMPILER
+        (debugger: IDebugObserver option) (cancellation: System.Threading.CancellationToken)
+#endif
+        (registration: ExtensionRegistration) (program: TypeInfer.TypedProgram) : ProgramState =
+        let registration = HostInterop.permitted registration
+        let externs = registration.Functions
+        let reserved = BuiltinSignatures.builtinReservedNames
+        let runtime =
+            { Permissions = registration.Permissions
+              SyncRoot = obj ()
+              ExitCode = ref 0
+              Active = Activity()
+              PendingTasks = ResizeArray()
+#if !FABLE_COMPILER
+              Cancellation = cancellation
+              Debug = debugger
+              TaskId = (match debugger with Some observer -> observer.TaskStarted None | None -> 1)
+#endif
+            }
+
+        externs
+        |> List.tryFind (fun ext -> Set.contains ext.Name reserved)
+        |> Option.iter (fun ext ->
+            raise (EvalException { Message = $"Host extern '{ext.Name}' collides with reserved stdlib symbol"; Span = unknownSpan }))
+
+        let typeDefs,constructorValues = registeredTypes registration program
 
         let externContext = createExternContext runtime typeDefs unknownSpan
 

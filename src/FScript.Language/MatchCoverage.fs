@@ -30,6 +30,7 @@ module internal MatchCoverage =
         | TOption item -> [ EmptyOption, []; PresentOption, [ item ] ]
         | TList item as listType -> [ EmptyList, []; NonEmptyList, [ item; listType ] ]
         | TTuple items -> [ Tuple, items ]
+        | THostManaged(name,_) when Types.isEnumName name -> []
         | TRecord fields
         | TRecordShape (_, fields, _)
         | THostManaged (_, fields) -> [ recordConstructor fields ]

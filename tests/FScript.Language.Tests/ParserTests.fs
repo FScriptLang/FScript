@@ -7,6 +7,15 @@ open FScript.Language
 [<TestFixture>]
 type ParserTests () =
     [<Test>]
+    member _.``Use is contextual and a block binding requires a final expression`` () =
+        match Helpers.parse "let use x = x\nuse 42" with
+        | [SLet("use",_,_,_,_,_,_); SExpr(EApply(EVar("use",_),_,_))] -> ()
+        | _ -> Assert.Fail("Expected a regular identifier")
+        let error = Assert.Throws<ParseException>(System.Action(fun () ->
+            Helpers.parse "let f () =\n    use stream = openStream()" |> ignore)) |> nonNull
+        Assert.That(error.Message, Does.Contain("use binding"))
+
+    [<Test>]
     member _.``Parses top-level let binding`` () =
         let program = Helpers.parse "let x = 1"
         program.Length |> should equal 1
@@ -859,4 +868,108 @@ type ParserTests () =
     [<TestCase("let f (Wrap x y) = x")>]
     [<TestCase("fun (Wrap (Inner x)) -> x")>]
     member _.``Union parameters require a single payload name`` source =
+        (fun () -> Helpers.parse source |> ignore) |> should throw typeof<ParseException>
+
+    [<Test>]
+    member _.``Dotnet is contextual and quoted imports remain file imports`` () =
+        match Helpers.parse """import dotnet::System.IO as IO
+import "dotnet::System.IO" as File
+let dotnet = 1
+dotnet :: [2]""" with
+        | [SDotNetImport("IO","System.IO",_); SImport("File","dotnet::System.IO",_); SLet _; SExpr(EBinOp("::",_,_,_))] -> ()
+        | _ -> Assert.Fail("Unexpected import or cons syntax")
+
+    [<Test>]
+    member _.``NuGet imports are contextual and keep their namespace source`` () =
+        match Helpers.parse """import nuget::Example.Text as Words
+import "nuget::Example.Text" as Local
+let nuget = 1
+nuget :: [2]""" with
+        | [SNuGetImport("Words","Example.Text",_); SImport("Local","nuget::Example.Text",_); SLet _; SExpr(EBinOp("::",_,_,_))] -> ()
+        | _ -> Assert.Fail("Unexpected import or cons syntax")
+
+    [<TestCase("import nuget::Example")>]
+    [<TestCase("import nuget Example as E")>]
+    [<TestCase("import dotnet::System")>]
+    [<TestCase("import dotnet System as Bcl")>]
+    [<TestCase("import dotnet:: as Bcl")>]
+    member _.``CLR imports require namespace and alias`` source =
+        (fun () -> Helpers.parse source |> ignore) |> should throw typeof<ParseException>
+
+    [<Test>]
+    member _.``With updates can start fields on the next line after a constructor call`` () =
+        match Helpers.parse "{ Bcl.UriBuilder() with\n    Port = 8080\n    Path = \"/docs\" }" with
+        | [ SExpr(ERecordUpdate(EApply(_,EUnit _,_),[("Port",_);("Path",_)],_)) ] -> ()
+        | _ -> Assert.Fail("Expected a constructor followed by ordered updates")
+
+    [<Test>]
+    member _.``Qualified constant patterns preserve nested names for import resolution`` () =
+        match Helpers.parse "match value with | Bcl.Environment.SpecialFolder.Personal -> true | _ -> false" with
+        | [ SExpr(EMatch(_, (PUnionCase(Some "Bcl.Environment.SpecialFolder", "Personal", None, _), _, _, _) :: _, _)) ] -> ()
+        | _ -> Assert.Fail("Expected a qualified constant pattern")
+
+    [<Test>]
+    member _.``Dotted type patterns merge interleaved siblings in source order``() =
+        let src = "match x with\n| {| A.B.C: int; X: bool; A.B.D: string |} -> true\n| _ -> false"
+        let inner = TRStructuralRecord ["C", TRName "int"; "D", TRName "string"]
+        let expected = TRStructuralRecord ["A", TRStructuralRecord ["B", inner]; "X", TRName "bool"]
+        match Helpers.parse src with
+        | [SExpr(EMatch(_, (PTypeRef(actual,_),_,_,_) :: _, _))] -> actual |> should equal expected
+        | _ -> Assert.Fail("Expected structural type pattern")
+
+    [<TestCase("A.B: int; A.B: int", "Duplicate")>]
+    [<TestCase("A: {| B: int |}; A.B: int", "Overlapping")>]
+    [<TestCase("A.B.C: int; A.B: int", "Overlapping")>]
+    member _.``Dotted annotations and type patterns reject conflicting paths`` (fields, issue: string) =
+        for shape in ["{| " + fields + " |}"; "{ " + fields + " }"] do
+            for src in ["let read (r: " + shape + ") = r"; "match r with\n| " + shape + " -> true\n| _ -> false"] do
+                let err = Assert.Throws<ParseException>(System.Action(fun () -> Helpers.parse src |> ignore)) |> nonNull
+                Assert.That(err.Message, Does.Contain(issue))
+
+    [<TestCase("{ A.B = x; A = y }")>]
+    [<TestCase("{ A = x; A.B = y }")>]
+    [<TestCase("{ A.B = x; A.B = y }")>]
+    [<TestCase("{ A..B = x }")>]
+    member _.``Dotted value patterns reject invalid paths`` pattern =
+        let src = "match r with\n| " + pattern + " -> true\n| _ -> false"
+        (fun () -> Helpers.parse src |> ignore) |> should throw typeof<ParseException>
+
+    [<TestCase("type R = { A.B: int }")>]
+    [<TestCase("let read (r: {| A.: int |}) = r")>]
+    member _.``Dotted type fields require inline annotations and complete paths`` src =
+        (fun () -> Helpers.parse src |> ignore) |> should throw typeof<ParseException>
+
+    [<TestCase("value ||| Rx.Options.A")>]
+    [<TestCase("Rx.Options.A &&& mask")>]
+    [<TestCase("Rx.Options.A ^^^ 2")>]
+    [<TestCase("~_")>]
+    [<TestCase("Rx.Options.A ||| Rx.Get()")>]
+    member _.``Flag pattern operands must be qualified constants`` text =
+        let source = "match value with\n| " + text + " -> true\n| _ -> false"
+        (fun () -> Helpers.parse source |> ignore) |> should throw typeof<ParseException>
+
+    [<TestCase("21 + 21", 42L)>]
+    [<TestCase("10 - 2 - 3", 5L)>]
+    [<TestCase("2 + 3 * 4", 14L)>]
+    [<TestCase("(2 + 3) * 4", 20L)>]
+    [<TestCase("-7 / 3 % 3 + 1", -1L)>]
+    [<TestCase("~0 &&& 1 ||| 2 ^^^ 4", 7L)>]
+    member _.``Constant patterns become a single literal before inference`` (text, expected: int64) =
+        match Helpers.parse ("match x with | " + text + " -> 1 | _ -> 0") with
+        | [SExpr(EMatch(_, (PLiteral(LInt n, span),_,_,_) :: _, _))] ->
+            Assert.That(n, Is.EqualTo(expected))
+            Assert.That(span.End.Column - span.Start.Column, Is.EqualTo(text.Length))
+        | _ -> Assert.Fail("Expected a literal pattern")
+
+    [<TestCase("x + 1")>]
+    [<TestCase("1 + f 2")>]
+    [<TestCase("42 / (3 - 3)")>]
+    [<TestCase("42 % 0")>]
+    [<TestCase("-9223372036854775808 / -1")>]
+    [<TestCase("1.0 / 0.0")>]
+    [<TestCase("2.0 % 1.0")>]
+    [<TestCase("1 + 1.0")>]
+    [<TestCase("false && value")>]
+    member _.``Constant patterns reject invalid or dynamic expressions even in dead branches`` text =
+        let source = "match 0 with | 0 -> true | " + text + " -> false | _ -> false"
         (fun () -> Helpers.parse source |> ignore) |> should throw typeof<ParseException>

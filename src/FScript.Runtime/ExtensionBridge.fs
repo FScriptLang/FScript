@@ -65,6 +65,7 @@ module ExtensionBridge =
         | THostManaged(name, fields) -> ST.THostManaged(name, Map.map (fun _ -> typeFromLanguage) fields)
         | TVar id -> ST.TVar id
         | TNumeric id -> ST.TNumeric id
+        | TBitwise _ -> invalidArg "typ" "The extension SDK cannot describe an unresolved bitwise constraint."
         | TApplied (name, arguments) -> ST.TApplied(name, List.map typeFromLanguage arguments)
         | TGenericDefinition (parameters, body) -> ST.TGenericDefinition(parameters, typeFromLanguage body)
         | TRecordShape _ -> raise (SE "Interpreter inference witnesses cannot be exposed through the extension SDK.")

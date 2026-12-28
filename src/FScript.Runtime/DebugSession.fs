@@ -22,10 +22,12 @@ type private Frame =
 type private LogicalTask =
     { Id: int; Frames: ResizeArray<Frame>; mutable State: string; mutable Gate: TaskCompletionSource<unit> option
       mutable Mode: string; mutable Depth: int; mutable Generation: int; mutable LastException: exn option; mutable FaultFrames: Frame array option }
-type private Reference = { TaskId: int; Generation: int; Values: seq<string * Value>; Indexed: bool }
+type private Inspection = Snapshot of Value | Unevaluated of FScript.Language.Type
+type private Reference = { TaskId: int; Generation: int; Values: seq<string * Inspection>; Indexed: bool }
 
 /// One session owns all task, frame and variable identities. Inspection never invokes host code.
-type DebugSession(registration: ExtensionRegistration, program: Program, stopOnEntry: bool, ?sourceAliases: Map<string, Map<string,string>>, ?taskScheduler: TaskScheduler) =
+type DebugSession(registration: ExtensionRegistration, program: Program, stopOnEntry: bool, ?sourceAliases: Map<string, Map<string,string>>, ?taskScheduler: TaskScheduler,
+                  ?clr: DotNetImports.EditorCatalog * (string * System.Type) list) =
     let taskScheduler = defaultArg taskScheduler TaskScheduler.Default
     let sourceAliases = defaultArg sourceAliases Map.empty
     let typed = TypeInfer.inferProgramWithRegistration registration program
@@ -38,6 +40,8 @@ type DebugSession(registration: ExtensionRegistration, program: Program, stopOnE
     let pathComparison = if System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows) then StringComparison.OrdinalIgnoreCase else StringComparison.Ordinal
     let samePath left right = String.Equals(left,right,pathComparison)
     let breakpoints = Dictionary<string, Expr list>(if pathComparison = StringComparison.OrdinalIgnoreCase then StringComparer.OrdinalIgnoreCase else StringComparer.Ordinal)
+    let generated = HashSet<Expr>(HashIdentity.Reference)
+    let visibleName (name:string) = not (name.StartsWith("#",StringComparison.Ordinal))
     let nodes = ResizeArray<Expr>()
     let lexicalLocals = Dictionary<Expr,Set<string>>(HashIdentity.Reference)
     let roots = HashSet<Expr>(HashIdentity.Reference)
@@ -67,7 +71,7 @@ type DebugSession(registration: ExtensionRegistration, program: Program, stopOnE
     let children expression =
         match expression with
         | EEvaluationType(x, _) | EClosureSignature(x, _) -> [x]
-        | EParen(x, _) | ELambda(_, x, _) | ERaise(x, _) | ESome(x, _) | EFieldGet(x, _, _) -> [x]
+        | EComplement(x, _) | ENamedArgument(_,x,_) | EParen(x, _) | ELambda(_, x, _) | ERaise(x, _) | ESome(x, _) | EFieldGet(x, _, _) -> [x]
         | EApply(a,b,_) | ERange(a,b,_) | EIndexGet(a,b,_) | ECons(a,b,_) | EAppend(a,b,_) | EBinOp(_,a,b,_) -> [a;b]
         | EIf(a,b,c,_) -> [a;b;c]
         | EFor(_,a,b,_) | ELet(_,a,b,_,_, _,_) | ELetPattern(_,a,b,_) -> [a;b]
@@ -129,7 +133,11 @@ type DebugSession(registration: ExtensionRegistration, program: Program, stopOnE
         annotate expression Set.empty
         addDebugRoot expression
         for node in walk expression do
-            nodes.Add node
+            match node with
+            | ELambda(p,_,_) when p.Name.StartsWith("#arg",StringComparison.Ordinal) ->
+                for child in walk node do generated.Add child |> ignore
+            | _ -> ()
+            if not (generated.Contains node) then nodes.Add node
             match node with
             | ELambda(_, body, _) | EFor(_,_,body,_) -> addDebugRoot body
             | EIf(_,yes,no,_) -> addDebugRoot yes; addDebugRoot no
@@ -148,9 +156,9 @@ type DebugSession(registration: ExtensionRegistration, program: Program, stopOnE
     let pointSpan expression = match expression with EBinOp("|>",_,stage,_) -> Ast.spanOfExpr stage | _ -> Ast.spanOfExpr expression
     let semantic expression =
         match expression with
-        | EEvaluationType _ | EClosureSignature _ | EParen _ -> false
+        | EEvaluationType _ | EClosureSignature _ | ENamedArgument _ | EParen _ -> false
         | _ when roots.Contains expression -> true
-        | EUnit _ | ELiteral _ | EVar _ | ELambda _ | EParen _ | EFieldGet _ | ETypeOf _ | ENameOf _ -> false
+        | EUnit _ | ELiteral _ | EVar _ | ELambda _ | ENamedArgument _ | EParen _ | EFieldGet _ | ETypeOf _ | ENameOf _ -> false
         | _ -> true
     let getTask taskId =
         match tasks.TryGetValue taskId with
@@ -167,18 +175,64 @@ type DebugSession(registration: ExtensionRegistration, program: Program, stopOnE
             inspectionFrames task |> Seq.tryFind (fun frame -> frame.Id = frameId) |> Option.map (fun frame -> task,frame))
         |> Option.map (fun (task,frame) -> getPaused task.Id |> ignore; task,frame)
         |> Option.defaultWith (fun () -> invalidArg "frameId" "Stale or unknown frame reference.")
-    let retain task values indexed =
+    let retainItems task values indexed =
         let reference = id ()
         references.Add(reference, { TaskId = task.Id; Generation = task.Generation; Values = values; Indexed = indexed })
         reference
+    let snapshots values = values |> Seq.map (fun (name,value) -> name,Snapshot value)
+    let retain task values indexed = retainItems task (snapshots values) indexed
     let visibleFields (host: HostManagedValue) =
         let allowed = registration.Types |> List.tryFind (fun descriptor -> descriptor.Name = host.Descriptor.Name) |> Option.map (fun descriptor -> descriptor.Fields) |> Option.defaultValue Map.empty
         host.Fields |> Map.filter (fun name _ -> allowed.ContainsKey name)
+    // Never call a package getter, ToString or an arbitrary enumerator.
+    // These exact framework value types have deterministic scalar components.
+    let storedProperty (payload:obj) (property:DotNetImports.MemberDescription) =
+        let deferred = Unevaluated property.Signature
+        let scalar n = Snapshot(VInt(int64 (n:int)))
+        match payload,property.Name with
+        | (:? DateTime as d),"Year" -> scalar d.Year
+        | (:? DateTime as d),"Month" -> scalar d.Month
+        | (:? DateTime as d),"Day" -> scalar d.Day
+        | (:? DateTime as d),"Hour" -> scalar d.Hour
+        | (:? DateTime as d),"Minute" -> scalar d.Minute
+        | (:? DateTime as d),"Second" -> scalar d.Second
+        | (:? DateTime as d),"Ticks" -> Snapshot(VInt d.Ticks)
+        | (:? TimeSpan as d),"Ticks" -> Snapshot(VInt d.Ticks)
+        | (:? System.Drawing.Point as p),"X" -> scalar p.X
+        | (:? System.Drawing.Point as p),"Y" -> scalar p.Y
+        | _ ->
+            let rec safe = function
+                | TInt | TBool | TString | TFloat | TNamed _ -> true
+                | TOption t -> safe t
+                | _ -> false
+            match property.Method with
+            | Some getter when safe property.Signature && getter.IsDefined(typeof<Runtime.CompilerServices.CompilerGeneratedAttribute>,false) ->
+                let owner = getter.DeclaringType |> nonNull
+                let field = owner.GetField($"<{property.Name}>k__BackingField",Reflection.BindingFlags.NonPublic ||| Reflection.BindingFlags.Instance ||| Reflection.BindingFlags.DeclaredOnly)
+                match field,getter with
+                | field,(:? Reflection.MethodInfo as methodInfo) when not (isNull field) &&
+                        field.FieldType = methodInfo.ReturnType && not methodInfo.IsVirtual &&
+                        field.IsDefined(typeof<Runtime.CompilerServices.CompilerGeneratedAttribute>,false) ->
+                    try Snapshot(DotNetImports.decode property.Signature (field.GetValue payload))
+                    with :? InvalidOperationException | :? OverflowException -> deferred
+                | _ -> deferred
+            | _ -> deferred
+
+    let inspectHost (host:HostManagedValue) =
+        let name = host.Descriptor.Name
+        match clr with
+        | Some(catalog,types) when Types.isDotNetName name && not (Types.isEnumName name) ->
+            catalog.Instance false types (TNamed name)
+            |> List.filter _.Property |> List.distinctBy _.Name
+            |> Seq.map (fun p -> p.Name,storedProperty host.Payload p)
+        | _ -> visibleFields host |> Map.toSeq |> snapshots
+
     let summary value =
         match value with
         | VList items -> $"[{items.Length} items]"
         | VTuple items -> $"({items.Length} items)"
         | VRecord fields -> $"record ({(RecordField.visible fields).Count} fields)"
+        | VHostManaged host when Types.isDotNetName host.Descriptor.Name -> Pretty.valueToString value
         | VHostManaged host -> $"{host.Descriptor.Name} ({(visibleFields host).Count} visible fields)"
         | VMap fields -> $"map ({fields.Count} items)"
         | VOption(Some _) -> "Some (…)"
@@ -196,7 +250,6 @@ type DebugSession(registration: ExtensionRegistration, program: Program, stopOnE
         match value with
         | VList items | VTuple items -> true, (items |> Seq.mapi (fun i value -> string i,value))
         | VRecord fields -> false, Map.toSeq (RecordField.visible fields)
-        | VHostManaged host -> false, Map.toSeq (visibleFields host)
         | VMap fields -> false, (fields |> Map.toSeq |> Seq.map (fun (key,value) -> sprintf "%A" key,value))
         | VTask handle -> false, seq {
             match handle.DebugTaskId with Some taskId -> yield "Id",VInt(int64 taskId) | None -> ()
@@ -207,12 +260,15 @@ type DebugSession(registration: ExtensionRegistration, program: Program, stopOnE
         | VUnionCase(_,_,Some value) -> false, seq { "Payload",value }
         | _ -> false, Seq.empty
     let variable task name value =
-        let indexed,values = expand value
+        let indexed,values =
+            match value with
+            | VHostManaged host -> false,inspectHost host |> Seq.toArray |> Seq.ofArray
+            | _ -> let indexed,items = expand value in indexed,snapshots items
         let count = Seq.length values
-        let reference = if count = 0 then 0 else retain task values indexed
+        let reference = if count = 0 then 0 else retainItems task values indexed
         let typeName =
             match value with
-            | VHostManaged host -> host.Descriptor.Name
+            | VHostManaged host -> Types.displayName host.Descriptor.Name
             | VUnionCase(name,_,_) -> displayName name
             | VBounded(r,_) -> r.Display
             | VInt _ -> "int" | VFloat _ -> "float" | VBool _ -> "bool" | VString _ -> "string" | VUnit -> "unit"
@@ -276,6 +332,7 @@ type DebugSession(registration: ExtensionRegistration, program: Program, stopOnE
             member _.Expression(taskId,expression,environment,phase) = lock sync (fun () ->
                 cancelled.Token.ThrowIfCancellationRequested()
                 let task = getTask taskId
+                if generated.Contains expression then Task.CompletedTask else
                 let span = pointSpan expression
                 if task.Frames.Count > 0 then
                     let frame = task.Frames[task.Frames.Count - 1]
@@ -376,15 +433,23 @@ type DebugSession(registration: ExtensionRegistration, program: Program, stopOnE
         let task,frame = getFrame frameId
         let locals = frame.Environment |> Map.filter (fun name value ->
             (name = "$result" || frame.LocalNames.Contains name || (frame.Name = "<main>" && not (BuiltinSignatures.builtinReservedNames.Contains name) && (match value with VExternal _ -> false | _ -> true))) && (not (frame.Parameters.ContainsKey name) || frame.LocalNames.Contains name))
-        let captures = frame.Captures |> Map.filter (fun _ value -> match value with VExternal _ -> false | _ -> true)
-        [| { Name = "Parameters"; VariablesReference = retain task (Map.toSeq frame.Parameters) false; Expensive = false }
-           { Name = "Locals"; VariablesReference = retain task (Map.toSeq locals) false; Expensive = false }
+        let captures = frame.Captures |> Map.filter (fun name value -> visibleName name && (match value with VExternal _ -> false | _ -> true))
+        let visible values = values |> Map.toSeq |> Seq.filter (fst >> visibleName)
+        [| { Name = "Parameters"; VariablesReference = retain task (visible frame.Parameters) false; Expensive = false }
+           { Name = "Locals"; VariablesReference = retain task (visible locals) false; Expensive = false }
            { Name = "Captured"; VariablesReference = retain task (Map.toSeq captures) false; Expensive = false } |])
     member _.Variables(reference, start, count) = lock sync (fun () ->
         match references.TryGetValue reference with
         | true,reference when (getPaused reference.TaskId).Generation = reference.Generation ->
             let task = getPaused reference.TaskId
-            reference.Values |> Seq.skip (min (max 0 start) (Seq.length reference.Values)) |> Seq.truncate (if count <= 0 then 100 else min 1000 count) |> Seq.map (fun (name,value) -> variable task (displayName name) value) |> Seq.toArray
+            reference.Values |> Seq.skip (min (max 0 start) (Seq.length reference.Values)) |> Seq.truncate (if count <= 0 then 100 else min 1000 count)
+            |> Seq.map (fun (name,value) ->
+                match value with
+                | Snapshot v -> variable task (displayName name) v
+                | Unevaluated typ ->
+                    { Name = name; Value = "<getter not evaluated>"; Type = Types.typeToString typ
+                      VariablesReference = 0; NamedVariables = 0; IndexedVariables = 0 })
+            |> Seq.toArray
         | _ -> invalidArg "reference" "Stale or unknown variable reference.")
     member _.Evaluate(frameId, text: string) = lock sync (fun () ->
         let task,frame = getFrame frameId
@@ -409,7 +474,11 @@ type DebugSession(registration: ExtensionRegistration, program: Program, stopOnE
                 | None ->
                     match inspect parent with
                     | VRecord fields -> fields.TryFind field |> Option.defaultWith (fun () -> invalidArg "text" $"Unknown visible field '{field}'.")
-                    | VHostManaged host -> (visibleFields host).TryFind field |> Option.defaultWith (fun () -> invalidArg "text" $"Unknown visible field '{field}'.")
+                    | VHostManaged host ->
+                        match inspectHost host |> Seq.tryFind (fst >> (=) field) with
+                        | Some(_,Snapshot value) -> value
+                        | Some(_,Unevaluated _) -> invalidArg "text" $"Getter '{field}' is not evaluated during inspection."
+                        | None -> invalidArg "text" $"Unknown visible field '{field}'."
                     | _ -> invalidArg "text" "Field inspection requires a record or host value."
             | _ -> invalidArg "text" "Safe watches support names, visible fields, parentheses, and literals. Function calls and effects are disabled."
         match parsed with
@@ -479,7 +548,10 @@ module DebugLaunch =
             EnvironmentConfiguration.resolveForCli configuration (noConfiguration && configuration.IsNone) (Directory.GetCurrentDirectory()) defaultRoot None false []
             |> Result.defaultWith (fun error -> invalidOp error)
         let settings = if cliDefaults then PermissionPolicy.forCli None settings |> Result.defaultWith invalidOp else settings
-        let registration = EnvironmentLoader.loadWithPermissions permissions settings |> Result.defaultWith (fun error -> invalidOp error)
+        let loaded = EnvironmentLoader.loadWithInfoAndPermissions permissions settings |> Result.defaultWith invalidOp
+        let inference =
+            if testCase.IsSome then TestSupport.extend loaded.Registration TestSupport.symbols
+            else loaded.Registration
         let escape (text: string) = text.Replace("\\","\\\\").Replace("\"","\\\"").Replace("\r","\\r").Replace("\n","\\n").Replace("\t","\\t")
         let args = arguments |> Array.map (fun arg -> "\"" + escape arg + "\"") |> String.concat "; "
         let name = escape (Path.GetFileName path)
@@ -490,7 +562,12 @@ module DebugLaunch =
             sources[file] <- text
             Some text
         let entry = read path |> Option.get
-        let program,prefixes = IncludeResolver.parseProgramFromSourceWithIncludesResolverAndMetadata settings.RootDirectory path entry read
+        let prepared,_,prefixes =
+            DotNetImports.prepareDocument (Some loaded.Libraries) inference prelude (Some settings.RootDirectory) path entry read
+        let registration =
+            if testCase.IsNone then prepared.Registration
+            else { prepared.Registration with Functions = (prepared.Bindings |> List.map _.Function) @ loaded.Registration.Functions }
+        let program = prepared.Program
         let aliases = sources |> Seq.map (fun pair ->
             let mappings = FScript.parseWithSourceName (Some pair.Key) pair.Value |> List.choose (function
                 | SImport(alias,importPath,_) ->
@@ -502,7 +579,7 @@ module DebugLaunch =
             match testCase with
             | Some name -> TestSupport.prepareDebugCase registration program name
             | None -> registration, program
-        new DebugSession(registration,prelude @ program,stopOnEntry,sourceAliases = aliases)
+        new DebugSession(registration,prelude @ program,stopOnEntry,sourceAliases = aliases,clr = (DotNetImports.EditorCatalog(Some loaded.Libraries),prepared.NativeTypes))
 
     /// Hosted launches preserve explicit grants as a ceiling on manifest permissions.
     let createWithPermissions permissions programPath configuration noConfiguration root arguments stopOnEntry =

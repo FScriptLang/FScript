@@ -199,6 +199,14 @@ let result = ScriptHost.invoke loaded "add" [ VInt 1L; VInt 2L ]
 
 ## Getting function metadata
 
+For a [defaulted function](function-annotations.md#named-arguments-and-defaults),
+the exported signature contains only the required parameters. For example,
+`[<export>] let scale x (factor: int = 2) = x * factor` exposes one input
+named `x`. Calling `ScriptHost.invoke loaded "scale" [ VInt 21L ]` returns
+`VInt 42L`. An all-optional function takes one `VUnit` argument. These same
+arities apply to JavaScript hosts. Named overrides are script syntax. Export
+an additional function with explicit inputs if the host needs to set them.
+
 After inference, function descriptors can be produced with `Descriptor.describeFunctions`.
 
 ```fsharp
@@ -466,7 +474,9 @@ Provider trust, atomic loading, configuration selection, and reload rules are un
 
 ## NuGet-distributed extensions
 
-`[[runtime.packages]]` declares a required package `name` and optional exact `version`; an omitted version selects latest stable. The shared Runtime loader restores dependencies without the .NET SDK and discovers the existing SDK `[FScriptExternProvider]` methods in explicitly requested package runtime assemblies. Providers return the same SDK registrations used by local DLLs. `EnvironmentLoader.loadWithInfo` additionally exposes resolved package versions and concrete assembly paths; `load` retains its registration-only result. Parsing settings does not restore or execute packages. See [environment configuration](environment-configuration.md) for cache, dependency selection, trust, and failure rules.
+`[[runtime.packages]]` declares a required package `name` and optional exact `version`; an omitted version selects latest stable. The shared Runtime loader restores dependencies without the .NET SDK and discovers the existing SDK `[FScriptExternProvider]` methods in provider-mode runtime assemblies. [Library mode](direct-dotnet-interop.md#nuget-libraries) enables namespace imports without provider registration. Providers return the same SDK registrations used by local DLLs. `EnvironmentLoader.loadWithInfo` additionally exposes resolved package versions and concrete assembly paths; `load` retains its registration-only result. Parsing settings does not restore or execute packages. See [environment configuration](environment-configuration.md) for cache, dependency selection, trust, and failure rules.
+
+For direct imports, pass the result of `EnvironmentLoader.loadWithInfoAndPermissions` to `ScriptHost.loadFileWithEnvironment` or `ScriptHost.loadSourceWithEnvironment`. Both require `Native` for library calls. Keep the loaded environment so successive scripts can reuse the namespace index. Hosts constructing F# records directly must supply the new `Mode` field on `ExtensionPackage` and `ResolvedExtensionPackage` (`PackageMode.Provider` preserves previous behavior). The loader supplies the new `LoadedEnvironment.Libraries` field.
 
 NuGet environments isolate their managed dependencies as one graph, unifying only SDK/FSharp.Core contracts with the host. All providers in that graph can exchange shared CLR numerical payloads. Host applications that reference provider CLR libraries directly should register those libraries through their typed APIs rather than casting private NuGet-context payloads to a default-context type.
 

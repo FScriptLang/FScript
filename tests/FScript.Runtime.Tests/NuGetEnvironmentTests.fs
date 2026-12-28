@@ -13,13 +13,70 @@ type NuGetEnvironmentTests() =
     let settings (fixture: NuGetFixture) =
         EnvironmentConfiguration.resolve (Some fixture.ConfigPath) fixture.Directory fixture.Directory None false [] |> get
 
+    let libraryManifest name =
+        $"[[runtime.packages]]\nname = '{name}'\nversion = '1.0.0'\nmode = 'library'\n"
+
     [<Test>]
     member _.``Packages preserve omitted versions and parse without executing or downloading`` () =
         let parsed = EnvironmentConfiguration.parse "/tmp/fscript.toml" "[[runtime.packages]]\nname = 'Missing.Package'\n[[runtime.packages]]\nname = 'Pinned'\nversion = '1.2.3-preview.1'" |> get
-        Assert.That(parsed.Packages, Is.EqualTo(Some [{ Name = "Missing.Package"; Version = None }; { Name = "Pinned"; Version = Some "1.2.3-preview.1" }]))
+        Assert.That(parsed.Packages, Is.EqualTo(Some [{ Name = "Missing.Package"; Version = None; Mode = PackageMode.Provider }; { Name = "Pinned"; Version = Some "1.2.3-preview.1"; Mode = PackageMode.Provider }]))
         let effective = EnvironmentConfiguration.merge "/tmp" "/tmp" (Some parsed) None false []
         Assert.That(effective.Packages.Length, Is.EqualTo 2)
 
+    [<Test>]
+    member _.``NuGet library roots share transitive CLR types without executing providers or exposing dependencies`` () =
+        use fixture = new NuGetFixture()
+        fixture.AddProvider "1.0.0"
+        let consumer = fixture.Name + ".Consumer"
+        let assembly = typeof<FScript.Cli.Tests.Fixtures.Consumer.LibraryFactory>.Assembly.Location
+        fixture.AddPackage(consumer, "1.0.0", [|assembly|], $"<dependencies><group targetFramework='net11.0'><dependency id='{fixture.Name}' version='[1.0.0]'/></group></dependencies>")
+        File.WriteAllText(fixture.ConfigPath, libraryManifest consumer)
+        File.WriteAllText(Path.Combine(fixture.Directory,"provider-registration.requested"),"")
+        let load () = EnvironmentLoader.loadWithInfoAndPermissions HostPermissions.All (settings fixture) |> get
+        let env = load()
+        Assert.That(env.ProviderMethods, Is.Empty)
+        Assert.That(File.Exists(Path.Combine(fixture.Directory,"provider-registration.executed")),Is.False)
+        let source = """import nuget::FScript.Cli.Tests.Fixtures.Consumer as Api
+let item = Api.LibraryFactory.Create 42
+(Api.LibraryFactory.Read item, item.Value, item.ReadAsync() |> Task.await)"""
+        let script = ScriptHost.loadSourceWithEnvironment env source
+        Assert.That(Pretty.valueToString script.LastValue, Is.EqualTo("(42, 42, 42)"))
+        let dependency = "import nuget::FScript.Cli.Tests.Fixtures.Valid as Dep\n(Dep.LibraryItem 7).Value"
+        Assert.Throws<TypeException>(Action(fun () -> ScriptHost.loadSourceWithEnvironment env dependency |> ignore)) |> ignore
+        File.AppendAllText(fixture.ConfigPath,libraryManifest fixture.Name)
+        let expanded = load()
+        Assert.That(Pretty.valueToString (ScriptHost.loadSourceWithEnvironment expanded dependency).LastValue,Is.EqualTo("7"))
+        Assert.Throws<TypeException>(Action(fun () -> ScriptHost.loadSourceWithEnvironment env dependency |> ignore)) |> ignore
+        Assert.Throws<TypeException>(Action(fun () -> ScriptHost.loadSourceWithEnvironment expanded (dependency.Replace("nuget::","dotnet::")) |> ignore)) |> ignore
+        Assert.Throws<TypeException>(Action(fun () -> ScriptHost.loadSourceWithEnvironment expanded "import nuget::System as Bcl\nBcl.Math.Abs 1" |> ignore)) |> ignore
+
+    [<Test>]
+    member _.``Explicit provider and library roots coexist with distinct visibility`` () =
+        use fixture = new NuGetFixture()
+        fixture.AddProvider "1.0.0"
+        let consumer = fixture.Name + ".Consumer"
+        let assembly = typeof<FScript.Cli.Tests.Fixtures.Consumer.LibraryFactory>.Assembly.Location
+        fixture.AddPackage(consumer, "1.0.0", [|assembly|], $"<dependencies><dependency id='{fixture.Name}' version='[1.0.0]'/></dependencies>")
+        fixture.WriteManifest "1.0.0"
+        File.AppendAllText(fixture.ConfigPath, "mode = 'provider'\n" + libraryManifest consumer)
+        let env = EnvironmentLoader.loadWithInfoAndPermissions HostPermissions.All (settings fixture) |> get
+        Assert.That(env.Registration.Functions |> List.exists (fun f -> f.Name = "Consumer.readNode"),Is.False)
+        let file = Path.Combine(fixture.Directory,"main.fss")
+        File.WriteAllText(file,"import nuget::FScript.Cli.Tests.Fixtures.Consumer as Api\n(Api.LibraryFactory.Create Ext.answer).Value")
+        Assert.That(Pretty.valueToString (ScriptHost.loadFileWithEnvironment env file).LastValue, Is.EqualTo("42"))
+        Assert.Throws<TypeException>(Action(fun () -> ScriptHost.loadSourceWithEnvironment env "import nuget::FScript.Cli.Tests.Fixtures.Valid as V\n42" |> ignore)) |> ignore
+
+    [<Test>]
+    member _.``Library package loading checks Native before restore`` () =
+        use fixture = new NuGetFixture()
+        File.WriteAllText(fixture.ConfigPath, libraryManifest fixture.Name)
+        match EnvironmentLoader.loadWithInfoAndPermissions HostPermissions.None (settings fixture) with
+        | Error message -> Assert.That(message,Does.Contain("Native"))
+        | Ok _ -> Assert.Fail("Unexpected access to the package feed")
+        Assert.That(Directory.Exists(Path.Combine(fixture.Directory,".fscript")),Is.False)
+
+    [<TestCase("[[runtime.packages]]\nname = 'a'\nmode = 'other'", "mode")>]
+    [<TestCase("[[runtime.packages]]\nname = 'a'\nmode = true", "mode")>]
     [<TestCase("[[runtime.packages]]\nversion = '1.0.0'", "name")>]
     [<TestCase("[[runtime.packages]]\nname = ''", "name")>]
     [<TestCase("[[runtime.packages]]\nname = 42", "name")>]
@@ -177,3 +234,102 @@ type NuGetEnvironmentTests() =
         match EnvironmentLoader.loadWithPermissions FScript.Language.HostPermissions.All (settings fixture) with
         | Ok _ -> Assert.Fail "Conflicting CLR identities were accepted"
         | Error message -> Assert.That(message, Does.Contain("conflicting runtime assemblies"))
+
+    [<Test>]
+    member _.``REPL keeps both aliases and object identity without replaying prior calls``() =
+        use fixture = new NuGetFixture()
+        fixture.AddProvider("1.0.0")
+        File.WriteAllText(fixture.ConfigPath,libraryManifest fixture.Name)
+        let loaded = EnvironmentLoader.loadWithInfoAndPermissions HostPermissions.All (settings fixture) |> get
+        let submit (prior:ClrInteractive.Submission) text = ClrInteractive.submit prior.Session (FScript.parse text)
+        let first = ClrInteractive.create loaded (FScript.parse "let initial = 40")
+        let current =
+            [ "let add n (extra: int = 2) = n + extra"
+              "import dotnet::System.IO as IO"
+              "let reader = IO.StringReader \"first\\nsecond\""
+              "let first = reader.ReadLine()"
+              "let read () = reader.ReadLine()"
+              "import nuget::FScript.Cli.Tests.Fixtures.Valid as Lib"
+              "let value = Lib.LibraryItem (add initial)"
+              "type Box = { Number: int }" ] |> List.fold submit first
+        for invalid in ["import nuget::Missing as Fail";"import dotnet::System as IO";"let broken = value.Missing"] do
+            try
+                submit current invalid |> ignore
+                Assert.Fail($"Unexpected success: {invalid}")
+            with TypeException _ -> ()
+        let result = submit current "(first, read(), value.ReadAsync() |> Task.await, add 1 (extra => 3))"
+        Assert.That(Pretty.valueToString result.State.LastValue, Is.EqualTo("""(Some "first", Some "second", 42, 4)"""))
+        submit result "reader.Dispose()" |> ignore
+
+    [<Test>]
+    member _.``NuGet debug launches use the selected graph and avoid invoking computed properties``() =
+        use fixture = new NuGetFixture()
+        fixture.AddProvider("1.0.0")
+        File.WriteAllText(fixture.ConfigPath,libraryManifest fixture.Name + "[runtime]\npermissions=['Native','Threading']\n")
+        let path = Path.Combine(fixture.Directory,"main.fss")
+        File.WriteAllText(path,"import nuget::FScript.Cli.Tests.Fixtures.Valid as Lib\nlet value = Lib.LibraryItem 42\nvalue.ReadAsync() |> Task.await")
+        use session = DebugLaunch.createForCli path (Some fixture.ConfigPath) false None [||] false
+        let stops = new System.Collections.Concurrent.BlockingCollection<DebugEvent>()
+        session.Events.Add(fun e -> if e.Kind = "stopped" then stops.Add e)
+        session.SetBreakpoints(path,[(3,1)]) |> ignore
+        let run = System.Threading.Tasks.Task.Run(Action session.Run)
+        let mutable stop = Unchecked.defaultof<DebugEvent>
+        Assert.That(stops.TryTake(&stop,5000),Is.True)
+        let frame = session.StackTrace(stop.TaskId)[0]
+        let value = session.Evaluate(frame.Id,"value")
+        Assert.That(value.Type,Is.EqualTo "FScript.Cli.Tests.Fixtures.Valid.LibraryItem")
+        let fields = session.Variables(value.VariablesReference,0,100)
+        Assert.That(fields |> Array.exists (fun f -> f.Name = "Value" && f.Value = "<getter not evaluated>"),Is.True)
+        Assert.Throws<ArgumentException>(Action(fun () -> session.Evaluate(frame.Id,"value.Value") |> ignore)) |> ignore
+        session.Resume(stop.TaskId,"continue",true)
+        Assert.That(run.Wait(5000),Is.True)
+        Assert.That(session.ResultSummary,Is.EqualTo "42")
+
+    [<Test>]
+    member _.``NuGet nested collections snapshot each level and preserve nullability and checked widths``() =
+        use fixture = new NuGetFixture()
+        fixture.AddProvider("1.0.0")
+        File.WriteAllText(fixture.ConfigPath,libraryManifest fixture.Name)
+        let loaded = EnvironmentLoader.loadWithInfoAndPermissions HostPermissions.Native (settings fixture) |> get
+        let submit (prior:ClrInteractive.Submission) text = ClrInteractive.submit prior.Session (FScript.parse text)
+        let first = ClrInteractive.create loaded []
+        let state = submit first "import nuget::FScript.Cli.Tests.Fixtures.Valid as Api"
+        let result = submit state """let row = [1]
+let rows = [row;row]
+let table = { ["z"] = [3]; ["a"] = row }
+let arrays = Api.NestedCollections.Rows rows
+let groups = Api.NestedCollections.Groups rows
+let tables = Api.NestedCollections.Tables table
+let nullable = Api.NestedCollections.NullableRows [None;Some ["hi"]]
+(arrays, groups, rows, List.map Map.values tables, Map.values table, nullable)"""
+        Assert.That(Pretty.valueToString result.State.LastValue,
+                    Is.EqualTo("""([[42];[1]], [[1;42];[1]], [[1];[1]], [[[42];[3]]], [[1];[3]], [None;Some ["hi"]])"""))
+        let queues = submit result "Api.NestedCollections.Queues()"
+        Assert.That(Pretty.valueToString queues.State.LastValue, Is.EqualTo("[[42]]"))
+        Assert.Throws<EvalException>(Action(fun () -> submit result "Api.NestedCollections.Tables { [\"a\"] = [256] }" |> ignore)) |> ignore
+        for expr in ["Api.NestedCollections.Invalid rows"; "Api.NestedCollections.Recursive()"] do
+            Assert.Throws<TypeException>(Action(fun () -> submit result expr |> ignore)) |> ignore
+
+    [<Test>]
+    member _.``Generic NuGet classes implement typed indexers and interfaces in the REPL``() =
+        use fixture = new NuGetFixture()
+        fixture.AddProvider("1.0.0")
+        File.WriteAllText(fixture.ConfigPath,libraryManifest fixture.Name)
+        let loaded = EnvironmentLoader.loadWithInfoAndPermissions HostPermissions.Native (settings fixture) |> get
+        let submit (prior:ClrInteractive.Submission) text = ClrInteractive.submit prior.Session (FScript.parse text)
+        let factory = submit (ClrInteractive.create loaded []) "import nuget::FScript.Cli.Tests.Fixtures.Valid as Api"
+        let indexed = submit factory "(Api.Slots.Make 17)[0]"
+        Assert.That(Pretty.valueToString indexed.State.LastValue, Is.EqualTo("17"))
+        let source = """import nuget::FScript.Cli.Tests.Fixtures.Valid as Api
+let slot: Api.Slot<int> = Api.Slot<int> 10
+let view: Api.IReadSlot<int> = Api.Slots.View slot
+let before = slot[0]
+let updated = { slot with Value = 42 }
+let text = Api.Slots.StringSlot "abc"
+(before, slot["first"], view[0], Api.Slots.Read slot, updated.Echo "ok", text.Value)
+"""
+        let result = source.Split('\n',StringSplitOptions.RemoveEmptyEntries) |> Array.fold submit (ClrInteractive.create loaded [])
+        Assert.That(Pretty.valueToString result.State.LastValue,Is.EqualTo("""(10, 42, 42, 42, "ok", "abc")"""))
+        for expr in ["Api.ReferenceOnly<int> 1"; "slot[true]"; "Api.Slots.Read text"; "slot.Item"; "slot.get_Item 1"] do
+            Assert.Throws<TypeException>(Action(fun () -> submit result expr |> ignore),expr) |> ignore
+        Assert.Throws<EvalException>(Action(fun () -> submit result "slot[2]" |> ignore)) |> ignore

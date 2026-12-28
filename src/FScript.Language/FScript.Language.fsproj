@@ -40,6 +40,7 @@
     <Compile Include="TaskFunctions.fs" />
     <Compile Include="MatchCoverage.fs" />
     <Compile Include="OpaqueInference.fs" />
+    <Compile Include="CallArguments.fs" />
     <Compile Include="TypeInfer.fs" />
     <Compile Include="TaskSharingAnalysis.fs" />
     <Compile Include="ExportSignatures.fs" />

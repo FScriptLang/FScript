@@ -1,0 +1,12 @@
+import dotnet::System.Text.RegularExpressions as Rx
+
+let mask = Rx.RegexOptions.IgnoreCase ||| Rx.RegexOptions.Multiline
+
+let describe (options: Rx.RegexOptions) =
+    match options with
+    | Rx.RegexOptions.IgnoreCase ||| Rx.RegexOptions.Multiline -> "exact"
+    | other when other.has mask -> "both plus extras"
+    | _ -> "missing a flag"
+
+let extra = mask ||| Rx.RegexOptions.Singleline
+(describe mask, describe extra, describe Rx.RegexOptions.IgnoreCase)

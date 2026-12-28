@@ -8,6 +8,7 @@ module Lir =
 
     type Constant =
         | Unit
+        | Enum of EnumValue
         | Int of int64
         | Float of float
         | Bool of bool
@@ -17,6 +18,10 @@ module Lir =
         | NumericAdd | NumericSubtract | NumericMultiply | NumericDivide
         | IntAdd | FloatAdd | IntSubtract | FloatSubtract
         | IntMultiply | FloatMultiply | IntDivide | FloatDivide | IntRemainder
+        | Bitwise of BitwiseOperator
+        | Complement
+        // Kept for previously serialized enum extension calls.
+        | Flags of FlagOperation
         | StructuralEqual
         | NumericLessThan | NumericGreaterThan | NumericLessThanOrEqual | NumericGreaterThanOrEqual
         | BooleanAnd | BooleanOr
@@ -260,6 +265,8 @@ module LirLowering =
         | Hir.IntSubtract -> Lir.IntSubtract | Hir.FloatSubtract -> Lir.FloatSubtract
         | Hir.IntMultiply -> Lir.IntMultiply | Hir.FloatMultiply -> Lir.FloatMultiply
         | Hir.IntDivide -> Lir.IntDivide | Hir.FloatDivide -> Lir.FloatDivide
+        | Hir.Bitwise op -> Lir.Bitwise op
+        | Hir.Complement -> Lir.Complement
         | Hir.IntRemainder -> Lir.IntRemainder | Hir.StructuralEqual -> Lir.StructuralEqual
         | Hir.NumericLessThan -> Lir.NumericLessThan | Hir.NumericGreaterThan -> Lir.NumericGreaterThan
         | Hir.NumericLessThanOrEqual -> Lir.NumericLessThanOrEqual
@@ -267,6 +274,7 @@ module LirLowering =
         | Hir.BooleanAnd -> Lir.BooleanAnd | Hir.BooleanOr -> Lir.BooleanOr
 
     let private constant = function
+        | Hir.Enum e -> Lir.Enum e
         | Hir.Unit -> Lir.Unit | Hir.Int value -> Lir.Int value | Hir.Float value -> Lir.Float value
         | Hir.Bool value -> Lir.Bool value | Hir.String value -> Lir.String value
 
@@ -461,6 +469,7 @@ module LirValidation =
         | _ -> left = right
 
     let private literalType = function
+        | Lir.Enum e -> TNamed e.TypeName
         | Lir.Unit -> TUnit | Lir.Int _ -> TInt | Lir.Float _ -> TFloat
         | Lir.Bool _ -> TBool | Lir.String _ -> TString
 
@@ -656,9 +665,23 @@ module LirValidation =
                         | Lir.IntAdd | Lir.IntSubtract | Lir.IntMultiply | Lir.IntDivide | Lir.IntRemainder -> Some(TInt, TInt)
                         | Lir.FloatAdd | Lir.FloatSubtract | Lir.FloatMultiply | Lir.FloatDivide -> Some(TFloat, TFloat)
                         | Lir.BooleanAnd | Lir.BooleanOr -> Some(TBool, TBool)
+                        | Lir.Bitwise _ | Lir.Complement ->
+                            match expression.Type with
+                            | TInt | TVar _ | TBitwise _ -> ()
+                            | TNamed n when Types.isFlagsName n -> ()
+                            | _ -> report "FSL2008" "Bitwise operations require int or a flag enum." expression.Span
+                            Some(expression.Type,expression.Type)
+                        | Lir.Flags op ->
+                            match arguments with
+                            | { Type = TNamed n } :: _ when Types.isFlagsName n ->
+                                Some(TNamed n, if op = Has then TBool else TNamed n)
+                            | _ ->
+                                report "FSL2008" "Flag operations require a flag enum." expression.Span
+                                None
                         | Lir.StructuralEqual -> None
                         | _ -> Some((arguments |> List.tryHead |> Option.map _.Type |> Option.defaultValue TInt), TBool)
-                    if arguments.Length <> 2 then report "FSL2008" "LIR primitive operation requires two operands." expression.Span
+                    let arity = if operation = Lir.Complement then 1 else 2
+                    if arguments.Length <> arity then report "FSL2008" $"LIR primitive operation requires {arity} operand(s)." expression.Span
                     match expected with Some(operand, result) when not (arguments |> List.forall (fun item -> compatible operand item.Type) && compatible result expression.Type) -> report "FSL2008" "LIR primitive operand or result type is inconsistent." expression.Span | _ -> ()
                 | Lir.Tuple items -> items |> List.iter check; match expression.Type with TTuple types when types.Length = items.Length && List.forall2 (fun expected (item: Lir.Expression) -> compatible expected item.Type) types items -> () | _ -> report "FSL2004" "LIR tuple representation is inconsistent." expression.Span
                 | Lir.List items -> items |> List.iter check; match expression.Type with TList itemType when items |> List.forall (fun item -> compatible itemType item.Type) -> () | _ -> report "FSL2004" "LIR list representation is inconsistent." expression.Span
@@ -741,6 +764,7 @@ module LirOptimization =
         if effects |> List.exists ((=) Observable) then Observable else Pure
 
     let rec private unknownExternalValue = function
+        | TNamed n | THostManaged(n,_) when Types.isEnumName n -> false
         | TNamed _ | TApplied _ | THostManaged _ -> true
         | TRecord fields | TRecordShape(_,fields,_) -> fields |> Map.exists (fun _ value -> unknownExternalValue value)
         | TUnion(_,cases) -> cases |> Map.exists (fun _ value -> value |> Option.exists unknownExternalValue)
@@ -812,6 +836,22 @@ module LirOptimization =
         | Lir.Constant _ | Lir.NoneValue | Lir.Intrinsic _ | Lir.HostExternal _
         | Lir.RuntimeContext | Lir.TargetImport _ | Lir.TypeToken _ -> Set.empty
 
+    let internal foldComplement = function
+        | Lir.Int n -> Some(Lir.Int(~~~n))
+        | Lir.Enum e when Types.isFlagsName e.TypeName -> Some(Lir.Enum(e.Complement()))
+        | _ -> None
+
+    let internal foldEnum operation (a: EnumValue) (b: EnumValue) =
+        match operation with
+        | Lir.Bitwise op when a.TypeName = b.TypeName && Types.isFlagsName a.TypeName ->
+            Some(Lir.Enum { a with Bits = op.Apply(a.Bits,b.Bits) })
+        | Lir.Flags op when a.TypeName = b.TypeName && Types.isFlagsName a.TypeName ->
+            match op.Apply(a,b) with
+            | Choice1Of2 value -> Some(Lir.Enum value)
+            | Choice2Of2 value -> Some(Lir.Bool value)
+        | Lir.StructuralEqual -> Some(Lir.Bool(a.TypeName = b.TypeName && a.Bits = b.Bits))
+        | _ -> None
+
     let rec private simplify (expression: Lir.Expression) =
         let recurse (value: Lir.Expression) : Lir.Expression = simplify value
         let withNode node = { expression with Node = node }
@@ -851,7 +891,22 @@ module LirOptimization =
         | Lir.PipeClosure(argument, fn) -> withNode (Lir.PipeClosure(recurse argument, recurse fn))
         | Lir.TailCallClosure(fn, argument) -> withNode (Lir.TailCallClosure(recurse fn, recurse argument))
         | Lir.TailPipeClosure(argument, fn) -> withNode (Lir.TailPipeClosure(recurse argument, recurse fn))
-        | Lir.Operation(operation, arguments) -> withNode (Lir.Operation(operation, List.map recurse arguments))
+        | Lir.Operation(operation, arguments) ->
+            let args = List.map recurse arguments
+            match args with
+            | [{ Node = Lir.Constant c }] when operation = Lir.Complement ->
+                match foldComplement c with
+                | Some result -> withNode (Lir.Constant result)
+                | None -> withNode (Lir.Operation(operation,args))
+            | [{ Node = Lir.Constant(Lir.Int a) }; { Node = Lir.Constant(Lir.Int b) }] ->
+                match operation with
+                | Lir.Bitwise op -> withNode (Lir.Constant(Lir.Int(op.Apply(a,b))))
+                | _ -> withNode (Lir.Operation(operation,args))
+            | [{ Node = Lir.Constant(Lir.Enum a) }; { Node = Lir.Constant(Lir.Enum b) }] ->
+                match foldEnum operation a b with
+                | Some c -> withNode (Lir.Constant c)
+                | None -> withNode (Lir.Operation(operation,args))
+            | _ -> withNode (Lir.Operation(operation,args))
         | Lir.Tuple items -> withNode (Lir.Tuple(List.map recurse items))
         | Lir.List items -> withNode (Lir.List(List.map recurse items))
         | Lir.Record fields -> withNode (Lir.Record(fields |> List.map (fun (name, value) -> name, recurse value)))

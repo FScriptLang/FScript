@@ -9,6 +9,15 @@ open System.Runtime.InteropServices
 #endif
 
 module IncludeResolver =
+    /// Trusted host resolution of namespace-qualified types and static expressions.
+    type DotNetResolver =
+        { Import: string -> Span -> unit
+          TypeName: string -> string -> Span -> string
+          EnumLiteral: string -> string -> string -> Span -> Literal option
+          GenericType: string -> string -> TypeRef list -> Span -> string
+          GenericMember: string -> string -> TypeRef list -> string -> Expr list -> Span -> Expr
+          Member: string -> string -> string -> Expr list -> Span -> Expr }
+
 #if FABLE_COMPILER
     let private pathComparison = StringComparison.Ordinal
     let private pathsEqual left right =
@@ -264,7 +273,7 @@ module IncludeResolver =
 
         if isValidAliasName stem then Some stem else None
 
-    let private collectPatternBindings (pattern: Pattern) : Set<string> =
+    let internal collectPatternBindings (pattern: Pattern) : Set<string> =
         let rec loop acc pat =
             match pat with
             | PWildcard _
@@ -287,7 +296,7 @@ module IncludeResolver =
                 match payload with
                 | Some inner -> loop acc inner
                 | None -> acc
-            | PTypeRef _ -> acc
+            | PFlagExpression _ | PTypeRef _ -> acc
         loop Set.empty pattern
 
     let private parseDotted (name: string) = name.Split('.') |> Array.toList
@@ -322,30 +331,30 @@ module IncludeResolver =
             let rewritten = rewriteTypeName aliases selfPrefix selfTypeNames q
             Some rewritten
 
-    let rec private rewriteTypeRef (aliases: Map<string, string>) (selfPrefix: string option) (selfTypeNames: Set<string>) (tref: TypeRef) : TypeRef =
+    let rec private rewriteTypeRef rename (tref: TypeRef) : TypeRef =
         match tref with
         | TRRange _ -> tref
         | TRName name ->
-            TRName (rewriteTypeName aliases selfPrefix selfTypeNames name)
+            rename name []
         | TRVariable _ -> tref
         | TRApplied (name, arguments) ->
-            TRApplied (rewriteTypeName aliases selfPrefix selfTypeNames name, List.map (rewriteTypeRef aliases selfPrefix selfTypeNames) arguments)
+            rename name (List.map (rewriteTypeRef rename) arguments)
         | TRForall (parameters, result) ->
-            TRForall (parameters, Option.map (rewriteTypeRef aliases selfPrefix selfTypeNames) result)
+            TRForall (parameters, Option.map (rewriteTypeRef rename) result)
         | TRTuple ts ->
-            TRTuple (ts |> List.map (rewriteTypeRef aliases selfPrefix selfTypeNames))
+            TRTuple (ts |> List.map (rewriteTypeRef rename))
         | TRFun (a, b) ->
-            TRFun(rewriteTypeRef aliases selfPrefix selfTypeNames a, rewriteTypeRef aliases selfPrefix selfTypeNames b)
+            TRFun(rewriteTypeRef rename a, rewriteTypeRef rename b)
         | TRPostfix (inner, suffix) ->
-            TRPostfix(rewriteTypeRef aliases selfPrefix selfTypeNames inner, suffix)
+            TRPostfix(rewriteTypeRef rename inner, suffix)
         | TRMap (keyType, valueType) ->
-            TRMap(rewriteTypeRef aliases selfPrefix selfTypeNames keyType, rewriteTypeRef aliases selfPrefix selfTypeNames valueType)
+            TRMap(rewriteTypeRef rename keyType, rewriteTypeRef rename valueType)
         | TRRecord fields ->
-            TRRecord (fields |> List.map (fun (name, t) -> name, rewriteTypeRef aliases selfPrefix selfTypeNames t))
+            TRRecord (fields |> List.map (fun (name, t) -> name, rewriteTypeRef rename t))
         | TRStructuralRecord fields ->
-            TRStructuralRecord (fields |> List.map (fun (name, t) -> name, rewriteTypeRef aliases selfPrefix selfTypeNames t))
+            TRStructuralRecord (fields |> List.map (fun (name, t) -> name, rewriteTypeRef rename t))
 
-    let private rewriteModuleScopedStatements (selfPrefix: string option) (aliases: Map<string, string>) (statements: Stmt list) : Stmt list =
+    let private rewriteModuleScopedStatements (namespaces: Map<string, string * DotNetResolver>) (selfPrefix: string option) (aliases: Map<string, string>) (statements: Stmt list) : Stmt list =
         let rec unwrap = function
             | SAttributed(_, statement, _) -> unwrap statement
             | statement -> statement
@@ -363,6 +372,21 @@ module IncludeResolver =
             |> List.choose (unwrap >> function | SType def -> Some def.Name | _ -> None)
             |> Set.ofList
 
+        let typeName span name =
+            match parseDotted name with
+            | alias :: parts when not parts.IsEmpty && namespaces.ContainsKey alias ->
+                let ns, resolver = namespaces[alias]
+                resolver.TypeName ns (String.concat "+" parts) span
+            | _ -> rewriteTypeName aliases selfPrefix topLevelTypeNames name
+
+        let typeRef span name arguments =
+            match arguments, parseDotted name with
+            | [],_ -> TRName(typeName span name)
+            | _,[alias;typ] when namespaces.ContainsKey alias ->
+                let ns,resolver = namespaces[alias]
+                TRName(resolver.GenericType ns typ arguments span)
+            | _ -> TRApplied(typeName span name, arguments)
+
         // A private case never participates in another file's unqualified
         // constructor lookup, even if both files declare the same case.
         let privateCases =
@@ -371,12 +395,33 @@ module IncludeResolver =
                 | _ -> [])
             |> Map.ofList
 
+        let rec resolveFlags (expected: string option) expression : EnumValue =
+            match expression with
+            | FlagMember(qualifier, name, span) ->
+                let parts = parseDotted qualifier
+                let literal =
+                    namespaces.TryFind parts.Head
+                    |> Option.bind (fun (ns, resolver) -> resolver.EnumLiteral ns (String.concat "+" parts.Tail) name span)
+                match literal with
+                | Some (LEnum value) when Types.isFlagsName value.TypeName ->
+                    if expected |> Option.exists ((<>) value.TypeName) then
+                        raise (TypeException { Span = span; Message = "All constants in a flag pattern must belong to the same enum." })
+                    value
+                | _ ->
+                    raise (TypeException { Span = span; Message = "Bitwise patterns require constants from an imported [Flags] enum." })
+            | FlagComplement inner -> (resolveFlags expected inner).Complement()
+            | FlagBinary(op, left, right) ->
+                let a = resolveFlags expected left
+                let b = resolveFlags (Some a.TypeName) right
+                { a with Bits = op.Apply(a.Bits, b.Bits) }
+
         let rec rewritePattern rename (pat: Pattern) : Pattern =
             match pat with
             | PWildcard _
             | PLiteral _
             | PNil _
             | PNone _ -> pat
+            | PFlagExpression(expr, span) -> PLiteral(LEnum(resolveFlags None expr), span)
             | PVar(name, span) -> PVar(rename name, span)
             | PCons (head, tail, span) ->
                 PCons(rewritePattern rename head, rewritePattern rename tail, span)
@@ -392,6 +437,12 @@ module IncludeResolver =
                     span)
             | PSome (inner, span) ->
                 PSome(rewritePattern rename inner, span)
+            | PUnionCase (Some qualifier, caseName, payload, span) when namespaces.ContainsKey (List.head (parseDotted qualifier)) ->
+                let parts = parseDotted qualifier
+                let ns,resolver = namespaces[parts.Head]
+                match resolver.EnumLiteral ns (String.concat "+" parts.Tail) caseName span, payload with
+                | Some literal, None -> PLiteral(literal,span)
+                | _ -> raise (TypeException { Span = span; Message = "Expected a qualified .NET enum constant." })
             | PUnionCase (qualifier, caseName, payload, span) ->
                 PUnionCase(
                     rewriteTypeQualifier aliases selfPrefix topLevelTypeNames (Option.orElseWith (fun () -> privateCases.TryFind caseName) qualifier),
@@ -399,7 +450,7 @@ module IncludeResolver =
                     payload |> Option.map (rewritePattern rename),
                     span)
             | PTypeRef (tref, span) ->
-                PTypeRef(rewriteTypeRef aliases selfPrefix topLevelTypeNames tref, span)
+                PTypeRef(rewriteTypeRef (typeRef span) tref, span)
 
         let rewriteValueName boundNames name =
             match privateCases.TryFind name with
@@ -409,7 +460,8 @@ module IncludeResolver =
                 rewriteNameWithAliases aliases name
                 |> rewriteNameWithSelfPrefix selfPrefix topLevelValueNames boundNames
 
-        let rec rewriteExpr (boundNames: Set<string>) (expr: Expr) : Expr =
+        let rec rewriteExpr boundNames expr = rewriteApplied [] boundNames expr
+        and rewriteApplied supplied (boundNames: Set<string>) (expr: Expr) : Expr =
             match expr with
             | EUnit _
             | ELiteral _
@@ -417,20 +469,25 @@ module IncludeResolver =
             | EVar (name, span) ->
                 EVar(rewriteValueName boundNames name, span)
             | EEvaluationType _ | EClosureSignature _ -> invalidOp "Includes resolve before type inference."
+            | ETypeApply (EFieldGet(EVar(root,_),typ,_), arguments, span)
+                when namespaces.ContainsKey root && not (boundNames.Contains root) ->
+                let ns,resolver = namespaces[root]
+                resolver.GenericMember ns typ (List.map (rewriteTypeRef (typeRef span)) arguments) ".ctor" supplied span
             | ETypeApply (target, arguments, span) ->
-                ETypeApply (rewriteExpr boundNames target, List.map (rewriteTypeRef aliases selfPrefix topLevelTypeNames) arguments, span)
+                ETypeApply (rewriteExpr boundNames target, List.map (rewriteTypeRef (typeRef span)) arguments, span)
             | ENameOf (name, span) ->
                 ENameOf(rewriteValueName boundNames name, span)
             | ETypeOf (name, span) ->
-                ETypeOf(rewriteTypeName aliases selfPrefix topLevelTypeNames name, span)
+                ETypeOf(typeName span name, span)
+            | ENamedArgument(name,value,span) -> ENamedArgument(name,rewriteExpr boundNames value,span)
             | EParen (inner, span) ->
-                EParen(rewriteExpr boundNames inner, span)
+                EParen(rewriteApplied supplied boundNames inner, span)
             | ELambda (param, body, span) ->
                 let rewrittenParam =
-                    { param with Annotation = param.Annotation |> Option.map (rewriteTypeRef aliases selfPrefix topLevelTypeNames) }
+                    { param with Default = Option.map (rewriteExpr Set.empty) param.Default; Annotation = param.Annotation |> Option.map (rewriteTypeRef (typeRef param.Span)) }
                 ELambda(rewrittenParam, rewriteExpr (Set.add param.Name boundNames) body, span)
             | EApply (fn, arg, span) ->
-                EApply(rewriteExpr boundNames fn, rewriteExpr boundNames arg, span)
+                EApply(rewriteApplied (arg::supplied) boundNames fn, rewriteExpr boundNames arg, span)
             | EIf (cond, thenExpr, elseExpr, span) ->
                 EIf(rewriteExpr boundNames cond, rewriteExpr boundNames thenExpr, rewriteExpr boundNames elseExpr, span)
             | ERaise (valueExpr, span) ->
@@ -447,7 +504,7 @@ module IncludeResolver =
                 EMatch(rewriteExpr boundNames scrutinee, rewrittenCases, span)
             | ELet (name, valueExpr, bodyExpr, isRec, returnAnnotation, arity, span) ->
                 let rewrittenReturnAnnotation =
-                    returnAnnotation |> Option.map (rewriteTypeRef aliases selfPrefix topLevelTypeNames)
+                    returnAnnotation |> Option.map (rewriteTypeRef (typeRef span))
                 if isRec then
                     let boundWithName = Set.add name boundNames
                     ELet(name, rewriteExpr boundWithName valueExpr, rewriteExpr boundWithName bodyExpr, true, rewrittenReturnAnnotation, arity, span)
@@ -466,9 +523,9 @@ module IncludeResolver =
                         let rewrittenArgs =
                             args
                             |> List.map (fun p ->
-                                { p with Annotation = p.Annotation |> Option.map (rewriteTypeRef aliases selfPrefix topLevelTypeNames) })
+                                { p with Default = Option.map (rewriteExpr Set.empty) p.Default; Annotation = p.Annotation |> Option.map (rewriteTypeRef (typeRef p.Span)) })
                         let rewrittenReturnAnnotation =
-                            returnAnnotation |> Option.map (rewriteTypeRef aliases selfPrefix topLevelTypeNames)
+                            returnAnnotation |> Option.map (rewriteTypeRef (typeRef span))
                         let boundWithArgs = rewrittenArgs |> List.fold (fun s p -> Set.add p.Name s) recursiveBound
                         name, rewrittenArgs, rewrittenReturnAnnotation, rewriteExpr boundWithArgs valueExpr, bindingSpan)
                 ELetRecGroup(rewrittenBindings, rewriteExpr recursiveBound body, span)
@@ -496,7 +553,24 @@ module IncludeResolver =
             | EFieldGet (target, fieldName, span) ->
                 // Resolve just the module member. Further dots may project fields
                 // whose visibility depends on the type of the imported value.
+                let rec enumLiteral parts = function
+                    | EFieldGet(parent,part,_) -> enumLiteral (part::parts) parent
+                    | EVar(root,_) when not parts.IsEmpty && namespaces.ContainsKey root && not (boundNames.Contains root) ->
+                        let ns,resolver = namespaces[root]
+                        resolver.EnumLiteral ns (String.concat "+" parts) fieldName span
+                    | _ -> None
+                let literal = if namespaces.IsEmpty then None else enumLiteral [] target
                 match target with
+                | _ when literal.IsSome -> ELiteral(literal.Value,span)
+                | ETypeApply(EFieldGet(EVar(root,_),typ,_),arguments,_) when namespaces.ContainsKey root && not (boundNames.Contains root) ->
+                    let ns,resolver = namespaces[root]
+                    resolver.GenericMember ns typ (List.map (rewriteTypeRef (typeRef span)) arguments) fieldName supplied span
+                | EFieldGet(EVar(root, _), typeName, _) when namespaces.ContainsKey root && not (boundNames.Contains root) ->
+                    let ns, resolver = namespaces[root]
+                    resolver.Member ns typeName fieldName supplied span
+                | EVar(root, _) when namespaces.ContainsKey root && not (boundNames.Contains root) ->
+                    let ns, resolver = namespaces[root]
+                    resolver.Member ns fieldName ".ctor" supplied span
                 | EVar(root, _) when aliases.ContainsKey root && not (boundNames.Contains root) ->
                     EVar(aliases[root] + "." + fieldName, span)
                 | EVar(root, _) when topLevelTypeNames.Contains root && not (boundNames.Contains root) ->
@@ -509,6 +583,7 @@ module IncludeResolver =
                 ECons(rewriteExpr boundNames head, rewriteExpr boundNames tail, span)
             | EAppend (left, right, span) ->
                 EAppend(rewriteExpr boundNames left, rewriteExpr boundNames right, span)
+            | EComplement (item,span) -> EComplement(rewriteExpr boundNames item,span)
             | EBinOp (op, left, right, span) ->
                 EBinOp(op, rewriteExpr boundNames left, rewriteExpr boundNames right, span)
             | ESome (valueExpr, span) ->
@@ -527,17 +602,17 @@ module IncludeResolver =
             | None -> name
 
         let rewriteParam (param: Param) =
-            { param with Annotation = param.Annotation |> Option.map (rewriteTypeRef aliases selfPrefix topLevelTypeNames) }
+            { param with Default = Option.map (rewriteExpr Set.empty) param.Default; Annotation = param.Annotation |> Option.map (rewriteTypeRef (typeRef param.Span)) }
 
         let rewriteTypeDef (def: TypeDef) =
             { def with
                 Name = qualifySelfName def.Name
                 Fields =
                     def.Fields
-                    |> List.map (fun (name, t) -> name, rewriteTypeRef aliases selfPrefix topLevelTypeNames t)
+                    |> List.map (fun (name, t) -> name, rewriteTypeRef (typeRef def.Span) t)
                 Cases =
                     def.Cases
-                    |> List.map (fun (name, payload) -> name, payload |> Option.map (rewriteTypeRef aliases selfPrefix topLevelTypeNames)) }
+                    |> List.map (fun (name, payload) -> name, payload |> Option.map (rewriteTypeRef (typeRef def.Span))) }
 
         let localConstructors =
             statements |> List.collect (unwrap >> function
@@ -570,7 +645,7 @@ module IncludeResolver =
                 let rewrittenName = qualifySelfName name
                 let rewrittenArgs = args |> List.map rewriteParam
                 let rewrittenReturnAnnotation =
-                    returnAnnotation |> Option.map (rewriteTypeRef aliases selfPrefix topLevelTypeNames)
+                    returnAnnotation |> Option.map (rewriteTypeRef (typeRef span))
                 let bound = rewrittenArgs |> List.fold (fun s p -> Set.add p.Name s) Set.empty
                 let bodyBound = if isRec then Set.add rewrittenName bound else bound
                 SLet(rewrittenName, rewrittenArgs, rewrittenReturnAnnotation, rewriteExpr bodyBound valueExpr, isRec, isExported, span)
@@ -585,15 +660,15 @@ module IncludeResolver =
                         let rewrittenName = qualifySelfName name
                         let rewrittenArgs = args |> List.map rewriteParam
                         let rewrittenReturnAnnotation =
-                            returnAnnotation |> Option.map (rewriteTypeRef aliases selfPrefix topLevelTypeNames)
+                            returnAnnotation |> Option.map (rewriteTypeRef (typeRef span))
                         let bound = rewrittenArgs |> List.fold (fun s p -> Set.add p.Name s) names
                         rewrittenName, rewrittenArgs, rewrittenReturnAnnotation, rewriteExpr bound valueExpr, bindingSpan)
                 SLetRecGroup(rewrittenBindings, isExported, span)
             | SBackendImport(name, signature, import, span) ->
-                SBackendImport(qualifySelfName name, rewriteTypeRef aliases selfPrefix topLevelTypeNames signature, import, span)
+                SBackendImport(qualifySelfName name, rewriteTypeRef (typeRef span) signature, import, span)
             | SExpr expr ->
                 SExpr (rewriteExpr Set.empty expr)
-            | SImport _ -> failwith "Unexpected unresolved import directive"
+            | SImport _ | SNuGetImport _ | SDotNetImport _ -> failwith "Unexpected unresolved import directive"
         statements |> List.map rewriteStatement
 
     // Flattening loses direct import edges. Retain them only on receiver
@@ -609,7 +684,56 @@ module IncludeResolver =
                 SAttributed(attrs @ List.ofSeq edges, inner, span)
             | other -> other)
 
+    let private splitImports (dotnet: (DotNetResolver * DotNetResolver option) option) (program: Program) =
+        let mutable seenCode = false
+        let imports = ResizeArray<string * string * Span>()
+        let localCode = ResizeArray<Stmt>()
+
+        let mutable namespaces = Map.empty
+        let mutable seenAliases = Set.empty
+        let checkAlias alias span =
+            if seenCode then
+                raise (ParseException { Message = "'import' directives must appear before code"; Span = span })
+            if not (isValidAliasName alias) then
+                raise (ParseException { Message = $"Invalid import alias '{alias}'"; Span = span })
+            if seenAliases.Contains alias then
+                raise (ParseException { Message = $"Duplicate import alias '{alias}'"; Span = span })
+            seenAliases <- seenAliases.Add alias
+        for stmt in program do
+            match stmt with
+            | SImport(alias, path, span) ->
+                checkAlias alias span
+                imports.Add(alias, path, span)
+            | SNuGetImport(alias, ns, span)
+            | SDotNetImport(alias, ns, span) ->
+                checkAlias alias span
+                let selected =
+                    match stmt with
+                    | SNuGetImport _ -> dotnet |> Option.bind snd
+                    | _ -> dotnet |> Option.map fst
+                match selected with
+                | None -> raise (ParseException { Message = "This host does not enable direct .NET imports."; Span = span })
+                | Some resolver ->
+                    resolver.Import ns span
+                    namespaces <- namespaces.Add(alias, (ns, resolver))
+            | _ ->
+                seenCode <- true
+                localCode.Add(stmt)
+        namespaces, imports, List.ofSeq localCode
+
+    /// A source-only host does not gain file access by enabling CLR imports.
+    let resolveClrImports resolver program =
+        let namespaces, imports, statements = splitImports (Some resolver) program
+        if imports.Count > 0 then
+            let _,_,span = imports[0]
+            raise (ParseException { Message = "File imports require a file-backed host."; Span = span })
+        if namespaces.IsEmpty then statements
+        else rewriteModuleScopedStatements namespaces None Map.empty statements
+
+    let resolveDotNetImports resolver program = resolveClrImports (resolver,None) program
+
     let private expandProgram
+        (dotnet: (DotNetResolver * DotNetResolver option) option)
         (sites: ResizeArray<string * Span>)
         (rootDirectoryWithSeparator: string)
         (fileSpan: string -> Span)
@@ -621,27 +745,10 @@ module IncludeResolver =
         (currentPrefix: string option)
         (program: Program)
         : Program =
-        let mutable seenCode = false
-        let imports = ResizeArray<string * string * Span>()
-        let localCode = ResizeArray<Stmt>()
-
-        for stmt in program do
-            match stmt with
-            | SImport(alias, importPath, span) ->
-                if seenCode then
-                    raise (ParseException { Message = "'import' directives must appear before code"; Span = span })
-                imports.Add(alias, importPath, span)
-            | _ ->
-                seenCode <- true
-                localCode.Add(stmt)
-
+        let namespaces, imports, localStatements = splitImports dotnet program
         let aliasMappings =
             imports
             |> Seq.fold (fun (acc: Map<string, string>) (alias, importPath, span) ->
-                if not (isValidAliasName alias) then
-                    raise (ParseException { Message = $"Invalid import alias '{alias}'"; Span = span })
-                if acc.ContainsKey(alias) then
-                    raise (ParseException { Message = $"Duplicate import alias '{alias}'"; Span = span })
                 let resolvedPath = resolveImportPath currentFile importPath rootDirectoryWithSeparator span
                 let fullPrefix = getOrCreatePrefix resolvedPath
                 acc |> Map.add alias fullPrefix) Map.empty
@@ -655,9 +762,8 @@ module IncludeResolver =
                 let childPrefix = aliasMappings[alias]
                 loadFileRef.Value stack false resolvedPath (Some childPrefix))
 
-        let localStatements = localCode |> Seq.toList
         let rewrittenLocalStatements =
-            rewriteModuleScopedStatements (if isMainFile then None else currentPrefix) aliasMappings localStatements
+            rewriteModuleScopedStatements namespaces (if isMainFile then None else currentPrefix) aliasMappings localStatements
 
         importedStatements @ rewrittenLocalStatements
 
@@ -687,9 +793,9 @@ module IncludeResolver =
                 |> List.head
             raise (ParseException { Message = "Embedded source does not support 'import'"; Span = importSpan })
         let prefix = tryGetSourceModulePrefix sourceName
-        expandProgram (ResizeArray()) dummyRoot fileSpan getOrCreatePrefix loadRef [] false sourceName prefix program
+        expandProgram None (ResizeArray()) dummyRoot fileSpan getOrCreatePrefix loadRef [] false sourceName prefix program
 
-    let parseProgramFromFile (rootDirectory: string) (entryFile: string) : Program =
+    let private parseFile dotnet (rootDirectory: string) (entryFile: string) : Program =
 #if FABLE_COMPILER
         let p = Span.posInFile entryFile 1 1
         raise (ParseException { Message = "File-backed imports are not supported in Fable builds; use resolver-backed source imports"; Span = Span.mk p p })
@@ -732,12 +838,16 @@ module IncludeResolver =
                 let source = File.ReadAllText(sandboxedPath)
                 let program = Parser.parseProgramWithSourceName (Some sandboxedPath) source
                 let loadRef = ref loadFile
-                expandProgram sites rootDirectoryWithSeparator fileSpan getOrCreatePrefix loadRef (sandboxedPath :: stack) isMainFile sandboxedPath prefix program
+                expandProgram dotnet sites rootDirectoryWithSeparator fileSpan getOrCreatePrefix loadRef (sandboxedPath :: stack) isMainFile sandboxedPath prefix program
 
         loadFile [] true entryFile None |> attachImportSites sites
 #endif
 
-    let private parseProgramFromSourceWithIncludesCore
+    let parseProgramFromFile root entry = parseFile None root entry
+    let parseFileWithClr resolver root entry = parseFile (Some resolver) root entry
+    let parseFileWithDotNet resolver root entry = parseFileWithClr (resolver,None) root entry
+
+    let private parseProgramFromSourceWithIncludesCore dotnet
         (parseSource: string option -> string -> Program)
         (rootDirectory: string)
         (entryFile: string)
@@ -803,13 +913,13 @@ module IncludeResolver =
 #endif
                 let program = parseSource (Some sandboxedPath) source
                 let loadRef = ref loadFile
-                expandProgram sites rootDirectoryWithSeparator fileSpan getOrCreatePrefix loadRef (sandboxedPath :: stack) isMainFile sandboxedPath prefix program
+                expandProgram dotnet sites rootDirectoryWithSeparator fileSpan getOrCreatePrefix loadRef (sandboxedPath :: stack) isMainFile sandboxedPath prefix program
 
         let program = loadFile [] true entrySandboxedPath None |> attachImportSites sites
         program, (pathPrefixes |> Seq.map (fun pair -> pair.Key,pair.Value) |> Map.ofSeq)
 
     let parseProgramFromSourceWithIncludes (rootDirectory: string) (entryFile: string) (entrySource: string) : Program =
-        parseProgramFromSourceWithIncludesCore Parser.parseProgramWithSourceName rootDirectory entryFile entrySource None |> fst
+        parseProgramFromSourceWithIncludesCore None Parser.parseProgramWithSourceName rootDirectory entryFile entrySource None |> fst
 
     let parseProgramFromSourceWithIncludesResolver
         (rootDirectory: string)
@@ -817,11 +927,11 @@ module IncludeResolver =
         (entrySource: string)
         (resolveImportedSource: string -> string option)
         : Program =
-        parseProgramFromSourceWithIncludesCore Parser.parseProgramWithSourceName rootDirectory entryFile entrySource (Some resolveImportedSource) |> fst
+        parseProgramFromSourceWithIncludesCore None Parser.parseProgramWithSourceName rootDirectory entryFile entrySource (Some resolveImportedSource) |> fst
 
     /// Includes source-module identities for tools which need to display original aliases.
     let parseProgramFromSourceWithIncludesResolverAndMetadata rootDirectory entryFile entrySource resolveImportedSource =
-        parseProgramFromSourceWithIncludesCore Parser.parseProgramWithSourceName rootDirectory entryFile entrySource (Some resolveImportedSource)
+        parseProgramFromSourceWithIncludesCore None Parser.parseProgramWithSourceName rootDirectory entryFile entrySource (Some resolveImportedSource)
 
     let parseProgramFromSourceWithIncludesAndRecordFieldLabels rootDirectory entryFile entrySource =
         let labels = ResizeArray<Span * Token list>()
@@ -829,5 +939,16 @@ module IncludeResolver =
             let program, fields = Parser.parseProgramWithRecordFieldLabels sourceName source
             labels.AddRange(Map.toSeq fields)
             program
-        let program, _ = parseProgramFromSourceWithIncludesCore parse rootDirectory entryFile entrySource None
+        let program, _ = parseProgramFromSourceWithIncludesCore None parse rootDirectory entryFile entrySource None
         program, Map.ofSeq labels
+
+    /// Resolve a source snapshot and its overlays using the same scoped imports as a file.
+    let parseDocumentWithClr resolver root entry source resolveImportedSource =
+        let labels = ResizeArray<Span * Token list>()
+        let parse name text =
+            let program, fields = Parser.parseProgramWithRecordFieldLabels name text
+            labels.AddRange(Map.toSeq fields)
+            program
+        let program, prefixes =
+            parseProgramFromSourceWithIncludesCore (Some resolver) parse root entry source (Some resolveImportedSource)
+        program, Map.ofSeq labels, prefixes

@@ -25,6 +25,8 @@ type LirValue =
     | VExternal of string * int * LirValue list
     | VTypeToken of Type
     | VRuntimeContext
+    | VPending of TaskHandle
+    | VNative of HostTypeDescriptor * obj
     | VTargetImport of string * string * int * LirValue list
     | VClosure of Lir.SymbolId * string * Lir.Expression * Map<Lir.SymbolId, LirValue> ref
 
@@ -57,11 +59,15 @@ module LirInterpreter =
     let private currentHostExternals = AsyncLocal<Map<string, HostExternal>>()
     let private currentTypeDefinitions = AsyncLocal<Map<string, Type>>()
     let private constantValue = function
+        | Lir.Enum e ->
+            VNative({ Name = e.TypeName; Fields = Map.empty; HostManaged = true; TypeParameters = [] },e)
         | Lir.Unit -> VUnit | Lir.Int value -> VInt value | Lir.Float value -> VFloat value
         | Lir.Bool value -> VBool value | Lir.String value -> VString value
 
     let rec private equal left right =
         match left, right with
+        | VNative(_,(:? EnumValue as a)), VNative(_,(:? EnumValue as b)) -> a.TypeName = b.TypeName && a.Bits = b.Bits
+        | VNative _, VNative _ -> invalidOp "CLR objects do not support structural equality."
         | VUnit, VUnit -> true
         | VBounded(r,a), VBounded(s,b) -> r = s && a = b
         | VInt a, VInt b -> a = b
@@ -102,6 +108,9 @@ module LirInterpreter =
         | VExternal _ -> "<external>"
         | VTypeToken value -> $"<type {Types.typeToString value}>"
         | VRuntimeContext -> "<runtime-context>"
+        | VPending _ -> "<task>"
+        | VNative(_,(:? EnumValue as e)) -> string e
+        | VNative(d,_) -> $"<{Types.displayName d.Name}>"
         | VTargetImport _ -> "<target-import>"
 
     let private fail code span message =
@@ -121,6 +130,23 @@ module LirInterpreter =
 
     exception private SupportCallbackFailure of CompilerDiagnostic
 
+    let private toLanguageMap convert entries =
+        Value.VMap(entries |> List.map (fun (key,value) ->
+            let key =
+                match key with
+                | VString x -> MKString x | VInt x -> MKInt x | VBounded(r,x) -> MKBounded(r,x) | VBool x -> MKBool x
+                | VUnion(t,c,None) -> MKUnionCase(t,c)
+                | _ -> invalidOp "Unsupported map key."
+            key,convert value) |> Map.ofList)
+
+    let private fromLanguageMap convert entries =
+        VMap(entries |> Map.toList |> List.map (fun (key,value) ->
+            let key =
+                match key with
+                | MKString x -> VString x | MKInt x -> VInt x | MKBounded(r,x) -> VBounded(r,x) | MKBool x -> VBool x
+                | MKUnionCase(t,c) -> VUnion(t,c,None)
+            key,convert value))
+
     // Adapt only values at the boundary; library callback execution remains owned by LIR.
     let private invokeSupport apply span name arguments =
         let functions = System.Collections.Generic.Dictionary<ExternalFunction,LirValue>(HashIdentity.Reference)
@@ -133,13 +159,8 @@ module LirInterpreter =
             | VOption value -> Value.VOption(Option.map toLanguage value)
             | VUnion(t,c,p) -> Value.VUnionCase(t,c,Option.map toLanguage p)
             | VTypeToken t -> Value.VTypeToken t
-            | VMap entries ->
-                Value.VMap(entries |> List.map (fun (key,value) ->
-                    let key = match key with
-                              | VString x -> MKString x | VInt x -> MKInt x | VBounded(r,x) -> MKBounded(r,x) | VBool x -> MKBool x
-                              | VUnion(t,c,None) -> MKUnionCase(t,c)
-                              | _ -> invalidOp "Unsupported map key."
-                    key,toLanguage value) |> Map.ofList)
+            | VPending handle -> Value.VTask handle
+            | VMap entries -> toLanguageMap toLanguage entries
             | value ->
                 let callback : ExternalFunction =
                     { RequiredPermissions = FScript.Language.HostPermissions.None; Name = "<lir callback>"; Arity = 1; Scheme = Forall([],TFun(TUnit,TUnit))
@@ -159,10 +180,8 @@ module LirInterpreter =
             | Value.VOption value -> VOption(Option.map fromLanguage value)
             | Value.VUnionCase(t,c,p) -> VUnion(t,c,Option.map fromLanguage p)
             | Value.VTypeToken t -> VTypeToken t
-            | Value.VMap entries ->
-                VMap(entries |> Map.toList |> List.map (fun (key,value) ->
-                    let key = match key with MKString x -> VString x | MKInt x -> VInt x | MKBounded(r,x) -> VBounded(r,x) | MKBool x -> VBool x | MKUnionCase(t,c) -> VUnion(t,c,None)
-                    key,fromLanguage value))
+            | Value.VTask handle -> VPending handle
+            | Value.VMap entries -> fromLanguageMap fromLanguage entries
             | Value.VExternal(callback,[]) when functions.ContainsKey callback -> functions[callback]
             | _ -> invalidOp "Unsupported library result."
         let rec context () : ExternalCallContext =
@@ -220,7 +239,10 @@ module LirInterpreter =
             match System.Console.ReadLine() with
             | null -> Ok(VOption None)
             | value -> Ok(VOption(Some(VString value)))
-        | "Console.writeLine", [ VString value ] -> currentOutput.Value.Add(value); Ok VUnit
+        | "Console.writeLine", [ VString value ] ->
+            let output = currentOutput.Value
+            lock output (fun () -> output.Add(value))
+            Ok VUnit
         | "Fs.readText", [ VString path ] ->
             try Ok(VOption(Some(VString(System.IO.File.ReadAllText(path)))))
             with _ -> Ok(VOption None)
@@ -331,6 +353,7 @@ module LirInterpreter =
     let rec private matchPlan (plan: Lir.PatternPlan) value =
         let rec matchesType expected item =
             match expected, item with
+            | TTask _, VPending _ -> true
             | TBounded r, VBounded(s,n) -> r = s && r.Contains n
             | TUnit, VUnit | TInt, VInt _ | TFloat, VFloat _ | TBool, VBool _ | TString, VString _ | TTypeToken, VTypeToken _ -> true
             | TApplied _, _ ->
@@ -496,6 +519,11 @@ module LirInterpreter =
                     evaluate environment right
                     |> Result.bind (function VBool value -> Ok(VBool value) | _ -> fail "FSI3006" expression.Span "Primitive operands do not match their LIR operation.")
                 | _ -> fail "FSI3006" expression.Span "Primitive operands do not match their LIR operation.")
+        | Lir.Operation(Lir.Complement,[operand]) ->
+            evaluate environment operand |> Result.bind (function
+                | VInt n -> Ok(VInt(~~~n))
+                | VNative(d,(:? EnumValue as e)) when Types.isFlagsName d.Name -> Ok(VNative(d,e.Complement()))
+                | _ -> fail "FSI3006" expression.Span "Expected a bitwise operand.")
         | Lir.Operation(op, [leftExpr;rightExpr]) ->
             match evaluate environment leftExpr with
             | Error errors -> Error errors
@@ -529,7 +557,17 @@ module LirInterpreter =
                     | (Lir.FloatDivide | Lir.NumericDivide), VFloat a, VFloat b -> Ok(VFloat(a / b))
                     | Lir.IntRemainder, VInt _, VInt 0L -> fail "FSI3005" expression.Span "Division by zero."
                     | Lir.IntRemainder, VInt a, VInt b -> Ok(VInt(a % b))
-                    | Lir.StructuralEqual, a, b -> Ok(VBool(equal a b))
+                    | Lir.Bitwise op, VInt a, VInt b -> Ok(VInt(op.Apply(a,b)))
+                    | Lir.Bitwise op, VNative(d,(:? EnumValue as a)), VNative(_,(:? EnumValue as b))
+                        when a.TypeName = b.TypeName && Types.isFlagsName a.TypeName ->
+                        Ok(VNative(d,{ a with Bits = op.Apply(a.Bits,b.Bits) }))
+                    | Lir.Flags op, VNative(_,(:? EnumValue as a)), VNative(_,(:? EnumValue as b)) ->
+                        match op.Apply(a,b) with
+                        | Choice1Of2 value -> Ok(constantValue (Lir.Enum value))
+                        | Choice2Of2 value -> Ok(VBool value)
+                    | Lir.StructuralEqual, a, b ->
+                        try Ok(VBool(equal a b))
+                        with :? System.InvalidOperationException as ex -> fail "FSI3022" expression.Span ex.Message
                     | Lir.NumericLessThan, VInt a, VInt b -> Ok(VBool(a < b))
                     | Lir.NumericLessThan, VFloat a, VFloat b -> Ok(VBool(a < b))
                     | Lir.NumericGreaterThan, VInt a, VInt b -> Ok(VBool(a > b))
@@ -835,7 +873,7 @@ module LirInterpreter =
             evaluate environment item
             |> Result.bind (fun value -> evaluateInterpolation environment rest |> Result.map (fun values -> formatValue value :: values))
 
-    let private loadValidated (context: InterpreterContext) (hostExternals: HostExternal list) (program: Lir.Program) =
+    let private loadValidated join (context: InterpreterContext) (hostExternals: HostExternal list) (program: Lir.Program) =
         let output = ResizeArray<string>()
         currentExitCode.Value <- ref 0
         currentOutput.Value <- output
@@ -872,6 +910,7 @@ module LirInterpreter =
                     initialize remainder
         initialize program.Declarations
         let finish value =
+            join ()
             let exports =
                 program.Declarations
                 |> List.choose (fun declaration ->
@@ -891,7 +930,7 @@ module LirInterpreter =
         | None, Some entry -> evaluate (Root environment.Value) entry |> Result.map finish
         | None, None -> Ok(finish VUnit)
 
-    let load
+    let private loadCore join
         (context: InterpreterContext)
         (hostExternals: HostExternal list)
         (program: Lir.Program)
@@ -909,8 +948,10 @@ module LirInterpreter =
         | Error diagnostics -> Error diagnostics.Head
         | Ok validated ->
             let previous=currentExitCode.Value
-            try loadValidated context hostExternals validated
+            try loadValidated join context hostExternals validated
             finally currentExitCode.Value <- previous
+
+    let load context hostExternals program = loadCore ignore context hostExternals program
 
     let private invokeCore (loaded: LoadedProgram) (exportName: string) (arguments: LirValue list) : Result<ExecutionResult, CompilerDiagnostic> =
         let output = ResizeArray<string>()
@@ -951,3 +992,96 @@ module LirInterpreter =
 
     let execute (context: InterpreterContext) (program: Lir.Program) : Result<ExecutionResult, CompilerDiagnostic> =
         executeWithHostExternals context [] program
+
+    /// Executable IR is data, never authority to load an arbitrary CLR method.
+    /// The caller supplies the same trusted descriptors used during inference.
+    let executeWithDotNetImports context permissions (bindings: (ExternalFunction * System.Reflection.MethodBase) list) (program: Lir.Program) =
+        let rec toScript = function
+            | VUnit -> Value.VUnit
+            | VInt n -> Value.VInt n
+            | VBool b -> Value.VBool b
+            | VFloat x -> Value.VFloat x
+            | VString s -> Value.VString s
+            | VPending handle -> Value.VTask handle
+            | VBounded(r,n) -> Value.VBounded(r,n)
+            | VRecord fields -> Value.VRecord(Map.map (fun _ -> toScript) fields)
+            | VUnion(t,c,v) -> Value.VUnionCase(t,c,Option.map toScript v)
+            | VTypeToken t -> Value.VTypeToken t
+            | VNative(d,v) -> Value.VHostManaged { Descriptor = d; Fields = Map.empty; Payload = v }
+            | VTuple items -> Value.VTuple(List.map toScript items)
+            | VOption v -> Value.VOption(Option.map toScript v)
+            | VList values -> Value.VList(List.map toScript values)
+            | VMap entries -> toLanguageMap toScript entries
+            | _ -> invalidArg "value" "Unsupported .NET argument."
+        let rec fromScript = function
+            | Value.VUnit -> VUnit
+            | Value.VInt n -> VInt n
+            | Value.VBool b -> VBool b
+            | Value.VFloat x -> VFloat x
+            | Value.VString s -> VString s
+            | Value.VTask handle -> VPending handle
+            | Value.VBounded(r,n) -> VBounded(r,n)
+            | Value.VRecord fields -> VRecord(Map.map (fun _ -> fromScript) fields)
+            | Value.VUnionCase(t,c,v) -> VUnion(t,c,Option.map fromScript v)
+            | Value.VTypeToken t -> VTypeToken t
+            | Value.VHostManaged v -> VNative(v.Descriptor,v.Payload)
+            | Value.VTuple items -> VTuple(List.map fromScript items)
+            | Value.VOption v -> VOption(Option.map fromScript v)
+            | Value.VList values -> VList(List.map fromScript values)
+            | Value.VMap entries -> fromLanguageMap fromScript entries
+            | _ -> invalidArg "value" "Unsupported .NET result."
+        // Preserve the actual signature so host validation also applies to
+        // callbacks. Each curried application still runs in the LIR evaluator.
+        let adapt span signature value =
+            match signature with
+            | TFun _ ->
+                let invoke _ args =
+                    let apply fn arg =
+                        match applyValue span fn (fromScript arg) with
+                        | Ok result -> result
+                        | Error error -> raise (EvalException { Span = defaultArg error.Span span; Message = error.Message })
+                    List.fold apply value args |> toScript
+                Value.VExternal({ Name = "<.NET callback>"; RequiredPermissions = HostPermissions.None
+                                  Arity = arityFromType signature; Scheme = Forall([],signature); Impl = invoke },[])
+            | _ -> toScript value
+        let rec inputs = function TFun(t,rest) -> t :: inputs rest | _ -> []
+        let definitions = program.Types |> List.map (fun t -> t.Name,t.Definition) |> Map.ofList
+        let supplied = bindings |> List.map (fun (fn, method) -> fn.Name, (fn, method)) |> Map.ofList
+        let mutable foreground = None
+        let run invokeScoped join =
+            let externals = ResizeArray<HostExternal>()
+            let add span signature (fn: ExternalFunction) =
+                let types = inputs signature
+                let invoke (arguments: LirValue list) =
+                    if arguments.Length <> types.Length then Error $"Invalid arity for '{fn.Name}'."
+                    else
+                        try
+                            let args = List.map2 (adapt span) types arguments
+                            Ok(fromScript (invokeScoped span fn args))
+                        // Let the evaluator deduplicate a task failure rethrown at await.
+                        with :? System.ArgumentException as ex -> Error ex.Message
+                externals.Add { Name = fn.Name; Invoke = invoke }
+            let bind (declaration: Lir.Declaration) =
+                match declaration.Value.Node, supplied.TryFind declaration.Name with
+                | Lir.TargetImport(path, memberName), Some(fn, method)
+                    when method.Name = memberName && ClrBindings.directMethodLink method = path
+                         && fn.Scheme = Forall([], declaration.Value.Type) ->
+                    add declaration.Span declaration.Value.Type { fn with RequiredPermissions = fn.RequiredPermissions ||| HostPermissions.Native }
+                    { declaration with Value = { declaration.Value with Node = Lir.HostExternal(fn.Name, fn.Arity) } }
+                | _ -> declaration
+            let linked = { program with Declarations = List.map bind program.Declarations }
+            for fn in TaskFunctions.all do
+                let (Forall(_,signature)) = fn.Scheme
+                add (Span.mk (Span.pos 0 0) (Span.pos 0 0)) signature fn
+            match loadCore join context (List.ofSeq externals) linked with
+            | Ok result -> Ok { Value = result.Value; Stdout = result.Stdout; ExitCode = result.ExitCode }
+            | Error diagnostic ->
+                foreground <- Some diagnostic
+                Error diagnostic
+        try Eval.withExternalScope permissions definitions run
+        with EvalException error ->
+            // The evaluator joins outstanding operations even when LIR returned
+            // an error. Preserve that diagnostic alongside independent failures.
+            match foreground with
+            | Some diagnostic -> Error { diagnostic with Message = diagnostic.Message + "\n" + error.Message }
+            | None -> fail "FSI3021" error.Span error.Message

@@ -32,13 +32,6 @@ module ScriptHost =
         | VUnionCtor _ -> true
         | _ -> false
 
-    let private declaredExportedNames (program: TypeInfer.TypedProgram) =
-        program
-        |> List.collect (function
-            | TypeInfer.TSLet(name, _, _, _, isExported, _) when isExported -> [ name ]
-            | TypeInfer.TSLetRecGroup(bindings, isExported, _) when isExported -> bindings |> List.map (fun (name, _, _, _) -> name)
-            | _ -> [])
-
     let private collectFunctionSignatures (program: TypeInfer.TypedProgram) : Map<string, FunctionSignature> =
         let rec flatten t =
             match t with
@@ -47,11 +40,7 @@ module ScriptHost =
                 argument :: rest, final
             | other -> [], other
         let declared = ExportSignatures.fromTypedProgram program
-        program
-        |> List.collect (function
-            | TypeInfer.TSLet(name, _, t, _, true, _) -> [name, t]
-            | TypeInfer.TSLetRecGroup(bindings, true, _) -> bindings |> List.map (fun (name, _, t, _) -> name, t)
-            | _ -> [])
+        ExportSignatures.declaredBindings program
         |> List.choose (fun (name, t) ->
             let parameters, result = flatten t
             if parameters.IsEmpty then None
@@ -66,7 +55,7 @@ module ScriptHost =
     let private loadTypedProgram (registration: ExtensionRegistration) exports (typed: TypeInfer.TypedProgram) : LoadedScript =
         let state = Eval.evalProgramWithRegistrationState registration typed
         let exportedNames =
-            declaredExportedNames typed
+            ExportSignatures.declaredBindings typed |> List.map fst
             |> List.distinct
             |> List.sort
 
@@ -149,6 +138,29 @@ module ScriptHost =
         if program |> List.exists (function SImport _ -> true | _ -> false) then
             raise (HostCommon.evalError "'import' is only supported when loading scripts from files")
         loadProgram registration program
+
+    /// Resolve framework and NuGet imports in source using the trusted host environment.
+    let loadSourceWithEnvironment (environment: LoadedEnvironment) source =
+        let prepared = DotNetImports.prepareSourceWithLibraries environment.Libraries (HostInterop.permitted environment.Registration) [] source
+        loadProgram prepared.Registration prepared.Program
+
+    /// Resolve file, framework and NuGet imports using the trusted host environment.
+    let loadFileWithEnvironment (environment: LoadedEnvironment) path =
+        let fullPath = Path.GetFullPath path
+        let root = Path.GetDirectoryName fullPath |> Option.ofObj |> Option.defaultValue (Directory.GetCurrentDirectory())
+        let prepared = DotNetImports.prepareFileWithLibraries environment.Libraries id (HostInterop.permitted environment.Registration) [] root fullPath
+        loadProgram prepared.Registration prepared.Program
+
+    /// Enable framework imports for a trusted host. Native permission is still required.
+    let loadSourceWithDotNetImports registration source =
+        let prepared = DotNetImports.prepareSource (HostInterop.permitted registration) [] source
+        loadProgram prepared.Registration prepared.Program
+
+    let loadFileWithDotNetImports registration path =
+        let fullPath = Path.GetFullPath path
+        let root = Path.GetDirectoryName fullPath |> Option.ofObj |> Option.defaultValue (Directory.GetCurrentDirectory())
+        let prepared = DotNetImports.prepareFile (HostInterop.permitted registration) [] root fullPath
+        loadProgram prepared.Registration prepared.Program
 
     let loadFileWithRegistration (registration: ExtensionRegistration) (path: string) : LoadedScript =
         let fullPath = Path.GetFullPath(path)

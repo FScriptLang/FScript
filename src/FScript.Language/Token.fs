@@ -29,6 +29,7 @@ type TokenKind =
     | For
     | In
     | Arrow
+    | FatArrow
     | Equals
     | Bar
     | LParen
@@ -62,6 +63,7 @@ type TokenKind =
     | Greater
     | LessEqual
     | GreaterEqual
+    | BitAnd | BitOr | BitXor | Tilde
     | AndAnd
     | OrOr
     | PipeForward

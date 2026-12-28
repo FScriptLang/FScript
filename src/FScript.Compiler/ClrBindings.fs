@@ -21,7 +21,11 @@ type ClrMethodLink =
       [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)>]
       GenericArity: int
       [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)>]
-      SchedulesWorker: bool }
+      GenericArguments: string array | null
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)>]
+      SchedulesWorker: bool
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)>]
+      DirectImport: bool }
 
 module ClrBindings =
     /// Keep only explicitly supplied dependencies referenced by the emitted PE and their
@@ -93,15 +97,26 @@ module ClrBindings =
     let private typeName (value: System.Type) =
         match value.AssemblyQualifiedName with null -> invalidArg "value" "CLR types must have assembly-qualified names." | name -> name
 
-    let private describeMethod schedulesWorker (method: MethodBase) =
+    let private describeMethod direct schedulesWorker (method: MethodBase) =
         let declaring = method.DeclaringType |> nonNull
         let generic = method.IsGenericMethodDefinition
         if not method.IsPublic || not declaring.IsVisible || declaring.ContainsGenericParameters
-           || (method.ContainsGenericParameters && not generic) || (generic && not method.IsStatic) then
+           || (method.ContainsGenericParameters && not generic) || (generic && not direct && not method.IsStatic) then
             invalidArg "method" "Compiled FFI requires a public closed member or a public static generic method on a public closed CLR type."
-        let parameters = method.GetParameters() |> Array.map _.ParameterType
-        if parameters |> Array.exists (fun parameter -> parameter.IsByRef || parameter.IsPointer) then
-            invalidArg "method" "Compiled FFI does not accept by-reference or pointer parameters."
+        let metadata = method.GetParameters()
+        let parameters = metadata |> Array.map _.ParameterType
+        let unsupported (t: System.Type) = t.IsPointer || t.IsFunctionPointer || t.IsByRefLike
+        for p in metadata do
+            let t = p.ParameterType
+            if t.IsByRef then
+                if not direct || method.IsConstructor || not p.IsOut || p.IsIn || unsupported (t.GetElementType() |> nonNull) then
+                    invalidArg "method" "Only direct .NET methods support pure out parameters."
+            elif t.IsPointer || (direct && unsupported t) then
+                invalidArg "method" "Unsupported CLR pointer or byref-like parameter."
+        match method with
+        | :? MethodInfo as m when direct && (m.ReturnType.IsByRef || unsupported m.ReturnType) ->
+            invalidArg "method" "Direct .NET imports cannot return references or pointers."
+        | _ -> ()
         if schedulesWorker && (not method.IsStatic || parameters |> Array.tryLast <> Some typeof<Action<Action>>) then
             invalidArg "method" "A compiled worker binding requires a static method with a final Action<Action> parameter."
         { DeclaringType = typeName declaring
@@ -110,12 +125,26 @@ module ClrBindings =
           IsStatic = method.IsStatic
           IsConstructor = method.IsConstructor
           Inline = false
+          GenericArguments = null
           GenericArity = if generic then method.GetGenericArguments().Length else 0
-          SchedulesWorker = schedulesWorker }
+          SchedulesWorker = schedulesWorker
+          DirectImport = direct }
 
     let private serializeMethod link = "clr:" + JsonSerializer.Serialize<ClrMethodLink>(link)
 
-    let methodLink method = describeMethod false method |> serializeMethod
+    let methodLink method = describeMethod false false method |> serializeMethod
+
+    let directMethodLink (method: MethodBase) =
+        match method with
+        | :? MethodInfo as m when m.IsGenericMethod && not m.ContainsGenericParameters ->
+            let definition = describeMethod true false (m.GetGenericMethodDefinition())
+            // The synthetic default struct constructor already records its type
+            // in the result. Preserve its existing serialized identity.
+            if m.DeclaringType = typeof<Activator> && m.Name = "CreateInstance" then serializeMethod definition
+            else
+                let arguments = m.GetGenericArguments() |> Array.map typeName
+                { definition with GenericArguments = arguments } |> serializeMethod
+        | _ -> describeMethod true false method |> serializeMethod
 
     let tryMethodLink (path: string) : ClrMethodLink option =
         if path.StartsWith("clr:{", StringComparison.Ordinal) then
@@ -129,7 +158,7 @@ module ClrBindings =
     /// Bind an existing host-external declaration to an exact CLR overload.
     /// Instance methods take their receiver as the first curried FScript argument.
     let private bindMethodWithScheduler schedulesWorker name (method: MethodBase) (program: Lir.Program) =
-        let link = describeMethod schedulesWorker method |> serializeMethod
+        let link = describeMethod false schedulesWorker method |> serializeMethod
         let mutable found = false
         let declarations = program.Declarations |> List.map (fun declaration ->
             if declaration.Name = name then
@@ -190,6 +219,23 @@ module ClrBindings =
             { program with
                 Types = program.Types |> List.map (fun item -> if item.Name = name then { item with Import = Some imported } else item)
                 ImportedRecords = imported :: (program.ImportedRecords |> List.filter (fun item -> item.Name <> name)) }
+
+    /// Bind only reachable declarations. Each occurrence has its own overload.
+    let bindDotNetImports nativeTypes (bindings: (string * MethodBase) list) (program: Lir.Program) =
+        let program =
+            nativeTypes |> List.fold (fun (lir: Lir.Program) (name,t) ->
+                if lir.Types |> List.exists (fun d -> d.Name = name) then bindType name t lir else lir) program
+        if bindings.IsEmpty then program
+        else
+            let methods = Map.ofList bindings
+            let bind (declaration: Lir.Declaration) =
+                match declaration.Value.Node with
+                | Lir.HostExternal(name, _) when methods.ContainsKey name ->
+                    let method = methods[name]
+                    let node = Lir.TargetImport(directMethodLink method, method.Name)
+                    { declaration with Value = { declaration.Value with Node = node } }
+                | _ -> declaration
+            { program with Declarations = List.map bind program.Declarations }
 
     /// Remove unused declared/imported types before resolving target-specific metadata.
     let pruneUnusedTypes (program: Lir.Program) =

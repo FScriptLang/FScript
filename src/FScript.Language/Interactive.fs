@@ -75,6 +75,9 @@ module Interactive =
             retainedRev |> List.exists (function
                 | SAttributed(attrs, _, _) -> attrs |> List.exists (fun a -> a.Name = Ast.receiverAttribute)
                 | _ -> false)
+        // Named calls need the declaration labels retained by the source tree.
+        let hasCallSyntax = Ast.usesCallSyntax program || Ast.usesCallSyntax session.RetainedProgramRev
+        let previousCount () = session.RetainedProgramRev |> List.rev |> CallArguments.lower |> List.length
         let containsTypeDeclaration =
             program
             |> List.exists (function
@@ -100,7 +103,7 @@ module Interactive =
             let candidate = (session.RetainedProgramRev |> List.rev) @ program
             let typed = TypeInfer.inferProgramWithRegistration session.Registration candidate
             let state = Eval.evalProgramWithRegistrationState session.Registration typed
-            let submittedTyped = typed |> List.skip session.RetainedProgramRev.Length
+            let submittedTyped = typed |> List.skip (previousCount())
             let retained = retainedRev |> List.rev
             let nextSession =
                 { session with
@@ -112,12 +115,12 @@ module Interactive =
               TypedProgram = submittedTyped
               State = state
               RetainedCount = retainedCount }
-        | Some previousState when hasMembers ->
+        | Some previousState when hasMembers || hasCallSyntax ->
             // Reconstruct source-order visibility and stable implementation IDs.
             // Evaluate only new statements so existing closures keep their state.
             let candidate = List.rev session.RetainedProgramRev @ program
             let typed = TypeInfer.inferProgramWithRegistration session.Registration candidate
-            let submitted = List.skip session.RetainedProgramRev.Length typed
+            let submitted = List.skip (previousCount()) typed
             let state = Eval.evalProgramFromState previousState submitted
             { Session = { session with RetainedProgramRev = retainedRev; EvaluationState = Some state }
               TypedProgram = submitted

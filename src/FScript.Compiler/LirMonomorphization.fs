@@ -429,6 +429,13 @@ module LirMonomorphization =
                         | Some bindings when bindings |> List.exists (fun (boundType, _) -> boundType = applied) -> applied
                         | Some [ (capturedType, _) ] -> capturedType
                         | _ -> applied
+                    // Nested structural annotations leave a shape on each intermediate
+                    // projection. Use the specialized receiver's actual field layout.
+                    | Lir.FieldGet(target, name) when NativeSpecialization.containsVariable applied ->
+                        match resolveType (resolvedType target) with
+                        | TRecord fields | THostManaged(_,fields) ->
+                            Map.tryFind (RecordField.storageKey fields name) fields |> Option.defaultValue applied
+                        | _ -> applied
                     // An observer such as List.length has a closed result even
                     // when its input is a generic pipeline. Recover the producer
                     // result from its own signature and the concrete argument.
@@ -532,7 +539,10 @@ module LirMonomorphization =
                     | Lir.Cons(head, tail) -> Lir.Cons(recurse head, recurse tail)
                     | Lir.Append(left, right) -> Lir.Append(recurse left, recurse right)
                     | Lir.Let(id, name, recursive, binding, body) ->
-                        let inferredType = NativeSpecialization.apply effectiveSubstitution binding.Type
+                        let inferredType =
+                            match binding.Node, binding.Type with
+                            | Lir.FieldGet _, TRecordShape _ -> resolvedType binding
+                            | _ -> NativeSpecialization.apply effectiveSubstitution binding.Type
                         let bindingType = opaqueRepresentation inferredType
                         if NativeSpecialization.containsVariable bindingType then
                             let uses = collectLoads id effectiveSubstitution body

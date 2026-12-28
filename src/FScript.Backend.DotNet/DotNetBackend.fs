@@ -21,6 +21,7 @@ module DotNetBackend =
             if String.IsNullOrWhiteSpace options.AssemblyName || options.AssemblyName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || options.AssemblyName.Contains('/') || options.AssemblyName.Contains('\\') then
                 Error [diagnostic "FSN7001" "AssemblyName must be a nonempty file name without path separators."]
             else
+                use scope = CSharpBackend.referenceScope options.References program
                 let csharpOptions: CSharpOptions = { Namespace=options.Namespace; ClassName=options.ClassName; References=options.References }
                 match CSharpBackend.generateForAssembly printResult DotNetOptimization.optimize csharpOptions program with
                 | Error diagnostics -> Error diagnostics
@@ -32,8 +33,11 @@ module DotNetBackend =
                         | :? string as paths -> paths.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries) |> Array.toList
                         | _ -> [typeof<obj>.Assembly.Location; typeof<Console>.Assembly.Location]
                     let references =
-                        platformReferences @ [typeof<Microsoft.FSharp.Core.Unit>.Assembly.Location] @ options.References
-                        |> List.distinct |> List.sort
+                        // TRUSTED_PLATFORM_ASSEMBLIES also contains the CLI's private
+                        // dependencies. Explicit references win for the same assembly.
+                        options.References @ [typeof<Microsoft.FSharp.Core.Unit>.Assembly.Location] @ platformReferences
+                        |> List.distinctBy (fun path -> Path.GetFileName(path).ToUpperInvariant())
+                        |> List.sort
                         |> List.map (fun path -> MetadataReference.CreateFromFile(Path.GetFullPath path) :> MetadataReference)
                     let kind = match options.OutputKind with Library -> OutputKind.DynamicallyLinkedLibrary | ConsoleApplication -> OutputKind.ConsoleApplication
                     let compilationOptions = CSharpCompilationOptions(kind, optimizationLevel=OptimizationLevel.Release, allowUnsafe=false, deterministic=true, nullableContextOptions=NullableContextOptions.Enable)

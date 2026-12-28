@@ -42,7 +42,7 @@ Every bounded `+`, `-`, `*`, `/` or `%` checks the mathematical result against t
 
 Map key annotations use postfix syntax: `string map[int]`, `int map[bool]`, or `string map[Priority]`.
 Explicit `map[string]` is accepted and displayed as the legacy `map` suffix.
-Unresolved `numeric` keys specialize to `int`; concrete `float` keys are rejected. Map values retain normal numeric inference.
+Unresolved `numeric` or `bitwise` keys specialize to `int`; concrete `float` keys are rejected. Map values retain normal numeric inference.
 Angle-bracket map type syntax is not supported.
 
 ## Map literals
@@ -120,6 +120,8 @@ Angle-bracket map type syntax is not supported.
 - Inline record annotation fields are semicolon-separated in single-line form.
 
 ## Named record declarations
+
+Dotted fields in a declared-type-by-shape annotation or type pattern resolve from the inside out. For `{ Address.City: string; Address.Zip: int; Name: string }`, first find exactly one declaration with just `City: string` and `Zip: int`. Then find exactly one declaration with `Address` of that type and `Name: string`. Missing or ambiguous declarations at either level are type errors. Write `Address: Address` to name the inner type explicitly when its shape is ambiguous. Use `{| Address.City: string |}` for an open shape that permits extra fields at both levels.
 - Top-level record declarations:
   - `type Name = { ... }`
   - `type rec Name = { ... }`
@@ -196,6 +198,8 @@ Built-in containers use postfix syntax in source and type displays, including
 - Hindley–Milner style inference.
 - Independent inference calls may run concurrently; fresh type-variable identities remain isolated from races between callers.
 - Let-polymorphism. Variables associated with an existing opaque generic host instance remain fixed through aliases and captured closures. Independent callback variables remain polymorphic even in an aggregate containing that instance, and separate factory calls get fresh instance types.
+- `bitwise` constrains a value to a signed 64-bit `int` or a .NET enum marked with `[Flags]`. The operators `|||`, `&&&`, `^^^` and `~` preserve the operand type. Binary operands must have the same type. Bounded integers, ordinary enums, floats and booleans are rejected.
+- `let clear x mask = x &&& ~mask` infers `bitwise -> bitwise -> bitwise` with one shared type variable. Each use can specialize independently. An explicit annotation such as `let flip (x: bitwise) = ~x` also works. A variable constrained by both `numeric` and `bitwise` specializes to `int`.
 - `numeric` is a constrained inference meta-type that can specialize to `int`, `float` or a bounded integer; it is not a distinct runtime value type and introduces no implicit conversion.
 - Arithmetic operators (`+`, `-`, `*`, `/`) unify both operand types and preserve that type as the result. Unresolved operands carry a shared numeric constraint: `let add x y = x + y` displays `numeric -> numeric -> numeric`. Each application specializes independently, returning `int` for integer operands or `float` for float operands.
 - Arithmetic rejects mixed `int`/`float` operands and nonnumeric operands during inference, including calls through polymorphic functions, aliases, and higher-order functions. A concrete annotation specializes the whole arithmetic relationship: `let add x (y: int) = x + y` infers `int -> int -> int`.

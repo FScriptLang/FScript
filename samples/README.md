@@ -21,6 +21,13 @@ Both runs should produce the same tuple. The first uses only core functions. The
 
 ## Explore by topic
 
+- **Named and optional arguments.** Run `fscript samples/named-arguments.fss` to [compare defaults, partial application and a final named argument group](named-arguments.fss).
+- **Nested record updates.** Run `fscript samples/nested-records.fss` to [change two address fields](nested-records.fss). The original city stays `"Lyon"` and the copy contains `"Paris"`.
+- **Nested collections.** Run `fscript --permissions Native samples/dotnet/nested-collections.fss` to [chunk and flatten lists and read a dictionary of lists](dotnet/nested-collections.fss).
+- **Flag patterns.** Run `fscript --permissions Native samples/dotnet/flag-patterns.fss` to [compare an exact flag pattern with a subset guard](dotnet/flag-patterns.fss).
+- **Direct .NET calls.** Run `fscript --permissions Native samples/dotnet/main.fss` to [try callbacks, object updates, output parameters and flags](dotnet/main.fss). Only grant `Native` to trusted scripts. The result ends with `"GET"` and `"blue"`. The sample uses [`use`](../docs/specs/direct-dotnet-interop.md#disposable-objects) to dispose a request without sending it.
+- **Generic types and indexers.** Run `fscript --permissions Native samples/dotnet/generic-types.fss` to [sort with a comparer and index a JSON array](dotnet/generic-types.fss). Expect `("scores", 3, 42, Some 1)`. The JSON getter returns a value directly, while the list lookup returns an option.
+- **NuGet indexers.** Run `fscript --permissions Native samples/nuget/indexer.fss` to [look up a time zone](nuget/indexer.fss) using the NodaTime library declared in [fscript.toml](nuget/fscript.toml). Expect `"Europe/Paris"`.
 - **Layout and types.** Compare [compact literals](layout-styles.fss), [bounded integers](bounded-integers.fss), [generics](generics.fss) and [union types](types-showcase.fss).
 - **Patterns.** Try [map extraction](map-matching.fss), [tree traversal](tree.fss) and [mutual recursion](mutual-recursion.fss).
 - **Files.** Run [imports and exports](imports-and-exports.fss) and follow its alias to [common helpers](includes/common.fss).

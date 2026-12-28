@@ -1,0 +1,6 @@
+import dotnet::System.Linq as Linq
+
+[<export>] let flat (values: int list) = Linq.Enumerable.Reverse values
+[<export>] let rows (values: int list list) = Linq.Enumerable.Reverse values
+[<export>] let maps (values: int map[int] list) = Linq.Enumerable.Reverse values
+[<export>] let makeMap (values: int list) = Linq.Enumerable.ToDictionary values (fun n -> n)

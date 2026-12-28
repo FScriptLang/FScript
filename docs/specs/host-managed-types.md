@@ -2,6 +2,9 @@
 
 ## Contract
 
+This contract covers explicitly registered host types. [Direct .NET imports](direct-dotnet-interop.md)
+use separate nominal types whose properties are read on demand.
+
 Host-managed types expose immutable snapshots of selected fields while carrying an opaque host payload. Only the host creates these values. Scripts may read fields, match and destructure visible fields, compare values structurally, and transport the complete value through functions, collections, closures, and tasks.
 
 Transport preserves the payload and `HostManaged` metadata. CLR object or interpreter wrapper identity is not a language guarantee. The host owns resource lifetime, cloning, synchronization, and the meaning of the payload.

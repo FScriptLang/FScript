@@ -1,0 +1,3 @@
+import nuget::NodaTime as Time
+let tz = Time.DateTimeZoneProviders.Tzdb["Europe/Paris"]
+tz.Id

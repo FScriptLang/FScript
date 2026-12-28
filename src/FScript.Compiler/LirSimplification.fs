@@ -53,6 +53,8 @@ module LirSimplification =
         | Lir.NumericGreaterThan, Lir.Float a, Lir.Float b -> Some(Lir.Bool(a > b))
         | Lir.NumericLessThanOrEqual, Lir.Float a, Lir.Float b -> Some(Lir.Bool(a <= b))
         | Lir.NumericGreaterThanOrEqual, Lir.Float a, Lir.Float b -> Some(Lir.Bool(a >= b))
+        | Lir.Bitwise op, Lir.Int a, Lir.Int b -> Some(Lir.Int(op.Apply(a,b)))
+        | op, Lir.Enum a, Lir.Enum b -> LirOptimization.foldEnum op a b
         | Lir.StructuralEqual, Lir.Float a, Lir.Float b -> Some(Lir.Bool(a = b))
         | Lir.StructuralEqual, _, _ -> Some(Lir.Bool(left = right))
         | _ -> None
@@ -60,7 +62,11 @@ module LirSimplification =
     /// Fold primitive operations only after their operands have been proven to be literals.
     let foldPrimitive (value: Lir.Expression) =
         match value.Node with
-        | Lir.Operation _ when (match value.Type with TBounded _ | TNumeric _ -> true | _ -> false) -> value
+        | Lir.Operation _ when (match value.Type with TBounded _ | TBitwise _ | TNumeric _ -> true | _ -> false) -> value
+        | Lir.Operation(Lir.Complement, [{ Node = Lir.Constant item }]) ->
+            match LirOptimization.foldComplement item with
+            | Some result -> { value with Node = Lir.Constant result }
+            | None -> value
         | Lir.Operation(operation, [{ Node = Lir.Constant left }; { Node = Lir.Constant right }]) ->
             match fold operation left right with
             // Non-finite results stay in the operation form accepted by LIR artifacts.

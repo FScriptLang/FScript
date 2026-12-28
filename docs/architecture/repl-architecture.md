@@ -37,7 +37,16 @@ When input is submitted, REPL runs the same language pipeline as non-interactive
 4. Read `LastValue` from the resulting session state.
 5. Print result for expression submissions.
 
-The initial submission uses the whole-program pipeline. Later submissions are incremental. A submission containing a type declaration falls back to whole-program inference and evaluation because a new type can change how earlier record shapes resolve.
+The CLI creates one `ClrInteractive` session from the loaded environment.
+Before the first direct import it delegates to `Interactive`. The initial submission uses the whole-program pipeline. Later submissions are incremental. A submission containing a type declaration falls back to whole-program inference and evaluation because a new type can change how earlier record shapes resolve.
+
+After a direct import, `DotNetImports.prepareInteractive` resolves retained
+aliases and source declarations together with the new input. Inference sees
+the complete declaration history for overloads, named arguments and types.
+`Eval.resumeWithBindings` links constructors and resolved calls against the
+previous live environment. Only the new typed suffix runs. Closures retain
+their call sites and transient bindings are removed from the session. A failure
+leaves the previous session selected. Effects on live objects can persist.
 
 ## Retention model
 
@@ -53,7 +62,13 @@ Result:
 
 ## Multiline semantics
 
-REPL attempts execution after each entered line:
+At an empty prompt, `#begin` starts a single submission. The REPL buffers
+all lines including blanks until a line containing only `#end` or EOF. The
+entire block then goes through parsing, resolution and evaluation once.
+These delimiters belong to the CLI and are absent from script syntax.
+Automatic VS Code sessions use blocks for multiline input with direct imports.
+
+Outside a block the REPL attempts execution after each entered line.
 
 - If parse is incomplete, it keeps collecting lines.
 - While there is pending input, double-Enter triggers forced submission (second blank line).

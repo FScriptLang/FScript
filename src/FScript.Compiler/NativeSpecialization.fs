@@ -11,7 +11,7 @@ module NativeSpecialization =
           ConcreteType: string }
 
     let rec containsVariable = function
-        | TVar _ | TNumeric _ | TRecordShape _ -> true
+        | TVar _ | TBitwise _ | TNumeric _ | TRecordShape _ -> true
         | TFun(argument, result) | TMap(argument, result) -> containsVariable argument || containsVariable result
         | TApplied (_, items) | TTuple items -> List.exists containsVariable items
         | TList item | TOption item | TTask item -> containsVariable item
@@ -20,7 +20,7 @@ module NativeSpecialization =
         | _ -> false
 
     let rec apply (substitution: Substitution) = function
-        | (TVar variable | TNumeric variable) as value -> substitution |> Map.tryFind variable |> Option.defaultValue value
+        | (TVar variable | TBitwise variable | TNumeric variable) as value -> substitution |> Map.tryFind variable |> Option.defaultValue value
         | TRecordShape(id, fields, constructible) ->
             substitution |> Map.tryFind id |> Option.defaultValue (TRecordShape(id, Map.map (fun _ -> apply substitution) fields, constructible))
         | value -> Types.mapChildren (apply substitution) value
@@ -28,7 +28,7 @@ module NativeSpecialization =
     let unifyInstantiation template concrete : Result<Substitution, string> =
         let rec loop substitution template concrete =
             match apply substitution template, concrete with
-            | TRecordShape(variable, _, _), value | TVar variable, value | TNumeric variable, value ->
+            | TRecordShape(variable, _, _), value | TVar variable, value | TBitwise variable, value | TNumeric variable, value ->
                 match substitution |> Map.tryFind variable with
                 | None -> Ok(Map.add variable value substitution)
                 | Some existing when existing = value -> Ok substitution
