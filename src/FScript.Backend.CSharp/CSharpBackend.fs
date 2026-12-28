@@ -1416,7 +1416,7 @@ module CSharpBackend =
                     let kind=if assemblyMode && items.Length<=4 && List.forall smallItem items then "readonly record struct" else "sealed record"
                     addLine $"public {kind} {name}({args});"
                 | TRecord fields ->
-                    let args = fields |> Map.toList |> List.map (fun (field,t) -> $"{csType t} {fieldName t field}") |> String.concat comma
+                    let args = fields |> Map.toList |> List.map (fun (field,fieldType) -> $"{csType fieldType} {fieldName t field}") |> String.concat comma
                     addLine $"public sealed record {name}({args});"
                 | TUnion(_,cases) when cases |> Map.forall (fun _ -> Option.isNone) ->
                     addLine $"public enum {name} {{ {cases |> Map.toList |> List.map (fst >> ident) |> String.concat comma} }}"

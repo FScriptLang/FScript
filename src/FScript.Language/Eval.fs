@@ -839,6 +839,9 @@ module Eval =
 #if !FABLE_COMPILER
                 match runtime.Debug with
                 | None -> return! evalExpr runtime typeDefs scope body
+                | Some _ when argName.StartsWith("#arg",System.StringComparison.Ordinal) ->
+                    // Generated argument reordering must not introduce a user frame.
+                    return! evalExpr runtime typeDefs scope body
                 | Some observer ->
                     let name = closureEnv.Value |> Map.toSeq |> Seq.tryPick (fun (name, value) -> if obj.ReferenceEquals(value, fnValue) then Some name else None) |> Option.defaultValue "<lambda>"
                     observer.EnterFrame(runtime.TaskId, name, Ast.spanOfExpr body, Map.ofList [argName, argValue], visibleEnvironment closureEnv.Value)
@@ -1370,32 +1373,7 @@ module Eval =
         let result = runRuntime runtime (fun () -> evaluateStatements runtime state.TypeDefs state.Env program)
         { result with ExitCode = withRuntimeLock runtime (fun () -> runtime.ExitCode.Value) }
 
-    let private evaluateRegistered
-#if !FABLE_COMPILER
-        (debugger: IDebugObserver option) (cancellation: System.Threading.CancellationToken)
-#endif
-        (registration: ExtensionRegistration) (program: TypeInfer.TypedProgram) : ProgramState =
-        let registration = HostInterop.permitted registration
-        let externs = registration.Functions
-        let reserved = BuiltinSignatures.builtinReservedNames
-        let runtime =
-            { Permissions = registration.Permissions
-              SyncRoot = obj ()
-              ExitCode = ref 0
-              Active = Activity()
-              PendingTasks = ResizeArray()
-#if !FABLE_COMPILER
-              Cancellation = cancellation
-              Debug = debugger
-              TaskId = (match debugger with Some observer -> observer.TaskStarted None | None -> 1)
-#endif
-            }
-
-        externs
-        |> List.tryFind (fun ext -> Set.contains ext.Name reserved)
-        |> Option.iter (fun ext ->
-            raise (EvalException { Message = $"Host extern '{ext.Name}' collides with reserved stdlib symbol"; Span = unknownSpan }))
-
+    let private registeredTypes (registration: ExtensionRegistration) (program: TypeInfer.TypedProgram) =
         let decls =
             (BuiltinTypes.typeDefs |> List.map (fun def -> def.Name, def))
             @ (program |> List.choose (function | TypeInfer.TSType def -> Some(def.Name, def) | _ -> None))
@@ -1423,6 +1401,49 @@ module Eval =
                 descriptor.Cases |> Map.toList |> List.collect (fun (caseName, payload) ->
                     let value = if payload.IsNone then VUnionCase(descriptor.Name, caseName, None) else VUnionCtor(descriptor.Name, caseName)
                     [caseName, value; $"{descriptor.Name}.{caseName}", value]))) @ constructorValues
+
+        typeDefs,constructorValues
+
+#if !FABLE_COMPILER
+    /// Rebuild type information and link call sites without re-running earlier
+    /// declarations or invoking zero-argument host functions a second time.
+    let internal resumeWithBindings state registration declarations (bindings: ExternalFunction list) =
+        let typeDefs,constructors = registeredTypes registration declarations
+        let env =
+            constructors |> List.fold (fun (acc: Env) (name,value) ->
+                if acc.ContainsKey name then acc else acc.Add(name,value)) state.Env
+        let env =
+            bindings |> List.fold (fun (acc: Env) fn -> acc.Add(fn.Name,VExternal(fn,[]))) env
+        { state with TypeDefs = typeDefs; Env = env }
+#endif
+
+    let private evaluateRegistered
+#if !FABLE_COMPILER
+        (debugger: IDebugObserver option) (cancellation: System.Threading.CancellationToken)
+#endif
+        (registration: ExtensionRegistration) (program: TypeInfer.TypedProgram) : ProgramState =
+        let registration = HostInterop.permitted registration
+        let externs = registration.Functions
+        let reserved = BuiltinSignatures.builtinReservedNames
+        let runtime =
+            { Permissions = registration.Permissions
+              SyncRoot = obj ()
+              ExitCode = ref 0
+              Active = Activity()
+              PendingTasks = ResizeArray()
+#if !FABLE_COMPILER
+              Cancellation = cancellation
+              Debug = debugger
+              TaskId = (match debugger with Some observer -> observer.TaskStarted None | None -> 1)
+#endif
+            }
+
+        externs
+        |> List.tryFind (fun ext -> Set.contains ext.Name reserved)
+        |> Option.iter (fun ext ->
+            raise (EvalException { Message = $"Host extern '{ext.Name}' collides with reserved stdlib symbol"; Span = unknownSpan }))
+
+        let typeDefs,constructorValues = registeredTypes registration program
 
         let externContext = createExternContext runtime typeDefs unknownSpan
 

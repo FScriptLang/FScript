@@ -99,6 +99,9 @@ Expressions, literal patterns and range endpoints accept decimal digits or a `$`
   ```
   - field access `p.Name`
   - copy-update `{ p with Age = 2 }`. The first update can start on the next line after `with`. Keep the closing brace with the final field.
+  - A dotted path updates a nested field. For example, `{ person with Address.City = "Paris"; Address.Zip = 75000 }` copies the address and the person. The original records and all unmentioned fields keep their values. See the [nested records sample](../../samples/nested-records.fss).
+  - The base runs once. Assignments run in source order, carrying previous changes forward. Expressions on the right still refer to the original bindings. Paths can share a prefix, but a dotted update cannot repeat a path or replace both a parent and its child.
+  - Each nested step must exist and accept the supplied type. Structural updates (`{| person with Address.City = "Paris"; Active = true |}`) can still add fields at the outer level.
   - [Direct .NET property updates](direct-dotnet-interop.md#updating-properties-with-with) use the same syntax. Class aliases observe the writes and structs are copied.
 - Maps:
   - empty `{}`

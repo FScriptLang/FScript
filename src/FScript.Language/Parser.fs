@@ -111,6 +111,47 @@ module Parser =
             let finish = ELet("_", cleanup, EVar(result,at), false, None, 0, at)
             ELet(result, body, finish, false, None, 0, at)
 
+        let updatePath message =
+            let rec loop acc =
+                let token = stream.ExpectIdent message
+                let name = match token.Kind with Ident n -> n | _ -> failwith "Expected identifier"
+                let path = (name,token.Span)::acc
+                if stream.Match Dot then loop path else List.rev path
+            loop []
+
+        // Lower a dotted update to ordinary copies. Each intermediate receiver
+        // is evaluated once. Thread the updated root through the assignments
+        // in source order, even when sibling paths are interleaved.
+        let recordUpdate structural target updates span =
+            let make structural target fields at =
+                if structural then EStructuralRecordUpdate(target,fields,at)
+                else ERecordUpdate(target,fields,at)
+            if updates |> List.forall (fun (path,_) -> List.length path = 1) then
+                make structural target (updates |> List.map (fun (path,value) -> fst path.Head,value)) span
+            else
+                let mutable previous = []
+                for path,_ in updates do
+                    let names = List.map fst path
+                    let rec overlaps left right =
+                        match left,right with
+                        | [],_ | _,[] -> true
+                        | a::xs,b::ys -> a = b && overlaps xs ys
+                    if previous |> List.exists (overlaps names) then
+                        let label = String.concat "." names
+                        raise (ParseException { Message = $"Overlapping record update path '{label}'"; Span = snd path.Head })
+                    previous <- names::previous
+                let rec set depth receiver path value =
+                    match path with
+                    | [] -> value
+                    | [name,at] -> make (structural && depth = 0) receiver [name,value] at
+                    | (name,at)::rest ->
+                        let local = $"#update{at.Start.Line}_{at.Start.Column}"
+                        let current = EVar(local,at)
+                        let child = EFieldGet(current,name,at)
+                        let copy = make (structural && depth = 0) current [name,set (depth+1) child rest value] at
+                        ELet(local,receiver,copy,false,None,0,span)
+                updates |> List.fold (fun current (path,value) -> set 0 current path value) target
+
         let fieldLabels () = captureFieldLabels |> Option.map (fun _ -> ResizeArray<Token>())
         let addFieldLabel labels token =
             labels |> Option.iter (fun (items: ResizeArray<Token>) -> items.Add token)
@@ -995,13 +1036,9 @@ module Parser =
                                 None
                             else
                                 consumeLayoutSeparators() |> ignore
-                                let updates = ResizeArray<string * Expr>()
+                                let updates = ResizeArray<(string * Span) list * Expr>()
                                 let parseUpdateField () =
-                                    let nameTok = stream.ExpectIdent("Expected field name in structural record update")
-                                    let name =
-                                        match nameTok.Kind with
-                                        | Ident n -> n
-                                        | _ -> ""
+                                    let name = updatePath "Expected field name in structural record update"
                                     stream.SkipNewlines()
                                     stream.Expect(Equals, "Expected '=' in structural record update field") |> ignore
                                     let value = parseEntryExpr()
@@ -1024,7 +1061,7 @@ module Parser =
                                 let rb = stream.Expect(RBrace, "Expected '}' in structural record update")
                                 if not (hasNonLayoutTokenBeforeOnSameLine rbIndex rb.Span.Start.Line) then
                                     raise (ParseException { Message = "Closing '}' cannot be on its own line; keep it with the last entry"; Span = rb.Span })
-                                Some (EStructuralRecordUpdate(baseExpr, updates |> Seq.toList, mkSpanFrom lb.Span rb.Span))
+                                Some (recordUpdate true baseExpr (List.ofSeq updates) (mkSpanFrom lb.Span rb.Span))
                         match tryStructuralRecordUpdate() with
                         | Some updateExpr -> updateExpr
                         | None ->
@@ -1109,13 +1146,9 @@ module Parser =
                                 None
                             else
                                 consumeLayoutSeparators() |> ignore
-                                let updates = ResizeArray<string * Expr>()
+                                let updates = ResizeArray<(string * Span) list * Expr>()
                                 let parseUpdateField () =
-                                    let nameTok = stream.ExpectIdent("Expected field name in record update")
-                                    let name =
-                                        match nameTok.Kind with
-                                        | Ident n -> n
-                                        | _ -> ""
+                                    let name = updatePath "Expected field name in record update"
                                     stream.SkipNewlines()
                                     stream.Expect(Equals, "Expected '=' in record update field") |> ignore
                                     let value = parseEntryExpr()
@@ -1137,7 +1170,7 @@ module Parser =
                                 let rb = stream.Expect(RBrace, "Expected '}' in record update")
                                 if not (hasNonLayoutTokenBeforeOnSameLine rbIndex rb.Span.Start.Line) then
                                     raise (ParseException { Message = "Closing '}' cannot be on its own line; keep it with the last entry"; Span = rb.Span })
-                                Some (ERecordUpdate(baseExpr, updates |> Seq.toList, mkSpanFrom lb.Span rb.Span))
+                                Some (recordUpdate false baseExpr (List.ofSeq updates) (mkSpanFrom lb.Span rb.Span))
                         match tryRecordUpdate() with
                         | Some updateExpr -> updateExpr
                         | None ->

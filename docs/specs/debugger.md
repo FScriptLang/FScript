@@ -67,8 +67,21 @@ Each task has a logical stack with parameters, lexical locals, and captures.
 Frame and variable references expire when their task resumes or exits. Resuming
 one task does not invalidate another paused task's references. Collections expand
 in pages (100 entries by default, at most 1,000 per request). Values are read-only.
-Host values reveal only descriptor-backed visible fields; payloads and native
-objects are never reflected or serialized into inspection responses.
+Ordinary host values reveal only descriptor-backed visible fields.
+
+Direct .NET and NuGet imports use the selected environment and its permissions.
+Grant `Native` for direct calls and also `Threading` for asynchronous calls.
+Step over a CLR call to reach the next script expression. Step in can enter
+an FScript callback. Generated argument adapters stay hidden. Exceptions stop
+at script locations and suspended tasks retain their logical stack.
+
+Variables show imported type names and projected properties. Safe snapshots
+include supported scalar auto-property backing fields and selected components
+of `DateTime`, `TimeSpan` and `System.Drawing.Point`. Other properties show
+`<getter not evaluated>`. To inspect one, bind its result in the script and
+break on the following line. Inspection never calls package getters, enumerates
+arbitrary CLR collections or invokes user-defined `ToString`. Collections
+already converted to FScript lists or maps expand normally.
 
 Safe watches accept names, imported qualified names, visible field access,
 parentheses, and primitive literals. Function calls, pipelines, declarations, and

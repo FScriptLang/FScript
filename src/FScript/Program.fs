@@ -325,25 +325,20 @@ let printVersion () =
         | null -> "0.0.0"
         | v -> v.ToString()
 
-let runRepl printResult (registration: ExtensionRegistration) (_rootDirectory: string) =
+let runReplSession (input: TextReader) (output: TextWriter) (errors: TextWriter) printResult (loaded: LoadedEnvironment) =
     let initialProgram = parseEnvironmentPrelude None []
-    let initialSubmission = Interactive.createWithRegistration registration |> fun session -> Interactive.submit session initialProgram
+    let initialSubmission = ClrInteractive.create loaded initialProgram
     let mutable session = initialSubmission.Session
     let mutable exitCode = initialSubmission.State.ExitCode
     let mutable pendingLines: string list = []
     let mutable pendingBlankLines = 0
+    let mutable inBlock = false
     let mutable running = true
 
-    Console.CancelKeyPress.Add(fun args ->
-        args.Cancel <- true
-        running <- false
-        Console.WriteLine()
-        Environment.Exit(0))
-
     let tryRunPending () =
-        let source = String.concat "\n" pendingLines
+        let source = pendingLines |> List.rev |> String.concat "\n"
         let parsed = FScript.parse source
-        let submission = Interactive.submit session parsed
+        let submission = ClrInteractive.submit session parsed
         let typed = submission.TypedProgram
         let state = submission.State
         exitCode <- state.ExitCode
@@ -356,69 +351,58 @@ let runRepl printResult (registration: ExtensionRegistration) (_rootDirectory: s
             match tryGetLastExpressionType typed with
             | Some t ->
                 match tryFormatFunctionValueWithType state.LastValue t with
-                | Some signature -> Console.WriteLine(signature)
-                | None -> Console.WriteLine(Pretty.valueToString state.LastValue)
+                | Some signature -> output.WriteLine(signature)
+                | None -> output.WriteLine(Pretty.valueToString state.LastValue)
             | None ->
-                Console.WriteLine(Pretty.valueToString state.LastValue)
+                output.WriteLine(Pretty.valueToString state.LastValue)
         session <- submission.Session
         pendingLines <- []
         pendingBlankLines <- 0
 
-    while running do
-        if pendingLines.IsEmpty then
-            Console.Write("> ")
-        else
-            Console.Write(". ")
+    let submit force =
+        let reset () =
+            pendingLines <- []
+            pendingBlankLines <- 0
+        try tryRunPending ()
+        with
+        | ParseException _ when not force -> ()
+        | ParseException err ->
+            errors.WriteLine($"Parse error {formatSpan err.Span}: {err.Message}")
+            reset ()
+        | TypeException err ->
+            errors.WriteLine($"Type error {formatSpan err.Span}: {err.Message}")
+            reset ()
+        | EvalException err ->
+            errors.WriteLine($"Eval error {formatSpan err.Span}: {err.Message}")
+            reset ()
 
-        match Console.ReadLine() with
+    while running do
+        output.Write(if pendingLines.IsEmpty && not inBlock then "> " else ". ")
+        match input.ReadLine() with
         | null ->
-            if not pendingLines.IsEmpty then
-                try
-                    tryRunPending ()
-                with
-                | ParseException err ->
-                    Console.Error.WriteLine($"Parse error {formatSpan err.Span}: {err.Message}")
-                | TypeException err ->
-                    Console.Error.WriteLine($"Type error {formatSpan err.Span}: {err.Message}")
-                | EvalException err ->
-                    Console.Error.WriteLine($"Eval error {formatSpan err.Span}: {err.Message}")
+            if not pendingLines.IsEmpty then submit true
             running <- false
+        | "#begin" when not inBlock && pendingLines.IsEmpty -> inBlock <- true
+        | "#end" when inBlock ->
+            inBlock <- false
+            if not pendingLines.IsEmpty then submit true
+        | line when inBlock -> pendingLines <- line :: pendingLines
         | line when String.IsNullOrWhiteSpace(line) ->
             if not pendingLines.IsEmpty then
                 pendingBlankLines <- pendingBlankLines + 1
-                if pendingBlankLines >= 2 then
-                    try
-                        tryRunPending ()
-                    with
-                    | ParseException err ->
-                        Console.Error.WriteLine($"Parse error {formatSpan err.Span}: {err.Message}")
-                        pendingLines <- []
-                        pendingBlankLines <- 0
-                    | TypeException err ->
-                        Console.Error.WriteLine($"Type error {formatSpan err.Span}: {err.Message}")
-                        pendingLines <- []
-                        pendingBlankLines <- 0
-                    | EvalException err ->
-                        Console.Error.WriteLine($"Eval error {formatSpan err.Span}: {err.Message}")
-                        pendingLines <- []
-                        pendingBlankLines <- 0
+                if pendingBlankLines >= 2 then submit true
         | line ->
             pendingBlankLines <- 0
-            pendingLines <- pendingLines @ [ line ]
-            try
-                tryRunPending ()
-            with
-            | ParseException _ ->
-                ()
-            | TypeException err ->
-                Console.Error.WriteLine($"Type error {formatSpan err.Span}: {err.Message}")
-                pendingLines <- []
-                pendingBlankLines <- 0
-            | EvalException err ->
-                Console.Error.WriteLine($"Eval error {formatSpan err.Span}: {err.Message}")
-                pendingLines <- []
-                pendingBlankLines <- 0
+            pendingLines <- line :: pendingLines
+            submit false
     exitCode
+
+let runRepl printResult loaded =
+    Console.CancelKeyPress.Add(fun args ->
+        args.Cancel <- true
+        Console.WriteLine()
+        Environment.Exit(0))
+    runReplSession Console.In Console.Out Console.Error printResult loaded
 
 // Keep the adapter's assembly and protocol dependencies out of ordinary CLI
 // startup. The JIT resolves these calls only when a debugger mode is selected.
@@ -492,7 +476,7 @@ let runOrdinaryCommand argv =
                             Console.Error.WriteLine("Script arguments require file or stdin mode. Use 'fscript <script.fss> -- <args...>' or pipe stdin with '--'.")
                             1
                         else
-                            runRepl printResult loaded.Registration rootDirectory
+                            runRepl printResult loaded
             with
             | ParseException err ->
                 Console.Error.WriteLine($"Parse error {formatSpan err.Span}: {err.Message}")

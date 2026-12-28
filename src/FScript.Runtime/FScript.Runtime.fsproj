@@ -50,6 +50,7 @@
     <Compile Include="ExtensionLoadContext.fs" />
     <Compile Include="EnvironmentLoader.fs" />
     <Compile Include="DotNetImports.fs" />
+    <Compile Include="ClrInteractive.fs" />
     <Compile Include="ExportSignatures.fs" />
     <Compile Include="TaskSharingContracts.fs" />
     <Compile Include="ScriptHost.fs" />

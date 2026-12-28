@@ -949,6 +949,27 @@ let readString json : string option = Json.deserialize json
         Assert.That(Harness.execute (Harness.compile source),Is.EqualTo(Harness.legacy source))
 
     [<Test>]
+    member _.``Compiled nested updates evaluate the base once and preserve field order``() =
+        let source = """type Pair = { Left: int; Right: int }
+type Box = { Pair: Pair; Other: int }
+let field label value =
+    Console.writeLine label
+    value
+let original: Box = { Pair = { Left = 1; Right = 2 }; Other = 0 }
+let make () = field "base" original
+let result = { make() with Pair.Left = field "left" 3; Other = field "middle" 4; Pair.Right = field "right" 5 }
+(original.Pair.Left, result.Pair.Left, result.Other, result.Pair.Right)"""
+        let previous = Console.Out
+        use captured = new StringWriter()
+        try
+            Console.SetOut captured
+            for run in [Harness.legacy; Harness.compile >> Harness.execute] do
+                captured.GetStringBuilder().Clear() |> ignore
+                Assert.That(run source,Is.EqualTo("(1, 3, 4, 5)"))
+                Assert.That(captured.ToString().Replace("\r\n","\n"),Is.EqualTo("base\nleft\nmiddle\nright\n"))
+        finally Console.SetOut previous
+
+    [<Test>]
     member _.``Nonescaping record updates and width conversions allocate no containers`` () =
         let source="type Row={ A:int; B:int }\n[<export>] let compute (n:int)=\n    let row={ A=n; B=n+1 }\n    let changed={ row with B=row.B+1 }\n    let narrow (value: {| A:int |})=value\n    let small=narrow changed\n    small.A+changed.B"
         let assembly=IL.load source

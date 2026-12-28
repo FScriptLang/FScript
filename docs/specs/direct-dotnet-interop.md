@@ -833,8 +833,7 @@ For async imports also grant `Threading` and register the task operations
 used by the script. A minimal registration is
 `HostInterop.ofExternsWithPermissions (HostPermissions.Native ||| HostPermissions.Threading) TaskFunctions.all`.
 The ordinary loading functions keep their existing behavior. Source-only loading
-does not read other files. The JavaScript target, REPL and debugger do not
-provide a .NET resolver in this experiment.
+does not read other files. The JavaScript target has no .NET resolver.
 
 For `nuget::`, load a manifest with `EnvironmentLoader.loadWithInfoAndPermissions`
 and keep the resulting `LoadedEnvironment`. Use `ScriptHost.loadFileWithEnvironment`
@@ -869,3 +868,36 @@ program's native type identities and the file's System import status. The
 editor must filter metadata by permissions. Preparing a document does not
 execute the script or call its imported methods. Trusted provider registration
 still occurs during environment loading.
+
+## REPL and debugger
+
+Start `fscript --config samples/nuget/fscript.toml --permissions Native` in a
+terminal from the repository root. Submit each line separately.
+
+```fsharp
+import nuget::NodaTime as Time
+let christmas = Time.LocalDate 2026 12 25
+let tomorrow = christmas.PlusDays 1
+tomorrow.Day
+import dotnet::System.IO as IO
+let reader = IO.StringReader "first\nsecond"
+reader.ReadLine()
+reader.ReadLine()
+reader.Dispose()
+```
+
+The date expression returns `26`. The two reads consume different lines.
+Aliases, functions and objects survive successful submissions. Use explicit
+`Dispose()` when keeping a disposable across prompts. Grant `Native,Threading`
+for async APIs. A failed submission cannot undo external effects.
+
+For a complete script or a multiline function, enter `#begin` at an empty
+prompt, paste the code, then enter `#end` on its own line. This lets overload
+resolution and pattern matching see the entire submission. Automatic VS Code
+REPL sessions use the selected manifest and send multiline direct imports
+as a block. Start a new terminal to change the loaded package graph.
+
+For [debugging](debugger.md), select a manifest granting the same permissions
+under `[runtime]` and declaring the required library packages. Break after
+the call to inspect the result. Watches can read safe stored values. Run
+methods and computed getters explicitly in script code.

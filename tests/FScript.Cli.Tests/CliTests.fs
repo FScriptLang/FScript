@@ -1619,3 +1619,30 @@ let n = Bcl.Math.Abs (List.length Env.Arguments)
         Assert.That(text, Does.Contain("""("GET", 2, "bb")"""))
         Assert.That(text, Does.Contain("(true, true, Friday)"))
         Assert.That(text, Does.Contain("hello-standalone").And.Contain("AQIDBA==").And.Contain("Some 7, 4, 1)"))
+
+    [<Test>]
+    member _.``REPL blocks resolve imports as one submission and recover after errors``() =
+        let unwrap = function Ok x -> x | Error message -> failwithf "%A" message
+        let dir = findRepoRoot()
+        let settings = EnvironmentConfiguration.resolve None dir dir None true [] |> unwrap
+        let loaded = EnvironmentLoader.loadWithInfoAndPermissions FScript.Language.HostPermissions.Native settings |> unwrap
+        let source = """#begin
+import dotnet::System as Bcl
+let parse text =
+    match Bcl.Int32.TryParse text with
+    | (true, n) -> n
+    | (false, _) -> 0
+
+
+parse "42"
+#end
+import dotnet::System.IO as Bcl
+parse "17"
+"""
+        use input = new StringReader(source)
+        use output = new StringWriter()
+        use errors = new StringWriter()
+        Assert.That(Program.runReplSession input output errors true loaded, Is.EqualTo 0)
+        Assert.That(output.ToString(), Does.Contain("42" + Environment.NewLine))
+        Assert.That(output.ToString(), Does.Contain("17" + Environment.NewLine))
+        Assert.That(errors.ToString(), Does.Contain("Duplicate import alias"))

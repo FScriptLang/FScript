@@ -1,0 +1,5 @@
+type Address = { City: string; Zip: int }
+type Person = { Name: string; Address: Address }
+let original: Person = { Name = "Ada"; Address = { City = "Lyon"; Zip = 69000 } }
+let updated = { original with Address.City = "Paris"; Name = "Marie"; Address.Zip = 75000 }
+(original.Address.City, updated.Address.City, updated.Address.Zip, updated.Name)

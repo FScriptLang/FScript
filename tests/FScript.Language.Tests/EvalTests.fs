@@ -867,3 +867,34 @@ let choose (v: int option = None) = Option.defaultValue 7 v
     [<Test>]
     member _.``Spaced comparisons remain Boolean arguments`` () =
         Helpers.eval "let f b = b\nlet x = 42\nf (x = 42)" |> assertBool true
+
+    [<Test>]
+    member _.``Nested record copies preserve originals and interleaved sibling changes``() =
+        let source = """type Address = { City: string; Zip: int }
+type Person = { Name: string; Home: Address }
+type State = { Person: Person }
+let home: Address = { City = "Lyon"; Zip = 69000 }
+let p: Person = { Name = "Ada"; Home = home }
+let state: State = { Person = p }
+let next = { state with
+               Person.Home.City = "Paris"
+               Person.Name = "Marie"
+               Person.Home.Zip = 75000 }
+(state.Person.Home.City, next.Person.Home.City, next.Person.Name, next.Person.Home.Zip)"""
+        Helpers.eval source |> Pretty.valueToString |> should equal """("Lyon", "Paris", "Marie", 75000)"""
+
+    [<Test>]
+    member _.``Structural updates can follow an existing nested field``() =
+        Helpers.eval "let outer = {| Inner = {| Count = 2 |} |}\nlet changed = {| outer with Inner.Count = 9; Extra = 1 |}\nchanged.Inner.Count + changed.Extra" |> assertInt 10L
+
+    [<TestCase("Inner = p.Inner; Inner.Count = 2")>]
+    [<TestCase("Inner.Count = 2; Inner = p.Inner")>]
+    [<TestCase("Inner.Count = 2; Inner.Count = 1")>]
+    member _.``Nested updates reject overlapping paths`` fields =
+        Assert.Throws<ParseException>(System.Action(fun () -> FScript.parse ("{ p with " + fields + " }") |> ignore)) |> ignore
+
+    [<TestCase("Inner.Missing = 2")>]
+    [<TestCase("Inner.Count = true")>]
+    [<TestCase("Inner.Count.Value = 2")>]
+    member _.``Nested updates check the complete field path and the replacement type`` fields =
+        Assert.Throws<TypeException>(System.Action(fun () -> Helpers.eval ("let p = {| Inner = {| Count = 1 |} |}\n{ p with " + fields + " }") |> ignore)) |> ignore

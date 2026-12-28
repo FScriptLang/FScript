@@ -234,3 +234,53 @@ let item = Api.LibraryFactory.Create 42
         match EnvironmentLoader.loadWithPermissions FScript.Language.HostPermissions.All (settings fixture) with
         | Ok _ -> Assert.Fail "Conflicting CLR identities were accepted"
         | Error message -> Assert.That(message, Does.Contain("conflicting runtime assemblies"))
+
+    [<Test>]
+    member _.``REPL keeps both aliases and object identity without replaying prior calls``() =
+        use fixture = new NuGetFixture()
+        fixture.AddProvider("1.0.0")
+        File.WriteAllText(fixture.ConfigPath,libraryManifest fixture.Name)
+        let loaded = EnvironmentLoader.loadWithInfoAndPermissions HostPermissions.All (settings fixture) |> get
+        let submit (prior:ClrInteractive.Submission) text = ClrInteractive.submit prior.Session (FScript.parse text)
+        let first = ClrInteractive.create loaded (FScript.parse "let initial = 40")
+        let current =
+            [ "let add n (extra: int = 2) = n + extra"
+              "import dotnet::System.IO as IO"
+              "let reader = IO.StringReader \"first\\nsecond\""
+              "let first = reader.ReadLine()"
+              "let read () = reader.ReadLine()"
+              "import nuget::FScript.Cli.Tests.Fixtures.Valid as Lib"
+              "let value = Lib.LibraryItem (add initial)"
+              "type Box = { Number: int }" ] |> List.fold submit first
+        for invalid in ["import nuget::Missing as Fail";"import dotnet::System as IO";"let broken = value.Missing"] do
+            try
+                submit current invalid |> ignore
+                Assert.Fail($"Unexpected success: {invalid}")
+            with TypeException _ -> ()
+        let result = submit current "(first, read(), value.ReadAsync() |> Task.await, add 1 (extra => 3))"
+        Assert.That(Pretty.valueToString result.State.LastValue, Is.EqualTo("""(Some "first", Some "second", 42, 4)"""))
+        submit result "reader.Dispose()" |> ignore
+
+    [<Test>]
+    member _.``NuGet debug launches use the selected graph and avoid invoking computed properties``() =
+        use fixture = new NuGetFixture()
+        fixture.AddProvider("1.0.0")
+        File.WriteAllText(fixture.ConfigPath,libraryManifest fixture.Name + "[runtime]\npermissions=['Native','Threading']\n")
+        let path = Path.Combine(fixture.Directory,"main.fss")
+        File.WriteAllText(path,"import nuget::FScript.Cli.Tests.Fixtures.Valid as Lib\nlet value = Lib.LibraryItem 42\nvalue.ReadAsync() |> Task.await")
+        use session = DebugLaunch.createForCli path (Some fixture.ConfigPath) false None [||] false
+        let stops = new System.Collections.Concurrent.BlockingCollection<DebugEvent>()
+        session.Events.Add(fun e -> if e.Kind = "stopped" then stops.Add e)
+        session.SetBreakpoints(path,[(3,1)]) |> ignore
+        let run = System.Threading.Tasks.Task.Run(Action session.Run)
+        let mutable stop = Unchecked.defaultof<DebugEvent>
+        Assert.That(stops.TryTake(&stop,5000),Is.True)
+        let frame = session.StackTrace(stop.TaskId)[0]
+        let value = session.Evaluate(frame.Id,"value")
+        Assert.That(value.Type,Is.EqualTo "FScript.Cli.Tests.Fixtures.Valid.LibraryItem")
+        let fields = session.Variables(value.VariablesReference,0,100)
+        Assert.That(fields |> Array.exists (fun f -> f.Name = "Value" && f.Value = "<getter not evaluated>"),Is.True)
+        Assert.Throws<ArgumentException>(Action(fun () -> session.Evaluate(frame.Id,"value.Value") |> ignore)) |> ignore
+        session.Resume(stop.TaskId,"continue",true)
+        Assert.That(run.Wait(5000),Is.True)
+        Assert.That(session.ResultSummary,Is.EqualTo "42")

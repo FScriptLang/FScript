@@ -4,6 +4,10 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Copy nested records with dotted updates such as `{ person with Address.City = "Paris" }`.
+- Use .NET and NuGet imports in the REPL and retain live objects across submissions.
+- Debug .NET and NuGet calls, inspect stored properties safely and step into FScript callbacks.
+- Fix compilation of records containing imported CLR values.
 - Let editors resolve .NET and NuGet imports in unsaved files and inspect supported signatures without invoking imported functions.
 - Import .NET libraries from NuGet with `import nuget::Namespace as Alias` and `mode = "library"` in `fscript.toml`.
 - Await .NET async APIs as FScript tasks, including file and HTTP operations with omitted cancellation tokens.

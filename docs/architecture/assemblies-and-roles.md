@@ -269,7 +269,20 @@ NuGet library staging also copies adjacent XML documentation for offline lookup.
 
 CLI and LSP share the provider pipeline. LSP invokes it only after workspace trust, exposes resolved packages through environment-info and the configuration tooltip, and watches staged DLLs using existing restart handling. Failed restoration never exposes a partial registration. One non-collectible `ExtensionLoadContext` owns the complete resolved NuGet environment, with SDK and FSharp.Core types unified to the host. All package providers share one copy of their numerical core dependencies, while host implementation dependencies remain separate. Consumers can reference an owner’s script descriptor in their schemes without registering it twice. Explicit and transitive provider references are deduplicated. Local DLL injection retains `Assembly.LoadFrom`. This follows the [shared-contract plugin model](https://learn.microsoft.com/en-us/dotnet/core/tutorials/creating-app-with-plugin-support). Runtime owns all NuGet dependencies; Language/Fable and the independent Extensibility SDK remain unchanged.
 
+## Nested record updates
+
+The parser lowers dotted paths to ordinary field reads and copy updates.
+Private let bindings evaluate each receiver once and thread the latest root
+through interleaved assignments. Inference, CLR property resolution and all
+backends consume these existing expressions.
+
 ## Debugger execution
+
+`DebugLaunch` passes the selected environment, prelude and source loader to
+`DotNetImports.prepareDocument`. The debug session uses the corresponding
+catalog for property metadata and reads only safe snapshots. The evaluator
+skips generated argument frames and keeps script callback frames.
+
 
 Language owns the shared evaluator with eager completion and resumable continuations and .NET-only low-level debug
 hooks. Runtime owns `DebugSession`: logical tasks, frames, breakpoint policy, safe

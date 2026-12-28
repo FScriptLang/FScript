@@ -741,7 +741,7 @@ module DotNetImports =
                     | _ -> VTuple(returned :: outputs)
             with ex ->
                 match ex.GetBaseException() with
-                | EvalException error -> raise (EvalException error)
+                | EvalException _ as original -> raise original
                 | :? OperationCanceledException as canceled -> raise canceled
                 | error -> raise (EvalException { Span = span; Message = $"{display}: {error.Message}" })
         { Method = method
@@ -1470,3 +1470,6 @@ module DotNetImports =
             | t when systemImported -> primitiveReceivers |> List.tryPick (fun (key,v) -> if key = t then Some v else None)
             | _ -> None
             |> Option.map (members true) |> Option.defaultValue []
+
+    let internal prepareInteractive libraries registration program =
+        prepare libraries id registration [] (fun resolver -> IncludeResolver.resolveClrImports resolver program)

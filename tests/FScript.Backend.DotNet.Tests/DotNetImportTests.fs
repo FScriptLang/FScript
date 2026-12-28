@@ -25,6 +25,23 @@ type DotNetImportTests() =
         LirInterpreter.executeWithDotNetImports { ScriptName = None; Arguments = [] } grants bindings program
 
     [<Test>]
+    member _.``Nested updates copy CLR structs stored in FScript records``() =
+        let prepared,program = prepare """import dotnet::System.Drawing as Drawing
+type Shape = { Location: Drawing.Point; Label: string }
+let shape: Shape = { Location = Drawing.Point 4 5; Label = "left" }
+let moved = { shape with Location.X = 7; Location.Y = 10 }
+(shape.Location.X, moved.Location.X, moved.Location.Y)
+"""
+        let expected = "(4, 7, 10)"
+        match (executeLir HostPermissions.Native prepared program |> unwrap).Value with
+        | VTuple values -> Assert.That(values, Is.EqualTo([VInt 4L; VInt 7L; VInt 10L]))
+        | value -> Assert.Fail(sprintf "Unexpected result %A" value)
+        Assert.That(Harness.execute program,Is.EqualTo(expected))
+        let target = (Harness.csharpAssembly [] program).GetType("Generated.Program") |> nonNull
+        let result = (target.GetMethod("Run") |> nonNull).Invoke(null,[||])
+        Assert.That((target.GetMethod("FormatResult") |> nonNull).Invoke(null,[|result|]),Is.EqualTo(expected))
+
+    [<Test>]
     member _.``Async projections compose with task operations after serialization and compilation``() =
         let prepared,program = prepareAsync """import dotnet::System.IO as IO
 import dotnet::System.Net.Http as Http
