@@ -21,6 +21,11 @@ let reportTaskSharingWarning (warning: TaskSharingAnalysis.Diagnostic) =
     Console.Error.WriteLine($"{location warning.Span}: warning {warning.Code}: {warning.Message}")
     Console.Error.WriteLine($"  Related task access or capture: {location warning.RelatedSpan}")
 
+let formatSpan (span: Span) =
+    match span.Start.File with
+    | Some file -> sprintf "(%s:%d:%d)" file span.Start.Line span.Start.Column
+    | None -> sprintf "(line %d, col %d)" span.Start.Line span.Start.Column
+
 let runCompileCommand (argv: string array) =
     let usage () =
         Console.Error.WriteLine("Usage: fscript compile <program.fss> [--target <ir|csharp|dotnet>] [--output <directory>] [--reference <assembly.dll>] [--single-file|--aot] [--runtime <rid>] [--size-optimized|--no-size-optimized] [--no-aot] [--no-single-file] [--no-result]")
@@ -161,17 +166,12 @@ let runCompileCommand (argv: string array) =
                         | _ -> usage ()
                 with
                 | ParseException error -> Console.Error.WriteLine($"Parse error: {error.Message}"); 1
-                | TypeException error -> Console.Error.WriteLine($"Type error: {error.Message}"); 2
+                | TypeException error -> Console.Error.WriteLine($"Type error {formatSpan error.Span}: {error.Message}"); 2
                 | :? UnauthorizedAccessException as ex -> Console.Error.WriteLine($"FSA5101: Cannot write compiler output: {ex.Message}"); 4
                 | :? IOException as ex -> Console.Error.WriteLine($"FSA5101: Cannot write compiler output: {ex.Message}"); 4
                 | ex -> Console.Error.WriteLine(ex.Message); 4
         | Ok _ -> Console.Error.WriteLine($"File not found: {scriptPath}"); 1
         | Error message -> Console.Error.WriteLine(message); usage ()
-
-let formatSpan (span: Span) =
-    match span.Start.File with
-    | Some file -> sprintf "(%s:%d:%d)" file span.Start.Line span.Start.Column
-    | None -> sprintf "(line %d, col %d)" span.Start.Line span.Start.Column
 
 let runTypedProgram printResult (registration: ExtensionRegistration) (program: Program) =
     let typed = TypeInfer.inferProgramWithRegistration registration program

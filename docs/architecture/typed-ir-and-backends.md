@@ -23,6 +23,17 @@ This preserves source order and evaluates the base only once. The rewritten
 program goes through ordinary overload resolution and final type checking.
 The language layer imports no CLR reflection machinery.
 
+During direct import preparation the optional call observer in
+`TypeInfer.prepareMemberCallsWithObserver` records argument spans and
+reports failed applications and member selections on functions. Lexical
+bindings track the original call and the number of applied arguments through
+aliases and pipelines. Runtime maps those observations to the occurrence's
+candidate set and removes the implicit receiver from user-facing positions.
+Rejected projections remain separate from the ranked candidates. Runtime
+attaches a `DotNetDiagnostics.Diagnostic` to the original `TypeException`
+via its data dictionary and formats the same detail for CLI clients. These
+observations are local to preparation and never enter typed IR.
+
 Enum constants and patterns share a typed literal. Runtime resolves public
 literal fields by exact name, including nested CLR types. Reserved nominal
 names distinguish enums and flags from opaque objects. The portable evaluator

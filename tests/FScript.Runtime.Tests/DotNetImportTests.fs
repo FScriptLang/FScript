@@ -375,3 +375,78 @@ let direct = (next 2).has (next 3)
 let check = (next 4).has
 (direct, check (next 5), builder.Port)"""
         Assert.That(run source, Is.EqualTo("(true, true, 12345)"))
+
+[<TestFixture>]
+type DotNetDiagnosticTests() =
+    let trusted = HostInterop.withPermissions HostPermissions.Native HostInterop.empty
+    let prepare body = DotNetImports.prepareSource trusted [] ("import dotnet::System as Bcl\n" + body)
+    let diagnostic body =
+        let error = Assert.Throws<TypeException>(Action(fun () -> prepare body |> ignore)) |> nonNull
+        let detail = DotNetDiagnostics.tryGet error |> Option.get
+        let value = match (error :> exn) with TypeException value -> value | _ -> raise error
+        Assert.That(value.Span, Is.EqualTo(detail.Span))
+        Assert.That(value.Message, Is.EqualTo(DotNetDiagnostics.format detail))
+        Assert.That(value.Message, Does.Not.Contain("#dotnet"))
+        detail
+
+    [<Test>]
+    member _.``Lookup failures distinguish absent types, assemblies, members and unprojectable signatures`` () =
+        let issue body = (diagnostic body).Issue
+        Assert.That(issue "Bcl.DoesNotExist.Call()", Is.EqualTo(DotNetDiagnostics.UnknownType))
+        Assert.That(issue "import dotnet::System.Net.Http as Http\nHttp.HttpMethod.Get",
+                    Is.EqualTo(DotNetDiagnostics.UnavailableAssembly "System.Net.Http"))
+        Assert.That(issue "Bcl.Math.NoSuchMethod()", Is.EqualTo(DotNetDiagnostics.MissingMember "public static method or property"))
+        let encoding = diagnostic "import dotnet::System.Text as Text\nText.Encoding.UTF8"
+        Assert.That(encoding.Issue, Is.EqualTo(DotNetDiagnostics.UnsupportedSignature))
+        Assert.That(encoding.Rejected.Head.Reason, Does.Contain("System.Text.Encoding").And.Contain("abstract"))
+
+    [<Test>]
+    member _.``Advice distinguishes ambiguous references from identical projections`` () =
+        let abs = diagnostic "Bcl.Math.Abs"
+        Assert.That(abs.Issue, Is.EqualTo(DotNetDiagnostics.Ambiguous))
+        Assert.That(abs.Candidates |> List.map _.ScriptType, Is.EquivalentTo([TFun(TInt,TInt); TFun(TFloat,TFloat)]))
+        Assert.That(DotNetDiagnostics.format abs, Does.Contain("Add a type annotation"))
+        let product = diagnostic "let product: int = Bcl.Math.BigMul 3 4"
+        Assert.That(DotNetDiagnostics.format product, Does.Contain("cannot distinguish"))
+
+    [<TestCase("Bcl.Math.Abs \"42\"", 1, 14)>]
+    [<TestCase("\"42\" |> Bcl.Math.Abs", 1, 1)>]
+    [<TestCase("Bcl.Math.Pow 1.0 \"x\"", 2, 18)>]
+    [<TestCase("let power = Bcl.Math.Pow 1.0\npower \"x\"", 2, 7)>]
+    member _.``Invalid arguments point to the expression including pipes and aliases`` (body: string,index: int,column: int) =
+        let detail = diagnostic body
+        Assert.That(detail.Span.Start.Column, Is.EqualTo(column))
+        match detail.Issue with
+        | DotNetDiagnostics.ArgumentMismatch(i,TString,expected) ->
+            Assert.That(i, Is.EqualTo(index))
+            Assert.That(expected, Is.EquivalentTo(if index = 1 then [TInt;TFloat] else [TFloat]))
+        | other -> Assert.Fail(string other)
+
+    [<Test>]
+    member _.``Rejected callback survives a mismatch with the supported string overload`` () =
+        let detail = diagnostic "import dotnet::System.Text.RegularExpressions as Rx\nRx.Regex.Replace \"ab\" \".\" (fun m -> \"x\")"
+        Assert.That(detail.Span.Start.Column, Is.EqualTo(27))
+        Assert.That(detail.Rejected.Head.Reason, Does.Contain("MatchEvaluator").And.Contain("delegate"))
+        Assert.That(detail.Rejected.Head.InputCount, Is.EqualTo(3))
+
+    [<Test>]
+    member _.``Partial application is legal until the result is used as an object`` () =
+        let source = "import dotnet::System.Text.Json as Json\nlet element = Json.JsonElement.Parse \"42\"\n"
+        prepare (source + "let value = element (Json.JsonDocumentOptions())\nvalue.GetInt32()") |> ignore
+        let detail = diagnostic (source + "element.GetInt32()")
+        Assert.That(detail.Span.Start.Line, Is.EqualTo(4))
+        match detail.Issue with
+        | DotNetDiagnostics.IncompleteApplication [[p]] ->
+            Assert.That(p.Name, Is.EqualTo("options"))
+            Assert.That(p.ClrType, Is.EqualTo("System.Text.Json.JsonDocumentOptions"))
+            Assert.That(p.Optional, Is.True)
+        | other -> Assert.Fail(string other)
+
+    [<Test>]
+    member _.``Lowered instance methods and setters exclude the receiver from argument positions`` () =
+        let method = diagnostic "let day = Bcl.DateTime 2026 12 25\nday.AddDays \"bad\""
+        Assert.That(method.Span.Start.Column, Is.EqualTo(13))
+        Assert.That(method.Issue, Is.EqualTo(DotNetDiagnostics.ArgumentMismatch(1,TString,[TFloat])))
+        let setter = diagnostic "let u = Bcl.UriBuilder()\n{ u with Port = \"bad\" }"
+        Assert.That(setter.Span.Start.Column, Is.EqualTo(17))
+        Assert.That(setter.Issue, Is.EqualTo(DotNetDiagnostics.ArgumentMismatch(1,TString,[TInt])))

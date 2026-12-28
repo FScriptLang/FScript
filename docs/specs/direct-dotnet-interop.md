@@ -321,6 +321,42 @@ types are excluded. Fields other than enum constants, indexers, generic
 methods, nested collections, dictionaries, callbacks, tasks and NuGet
 discovery are outside this milestone.
 
+### Reading overload diagnostics
+
+Direct imports report type errors before evaluation. The CLI shows the source
+location and up to four examples per group, with a count of omitted examples.
+Candidate entries pair CLR signatures with their projected FScript types.
+
+| Expression | What to check |
+| --- | --- |
+| `Bcl.Math.Abs "42"` | Argument 1 is a string. Pass an `int` or `float`. A pipeline points to the piped argument. |
+| `Bcl.Math.Abs` | Select a signature with a type annotation. An annotation cannot separate CLR signatures that project to the same FScript type, as in the `BigMul` example above. |
+| `Text.Encoding.UTF8` | The property exists, but its result is an abstract class. For UTF-8 bytes use `(Text.UTF8Encoding()).GetBytes "A"`. |
+| `Rx.Regex.Replace "ab" "." (fun m -> "x")` | The string overload expects a string at argument 3. The delegate overload is listed separately with the reason it was rejected. |
+
+A partial application remains a function. Selecting a member on it can
+identify the missing parameters, including those marked optional by .NET.
+Supply those values explicitly, either now or when calling the function later.
+
+```fsharp
+import dotnet::System.Text.Json as Json
+
+let parse = Json.JsonElement.Parse "42"
+// parse.GetInt32() would still need options of type JsonDocumentOptions.
+let element = parse (Json.JsonDocumentOptions())
+element.GetInt32()
+```
+
+Lookup distinguishes unknown names, missing public members and unsupported
+signatures. A known type in the excluded `System.Net.Http` assembly receives
+an unavailable-assembly diagnostic. Unknown names are resolved only against
+the known framework metadata.
+
+Hosts can call `DotNetDiagnostics.tryGet` on a caught `TypeException` to
+retrieve the issue, source span, member, candidates and rejection details
+without parsing the message. Argument positions start at one and exclude the
+receiver and output parameters. Ordinary type errors return `None`.
+
 ## Trust and targets
 
 Only enable these imports for scripts you trust with the entire process.

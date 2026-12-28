@@ -4,6 +4,7 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- See which argument failed in a direct .NET call, why overloads were rejected and when a partial application still needs arguments.
 - Review 67 common .NET interop tasks, their compatibility across execution targets and workarounds for unsupported calls.
 - Use `|||`, `&&&`, `^^^` and `~` with integers and .NET flag enums, including in reusable functions with a `bitwise` constraint.
 - Use .NET enum constants in calls and patterns, and combine, remove, toggle or test flags with extension functions.

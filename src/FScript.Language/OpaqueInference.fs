@@ -1,5 +1,10 @@
 namespace FScript.Language
 
+/// Evidence gathered only during optional host member discovery.
+type CallObservation =
+    | Argument of expression: Expr * actual: Type * rejected: bool
+    | FunctionMember of selection: Span
+
 /// Generalization and forwarding rules shared by registered opaque host types.
 /// Only type arguments participate; private payloads are never inspected.
 module internal OpaqueInference =
@@ -92,6 +97,8 @@ module internal OpaqueInference =
           OpaqueEffects: Map<string,OpaqueEffect>
           Members: Map<Type * string, ExtensionMember>
           Rewrites: System.Collections.Generic.Dictionary<Expr, Expr>
+          CallProbe: (Expr -> int -> CallObservation -> unit) option
+          CallOrigins: Map<string,Expr * int>
           MemberProbe: (Type -> Expr -> Scheme option) option
           UnitCall: Expr option
           Frames: ResizeArray<ResizeArray<OpaqueEffect>> }
@@ -102,13 +109,30 @@ module internal OpaqueInference =
                 if needsSubstitution scheme then env.OpenSchemes.Add(name, scheme)
                 else env.OpenSchemes.Remove name
             { env with Schemes = env.Schemes.Add(name, scheme); OpenSchemes = candidates }
+        member env.CallOrigin expr =
+            let rec loop count = function
+                | EParen(e,_) -> loop count e
+                | EApply(fn,_,_) | EBinOp("|>",_,fn,_) -> loop (count+1) fn
+                | EVar(name,_) as e ->
+                    match env.CallOrigins.TryFind name with
+                    | Some(root,n) -> root,n+count
+                    | None -> e,count
+                | root -> root,count
+            loop 0 expr
         member env.Add(name,scheme) =
-            { env.BindScheme(name, scheme) with OpaqueEffects=env.OpaqueEffects.Remove name }
+            { env.BindScheme(name, scheme) with CallOrigins=env.CallOrigins.Remove name; OpaqueEffects=env.OpaqueEffects.Remove name }
         member env.AddValue(name,scheme,effect) =
             let (Forall(_,typ))=scheme
             let effect=retainOpaqueEffect typ effect
             { env.BindScheme(name, scheme) with
+                CallOrigins=env.CallOrigins.Remove name
                 OpaqueEffects=if effect=noOpaque then env.OpaqueEffects.Remove name else env.OpaqueEffects.Add(name,effect) }
+
+        member env.AddBinding(name,scheme,effect,source) =
+            let bound = env.AddValue(name,scheme,effect)
+            match env.CallProbe,scheme with
+            | Some _,Forall(_,TFun _) -> { bound with CallOrigins = bound.CallOrigins.Add(name,env.CallOrigin source) }
+            | _ -> bound
 
     // Keep only variables belonging to an existing instance monomorphic.
     let generalizeValue typeDefs effect generalize typ =

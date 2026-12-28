@@ -1451,6 +1451,17 @@ let upper = String.toUpper snapshot
         Assert.That(error, Does.Contain("not compilation"))
 
     [<Test>]
+    member _.``Direct overload errors have the same location in scripts and compilation`` () =
+        let repo = findRepoRoot()
+        use temp = new PermissionDirectory("fscript-overload-")
+        let script = Path.Combine(temp.FullName, "bad.fss")
+        File.WriteAllText(script, "import dotnet::System as Bcl\nBcl.Math.Abs \"42\"")
+        for args in [["--permissions"; "Native"; script]; ["compile"; script; "--target"; "ir"]] do
+            let status, _, error = runCliRaw repo temp.FullName args None
+            Assert.That(status, Is.EqualTo(2), error)
+            Assert.That(error, Does.Contain("bad.fss:2:14").And.Contain("Argument 1").And.Contain("got string"))
+
+    [<Test>]
     member _.``Direct BCL calls require Native in scripts and publish standalone with AOT`` () =
         let repo = findRepoRoot()
         use temp = new PermissionDirectory("fscript-bcl-")

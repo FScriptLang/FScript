@@ -21,6 +21,7 @@
   <ItemGroup>
     <Compile Include="Types.fs" />
     <Compile Include="Common.fs" />
+    <Compile Include="DotNetDiagnostics.fs" />
     <Compile Include="DotNetImports.fs" />
     <Compile Include="ExtensionBridge.fs" />
     <Compile Include="Decode.fs" />

@@ -271,6 +271,19 @@ module TypeInfer =
             | _ -> arg
         unifyWithShapes env.CanonicalDefinitions (Types.expand typeDefs) fn (TFun(argument, result)) span
 
+    let private checkApplication (env: InferenceEnv) typeDefs fn arg fnType argType result span =
+        match env.CallProbe with
+        | None -> unifyCall env typeDefs fnType argType result span
+        | Some observe ->
+            let root,index = env.CallOrigin fn
+            let subst =
+                try unifyCall env typeDefs fnType argType result span
+                with TypeException _ ->
+                    observe root index (Argument(arg,argType,true))
+                    reraise ()
+            observe root index (Argument(arg,argType,false))
+            subst
+
     let private instantiateWith (freshMap: Map<int, Type>) t =
         let rec subst t =
             match t with
@@ -1362,7 +1375,7 @@ module TypeInfer =
                 let env2 = applyEnv s1 env
                 let s2, t2, _ = inferExpr telemetry typeDefs constructors scope env2 arg
                 let tv = Types.freshVar()
-                let s3 = unifyCall env typeDefs (applyType s2 t1) t2 tv span
+                let s3 = checkApplication env typeDefs fn arg (applyType s2 t1) t2 tv span
                 let combined = compose s3 (compose s2 s1)
                 let keySubst = constrainMapKeyTypes typeDefs span (applyType combined (TFun(t2, tv)))
                 let s = compose keySubst combined
@@ -1444,7 +1457,7 @@ module TypeInfer =
                 let env1 = applyEnv sValue env
                 let scheme =
                     generalizeValue typeDefs (effectOf valueInfo |> applyOpaqueEffect sValue) (fun inferred -> generalizeBinding scope env1.OpenSchemes sValue explicitParameters inferred span) (applyType sValue t1)
-                let env2 = env1.AddValue(name, scheme, effectOf valueInfo |> applyOpaqueEffect sValue)
+                let env2 = env1.AddBinding(name, scheme, effectOf valueInfo |> applyOpaqueEffect sValue,value)
                 let s2, t2, _ =
                     withLocalBindings telemetry [ name ] (fun () ->
                         inferExpr telemetry typeDefs constructors scope env2 body)
@@ -1786,6 +1799,11 @@ module TypeInfer =
                         let t = instantiate scheme
                         s1, t, asTyped telemetry expr t
                     | None ->
+                        match env.CallProbe,receiver with
+                        | Some observe,TFun _ ->
+                            let root,count = env.CallOrigin target
+                            observe root count (FunctionMember span)
+                        | _ -> ()
                         let sField, tField = inferRecordField s1 tTarget
                         sField, tField, asTyped telemetry expr tField
                 | Some memberInfo ->
@@ -1883,7 +1901,7 @@ module TypeInfer =
                 let env2 = applyEnv s1 env
                 let s2, tRight, _ = inferExpr telemetry typeDefs constructors scope env2 b
                 let tv = Types.freshVar()
-                let s3 = unifyCall env typeDefs (applyType s2 tRight) (applyType s2 tLeft) tv span
+                let s3 = checkApplication env typeDefs b a (applyType s2 tRight) (applyType s2 tLeft) tv span
                 let combined = compose s3 (compose s2 s1)
                 let keySubst = constrainMapKeyTypes typeDefs span (applyType combined (TFun(tLeft, tv)))
                 let s = compose keySubst combined
@@ -2316,7 +2334,7 @@ module TypeInfer =
                     result
             mapTypedExpressions rewrite typed, expressions |> List.map (fun item -> { item with Expr = rewrite item.Expr })
 
-    let private inferProgramWithExternsRawAndLocals memberProbe (captureTelemetry: bool) (registration: ExtensionRegistration) (program: Program) : TypedProgram * LocalVariableTypeInfo list * ResolvedExpressionType list =
+    let private inferProgramWithExternsRawAndLocals memberProbe callProbe (captureTelemetry: bool) (registration: ExtensionRegistration) (program: Program) : TypedProgram * LocalVariableTypeInfo list * ResolvedExpressionType list =
         let attributes, program = unwrapProgramAttributes program
         let externs = registration.Functions
         let hostDefinitions =
@@ -2412,6 +2430,8 @@ module TypeInfer =
         let mutable env =
             { Members = Map.empty
               MemberProbe = memberProbe
+              CallProbe = callProbe
+              CallOrigins = Map.empty
               Rewrites = rewrites
               UnitCall = None
               CanonicalDefinitions = typeDefs
@@ -2559,7 +2579,7 @@ module TypeInfer =
                         validateMapKeyTypes typeDefs span inferred
                         let scheme =
                             generalizeValue typeDefs (effectOf valueInfo |> applyOpaqueEffect s) (fun typ -> generalizeBinding scope env'.OpenSchemes s explicitParameters typ span) inferred
-                        env <- env'.AddValue(name, remember scheme, effectOf valueInfo |> applyOpaqueEffect s)
+                        env <- env'.AddBinding(name, remember scheme, effectOf valueInfo |> applyOpaqueEffect s,exprVal)
                         typed.Add(TSLet(name, exprVal, inferred, false, isExported, span))
                 | SLetPattern(pattern, expr, isExported, span) ->
                     let startIndex =
@@ -2704,7 +2724,7 @@ module TypeInfer =
     /// Discover members on statically known receivers after extension lookup.
     /// This pass never supplies executable evidence. The returned source must be
     /// checked again with the concrete external signatures.
-    let prepareMemberCalls registration program discover =
+    let prepareMemberCallsWithObserver registration program discover observer =
         let replacements = System.Collections.Generic.Dictionary<Expr, MemberReplacement>(HashIdentity.Reference)
         let arities = System.Collections.Generic.Dictionary<Expr,int>(HashIdentity.Reference)
         let rec mapProgram visit = function
@@ -2737,7 +2757,13 @@ module TypeInfer =
                 deferred.Add(target,expr)
                 Some(Forall([],Types.freshVar()))
             | _ -> select receiver expr
-        let _,_,observed = inferProgramWithExternsRawAndLocals (Some probe) true registration program
+        let observe callback root index observation =
+            // A discovered instance member has an implicit receiver in its
+            // lowered signature. Use its lowered argument indices on every pass.
+            match replacements.TryGetValue root with
+            | true,MemberExpression(EApply(EVar _ as fn,_,_)) -> callback fn (index+1) observation
+            | _ -> callback root index observation
+        let _,_,observed = inferProgramWithExternsRawAndLocals (Some probe) (Option.map observe observer) true registration program
         let mutable resolvedLater = false
         if deferred.Count > 0 then
             let evidence = observed |> List.map (fun entry -> Ast.spanOfExpr entry.Expr,entry.Type) |> Map.ofList
@@ -2776,6 +2802,9 @@ module TypeInfer =
                 | _ -> children expr
         program |> List.map (mapProgram rewrite), resolvedLater
 
+    let prepareMemberCalls registration program discover =
+        prepareMemberCallsWithObserver registration program discover None
+
     let private requiresEvaluationEvidence registration =
         registration.Functions |> List.exists (fun ext -> ext.Name = JsonDeserialization.name)
 
@@ -2790,7 +2819,7 @@ module TypeInfer =
 
     let private inferForEvaluation registration program =
         let capture = requiresEvaluationEvidence registration || (program |> List.exists (unwrapStatementAttributes >> snd >> function SType d -> not d.PrivateFields.IsEmpty | _ -> false))
-        let typed, _, expressions = inferProgramWithExternsRawAndLocals None capture registration program
+        let typed, _, expressions = inferProgramWithExternsRawAndLocals None None capture registration program
         evaluationProgram registration typed expressions
 
     let internal specializeEvaluationType typeDefs span template instance =
@@ -2829,14 +2858,14 @@ module TypeInfer =
     let inferProgramWithExternsAndLocalVariableTypes (externs: ExternalFunction list) (program: Program) : TypedProgram * LocalVariableTypeInfo list =
         validateProgramBindings externs program
         let registration = HostInterop.ofExterns externs
-        let typed, locals, expressions = inferProgramWithExternsRawAndLocals None true registration program
+        let typed, locals, expressions = inferProgramWithExternsRawAndLocals None None true registration program
         evaluationProgram registration typed expressions, locals
 
     let inferResolvedProgramWithRegistration (registration: ExtensionRegistration) (program: Program) : ResolvedProgram =
         let externs = registration.Functions
         validateProgramBindings externs program
         let statementAttributes, _ = unwrapProgramAttributes program
-        let typed, _, expressions = inferProgramWithExternsRawAndLocals None true registration program
+        let typed, _, expressions = inferProgramWithExternsRawAndLocals None None true registration program
         let expressionTypes = expressions |> List.fold (fun state item -> Map.add item.Expr item.Type state) Map.empty
         let mutable nextSymbol = 0
         let symbols = ResizeArray<ResolvedSymbol>()
@@ -3436,14 +3465,17 @@ module TypeInfer =
             raise (TypeException { Message = "Top-level binding collides with reserved stdlib symbol"; Span = unknownSpan })
         inferForEvaluation registration program
 
-    let inferProgramWithRegistrationAndTypes (registration: ExtensionRegistration) program =
+    let inferProgramWithRegistrationAndTypesObserved (registration: ExtensionRegistration) program observer =
         let reserved = BuiltinSignatures.builtinReservedNames
         if registration.Functions |> List.exists (fun ext -> Set.contains ext.Name reserved) then
             raise (TypeException { Message = "Host extern collides with reserved stdlib symbol"; Span = unknownSpan })
         if topLevelBindingNames program |> List.exists (fun name -> Set.contains name reserved) then
             raise (TypeException { Message = "Top-level binding collides with reserved stdlib symbol"; Span = unknownSpan })
-        let typed, locals, expressions = inferProgramWithExternsRawAndLocals None true registration program
+        let typed, locals, expressions = inferProgramWithExternsRawAndLocals None observer true registration program
         evaluationProgram registration typed expressions, locals, expressions
+
+    let inferProgramWithRegistrationAndTypes registration program =
+        inferProgramWithRegistrationAndTypesObserved registration program None
 
     let inferProgramWithRegistrationAndLocalVariableTypes registration program =
         let typed, locals, _ = inferProgramWithRegistrationAndTypes registration program

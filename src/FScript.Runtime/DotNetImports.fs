@@ -6,6 +6,7 @@ open FScript.Language
 
 /// Explicit opt-in for trusted scripts. Ordinary host registration never discovers CLR members.
 module DotNetImports =
+    open DotNetDiagnostics
     type Binding =
         { Function: ExternalFunction
           Method: MethodBase }
@@ -155,15 +156,40 @@ module DotNetImports =
 
     let private accessor (m: MethodBase) prefix = m.IsSpecialName && m.Name.StartsWith(prefix, StringComparison.Ordinal)
 
-    let private candidate register read (declaring: System.Type) (method: MethodBase) =
+    let private unsupported (t: System.Type) =
+        let reason =
+            if t.IsByRef then "ref and in parameters and byref returns are unsupported"
+            elif t.IsPointer then "pointer"
+            elif t.IsByRefLike then "byref-like type"
+            elif typeof<Delegate>.IsAssignableFrom t then "delegate"
+            elif t.IsInterface then "interface"
+            elif typeof<Threading.Tasks.Task>.IsAssignableFrom t then "asynchronous task"
+            elif typeof<IDisposable>.IsAssignableFrom t || typeof<IAsyncDisposable>.IsAssignableFrom t then "disposable type"
+            elif t.IsAbstract then "abstract class"
+            elif typeof<Collections.IEnumerable>.IsAssignableFrom t && t <> typeof<string> then "unsupported collection shape"
+            elif t.IsGenericType then "generic type"
+            elif not (List.contains t.Assembly framework.Value) then "unavailable assembly"
+            else "no supported projection"
+        $"{t} ({reason})"
+
+    let private candidate register read (rejections: ResizeArray<Rejection>) (declaring: System.Type) (method: MethodBase) =
         let setter = accessor method "set_"
         let getter = accessor method "get_"
         let instance = not (method.IsStatic || method.IsConstructor)
         let readonlyMember (attributes: seq<CustomAttributeData>) =
             attributes |> Seq.exists (fun a -> a.AttributeType.FullName = "System.Runtime.CompilerServices.IsReadOnlyAttribute")
-        if method.ContainsGenericParameters || method.CallingConvention.HasFlag CallingConventions.VarArgs ||
-           (instance && declaring.IsValueType && not (getter || setter ||
-                readonlyMember declaring.CustomAttributes || readonlyMember method.CustomAttributes)) then []
+        let reject reason =
+            let arity =
+                method.GetParameters()
+                |> Array.filter (fun p -> not (p.ParameterType.IsByRef && p.IsOut && not p.IsIn && not method.IsConstructor))
+                |> Array.length
+            rejections.Add { ClrSignature = string method; Reason = reason; InputCount = arity }
+            []
+        if method.ContainsGenericParameters then reject "Open generic method"
+        elif method.CallingConvention.HasFlag CallingConventions.VarArgs then reject "Variable argument list"
+        elif instance && declaring.IsValueType && not (getter || setter ||
+                readonlyMember declaring.CustomAttributes || readonlyMember method.CustomAttributes) then
+            reject "Potentially mutating struct method"
         else
             // Only pure out parameters disappear from the script's inputs.
             // ref, in and mixed [In, Out] byrefs have no input projection.
@@ -207,7 +233,16 @@ module DotNetImports =
                     yield { Method = method; Arity = types.Length; Return = returnType; Outputs = projectedOutputs
                             Rank = (List.sumBy _.CollectionCost args, List.sumBy _.Numeric args, List.sumBy _.Lift args)
                             Signature = List.foldBack (fun arg rest -> TFun(arg, rest)) types resultType } ]
-            | _ -> []
+            | _ ->
+                [ for p,projections in List.zip parameters inputs do
+                    if projections.IsEmpty then yield $"Parameter '{p.Name}' uses {unsupported p.ParameterType}"
+                  for p in outputs do
+                    if not (projectedOutputs |> List.exists (fun (i,_) -> i = p.Position)) then
+                        yield $"Output '{p.Name}' uses {unsupported (p.ParameterType.GetElementType() |> nonNull)}"
+                  match method with
+                  | :? MethodInfo as m when result.IsEmpty -> yield $"Return type is {unsupported m.ReturnType}"
+                  | _ -> () ]
+                |> String.concat ". " |> reject
 
     let rec private arguments = function TFun(a,b) -> a :: arguments b | _ -> []
 
@@ -216,17 +251,34 @@ module DotNetImports =
         let best = choices |> List.map rank |> List.min
         choices |> List.filter (fun c -> rank c = best)
 
-    let private findFrameworkType typeName =
+    let private lookupType typeName =
         framework.Value
         |> List.tryPick (fun assembly -> assembly.GetType(typeName, false, false) |> Option.ofObj)
-        |> Option.filter (fun t -> t.IsVisible && not t.ContainsGenericParameters)
+        |> Option.filter _.IsVisible
+
+    let private findFrameworkType typeName =
+        lookupType typeName |> Option.filter (fun t -> not t.ContainsGenericParameters)
+
+    let private unknownType span (name: string) =
+        // Diagnostic-only exact lookup. Never add this assembly to the import set.
+        if name.StartsWith("System.Net.Http.", StringComparison.Ordinal) &&
+           typeof<Net.Http.HttpMethod>.Assembly.GetType(name,false,false) <> null then
+            report span name (UnavailableAssembly "System.Net.Http") [] []
+        else
+            match [1..8] |> List.tryPick (fun arity -> lookupType $"{name}`{arity}") with
+            | Some _ -> report span name (UnsupportedType "Open generic types are unsupported.") [] []
+            | None -> report span name UnknownType [] []
+
+    let private memberDisplay (declaring: System.Type) memberName =
+        if memberName = ".ctor" then declaring.FullName + " constructor"
+        else declaring.FullName + "." + memberName
 
     let private discover register span (declaring: System.Type) instance memberName updating =
-        let name = declaring.FullName + "." + memberName
+        let name = memberDisplay declaring memberName
         let flags = BindingFlags.Public ||| (if instance then BindingFlags.Instance else BindingFlags.Static ||| BindingFlags.DeclaredOnly)
         let methods =
             if memberName = ".ctor" then
-                if not (objectType declaring) then fail span $"Unsupported .NET constructor for '{declaring.FullName}'."
+                if not (objectType declaring) then report span name (UnsupportedType (unsupported declaring)) [] []
                 let constructors = declaring.GetConstructors() |> Array.map (fun c -> c :> MethodBase)
                 if declaring.IsValueType && not (constructors |> Array.exists (fun c -> c.GetParameters().Length = 0)) then
                     // Implicit zero initialization has no ConstructorInfo. Keep a
@@ -244,7 +296,7 @@ module DotNetImports =
                         accessor |> Option.ofObj |> Option.filter (fun m ->
                             not updating || not (m.ReturnParameter.GetRequiredCustomModifiers()
                                 |> Array.exists (fun t -> t.FullName = "System.Runtime.CompilerServices.IsExternalInit"))))
-                if updating && properties.Length = 0 then fail span $"No writable public property '{name}'."
+                if updating && properties.Length = 0 then report span name (MissingMember "writable public property") [] []
                 if properties.Length > 0 then properties |> Array.map (fun m -> m :> MethodBase)
                 else
                     declaring.GetMethods(flags)
@@ -252,10 +304,11 @@ module DotNetImports =
                     |> Array.map (fun m -> m :> MethodBase)
         if methods.Length = 0 then
             let kind = if instance then "instance method or property" else "static method or property"
-            fail span $"No public {kind} '{name}'."
+            report span name (MissingMember ("public " + kind)) [] []
         let read = Nullability.reader ()
+        let rejected = ResizeArray<Rejection>()
         let choices =
-            methods |> Array.toList |> List.collect (candidate register read declaring)
+            methods |> Array.toList |> List.collect (candidate register read rejected declaring)
             |> List.groupBy (fun c -> arguments c.Signature)
             |> List.collect (fun (_,group) ->
                 // Keep distinct output shapes until tuple patterns and result
@@ -263,8 +316,9 @@ module DotNetImports =
                 if group |> List.exists (fun c -> not c.Outputs.IsEmpty) then
                     group |> List.groupBy _.Signature |> List.collect (snd >> bestRanks)
                 else bestRanks group)
-        if choices.IsEmpty then fail span $"No supported signature for '{name}'. Expected supported scalars, .NET objects, nullable values or collections."
-        choices
+        let rejected = rejected |> Seq.sortBy _.ClrSignature |> List.ofSeq
+        if choices.IsEmpty then report span name UnsupportedSignature [] rejected
+        choices,rejected
 
     let rec internal argument (native: System.Type) value : obj | null =
         match value with
@@ -386,10 +440,68 @@ module DotNetImports =
         | TTuple xs, TTuple ys -> xs.Length = ys.Length && List.forall2 matches xs ys
         | _ -> inferred = concrete
 
+    type private Site =
+        { Display: string
+          Offset: int
+          Choices: Candidate list
+          Rejections: Rejection list
+          Arguments: Collections.Generic.Dictionary<int,Span> }
+
+    let private diagnose site span choices issue =
+        let candidates =
+            choices |> List.map (fun (c: Candidate) ->
+                let signature = match c.Signature with TFun(_,t) when site.Offset = 1 -> t | t -> t
+                { ClrSignature = string c.Method; ScriptType = signature })
+            |> List.sortBy (fun c -> c.ClrSignature, Types.typeToString c.ScriptType)
+        let rejected =
+            match issue with
+            | Ambiguous | IncompleteApplication _ -> []
+            | ArgumentMismatch(_,_,[]) -> site.Rejections
+            | _ -> site.Rejections |> List.filter (fun r -> choices |> List.exists (fun c -> c.Arity - site.Offset = r.InputCount))
+        report span site.Display issue candidates rejected
+
+    let private mismatch site span choices index actual =
+        let expected = choices |> List.choose (fun c -> arguments c.Signature |> List.tryItem index) |> List.distinct
+        diagnose site span choices (ArgumentMismatch(index + 1 - site.Offset, actual, expected))
+
+    let private noMatch site span choices inferred =
+        let rec check index remaining = function
+            | [] -> diagnose site span choices (NoMatch inferred)
+            | actual::tail ->
+                let compatible = remaining |> List.filter (fun c ->
+                    arguments c.Signature |> List.tryItem index |> Option.exists (matches actual))
+                match compatible,site.Arguments.TryGetValue index with
+                | [],(true,argSpan) when index >= site.Offset -> mismatch site argSpan remaining index actual
+                | [],_ -> diagnose site span choices (NoMatch inferred)
+                | _ -> check (index+1) compatible tail
+        check 0 choices (arguments inferred)
+
+    let private observeCall (sites: Collections.Generic.Dictionary<string,Site>) root index observation =
+        match root with
+        | EVar(name,_) when sites.ContainsKey name ->
+            let site = sites[name]
+            match observation with
+            | Argument(expr,actual,rejected) when index >= site.Offset ->
+                let span = Ast.spanOfExpr expr
+                site.Arguments[index] <- span
+                if rejected then mismatch site span site.Choices index actual
+            | FunctionMember span ->
+                let remaining = site.Choices |> List.filter (fun c -> c.Arity > index)
+                if not remaining.IsEmpty then
+                    let missing = remaining |> List.map (fun c ->
+                        c.Method.GetParameters() |> Array.toList
+                        |> List.filter (fun p -> not (c.Outputs |> List.exists (fun (i,_) -> i = p.Position)))
+                        |> List.skip (max 0 (index-site.Offset))
+                        |> List.map (fun p -> { Name = nonNull p.Name; ClrType = string p.ParameterType; Optional = p.IsOptional }))
+                    diagnose site span remaining (IncompleteApplication (List.distinct missing))
+            | _ -> ()
+        | _ -> ()
+
     let private prepare forInference (registration: ExtensionRegistration) prelude parse =
         let uses = ResizeArray<_>()
         let partial = Collections.Generic.HashSet<string>()
-        let cache = Collections.Generic.Dictionary<System.Type * bool * string * bool, Candidate list>()
+        let cache = Collections.Generic.Dictionary<System.Type * bool * string * bool, Candidate list * Rejection list>()
+        let sites = Collections.Generic.Dictionary<string,Site>()
         let types = Collections.Generic.Dictionary<string,System.Type>()
         let typeCache = Collections.Generic.Dictionary<string,System.Type option>()
         let findType name =
@@ -405,7 +517,7 @@ module DotNetImports =
             name
         let add declaring instance memberName updating supplied span =
             let key = declaring, instance, memberName, updating
-            let choices =
+            let choices,rejected =
                 match cache.TryGetValue key with
                 | true, found -> found
                 | _ ->
@@ -417,6 +529,8 @@ module DotNetImports =
             let exact = choices |> List.filter (fun c -> c.Arity = supplied + offset)
             if supplied > 0 && exact.IsEmpty then partial.Add(name) |> ignore
             let selected = if exact.IsEmpty then choices else exact
+            sites[name] <- { Display = memberDisplay declaring memberName; Offset = offset; Choices = selected
+                             Rejections = rejected; Arguments = Collections.Generic.Dictionary() }
             uses.Add(name, span, selected)
             EVar(name,span), selected
         let resolver: IncludeResolver.DotNetResolver =
@@ -429,7 +543,8 @@ module DotNetImports =
                 let name = ns + "." + typ
                 match findType name with
                 | Some t when enumType t || objectType t -> register t
-                | _ -> fail span $"Unknown or unsupported .NET type '{name}'."
+                | Some t -> report span name (UnsupportedType (unsupported t)) [] []
+                | None -> unknownType span name
               EnumLiteral = fun ns typ field span ->
                 match findType (ns + "." + typ) with
                 | Some t when enumType t ->
@@ -441,7 +556,7 @@ module DotNetImports =
                 | _ -> None
               Member = fun ns typ memberName supplied span ->
                 let typeName = ns + "." + typ
-                let declaring = findType typeName |> Option.defaultWith (fun () -> fail span $"Unknown or unsupported .NET type '{typeName}'.")
+                let declaring = findType typeName |> Option.defaultWith (fun () -> unknownType span typeName)
                 let fn, choices = add declaring false memberName false supplied span
                 if accessor choices.Head.Method "get_" then EApply(fn,EUnit span,span) else fn }
         let program = prelude @ parse resolver
@@ -476,16 +591,25 @@ module DotNetImports =
             | _ -> None
         let rec prepareMembers program =
             let probe = uses |> Seq.map (fun (name,_,choices) -> provisional name choices) |> List.ofSeq |> extend
-            let lowered, again = TypeInfer.prepareMemberCalls (forInference probe) program memberCall
+            let lowered, again = TypeInfer.prepareMemberCallsWithObserver (forInference probe) program memberCall (Some(observeCall sites))
             if again then prepareMembers lowered else lowered
-        let program = if types.Count = 0 then program else prepareMembers program
-        let display (name: string) = name.Substring(name.IndexOf('.') + 1)
-        let rec resolve pending =
+        let discoverMembers = types.Count > 0
+        let program = if discoverMembers then prepareMembers program else program
+        let infer pending =
+            let probe = pending |> List.map (fun (name,_,choices) -> provisional name choices) |> extend
+            let _,_,expressions =
+                TypeInfer.inferProgramWithRegistrationAndTypesObserved (forInference probe) program (Some(observeCall sites))
+            expressions
+        let rec resolve first pending =
             if pending |> List.forall (fun (_,_,choices) -> List.length choices = 1) then
+                // Primitive-only programs skip discovery. Property updates only
+                // become applications after discovery lowers the setters.
+                if first && not pending.IsEmpty &&
+                   (not discoverMembers || pending |> List.exists (fun (_,_,cs) -> accessor cs.Head.Method "set_")) then
+                    infer pending |> ignore
                 pending |> List.map (fun (name,span,choices) -> bind name span (List.head choices))
             else
-                let probe = pending |> List.map (fun (name,_,choices) -> provisional name choices) |> extend
-                let _,_,expressions = TypeInfer.inferProgramWithRegistrationAndTypes (forInference probe) program
+                let expressions = infer pending
                 let observed =
                     expressions |> List.choose (fun e ->
                         match e.Expr with EVar(name,_) -> Some(name, e.Type) | _ -> None) |> Map.ofList
@@ -493,7 +617,7 @@ module DotNetImports =
                 let narrowed = pending |> List.map (fun (name,span,choices) ->
                     let typ = observed |> Map.tryFind name |> Option.defaultValue (TVar 0)
                     let remaining = choices |> List.filter (fun c -> matches typ c.Signature)
-                    if remaining.IsEmpty then fail span $"No matching overload of '{display name}' for {Types.typeToString typ}."
+                    if remaining.IsEmpty then noMatch sites[name] span choices typ
                     if remaining.Length < choices.Length then changed <- true
                     name,span,remaining)
                 // Default unconstrained arguments (e.g. empty lists) to ordinary
@@ -513,16 +637,12 @@ module DotNetImports =
                                 other.Arity < c.Arity &&
                                 arguments other.Signature = List.take other.Arity (arguments c.Signature)) |> not)
                     name,span,shortest)
-                if changed then resolve narrowed
-                elif List.exists2 (fun (_,_,a) (_,_,b) -> List.length a <> List.length b) narrowed defaults then resolve defaults
+                if changed then resolve false narrowed
+                elif List.exists2 (fun (_,_,a) (_,_,b) -> List.length a <> List.length b) narrowed defaults then resolve false defaults
                 else
                     let name,span,choices = narrowed |> List.find (fun (_,_,xs) -> xs.Length > 1)
-                    let signatures = choices |> List.map (fun c -> string c.Method + " as " + Types.typeToString c.Signature) |> List.sort |> String.concat ", "
-                    let hint =
-                        if choices |> List.distinctBy _.Signature |> List.length = 1 then "The CLR overloads have the same FScript type."
-                        else "Add a type annotation."
-                    fail span $"Ambiguous .NET method '{display name}'. {hint} Candidates: {signatures}."
-        let bindings = resolve (List.ofSeq uses)
+                    diagnose sites[name] span choices Ambiguous
+        let bindings = resolve true (List.ofSeq uses)
         { Program = program; Bindings = bindings
           NativeTypes = types |> Seq.map (fun pair -> pair.Key, pair.Value) |> List.ofSeq
           Registration = extend (bindings |> List.map _.Function) }

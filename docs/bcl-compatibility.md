@@ -44,7 +44,8 @@ updating process start information and hashing a byte list.
 overloads at the binding. A typed parameter selects the integer overload.
 `JsonElement.Parse` has an optional options argument in .NET. FScript treats
 the shorter call as a partial application, so the subsequent member access
-reports that a record is required. Supplying the options fixes it.
+originally reported that a record was required. The current diagnostic names
+the missing `options` argument. Supplying the options fixes it.
 
 ```fsharp
 import dotnet::System as Bcl
@@ -80,7 +81,7 @@ combine observed diagnostics, local .NET 11 metadata and the
 | 1 | `String.Format` | The tested overload needs boxing an integer as `Object`. FScript interpolation already handles this example. |
 | 1 | `Math.BigMul` returning a single integer | Signed and unsigned 32-bit overloads both project to the same FScript signature. An `int` result annotation cannot distinguish them. |
 | 2 | LINQ `Distinct`, `Reverse` | Require closing a generic method from its input element type. `List.distinct` and `List.rev` already cover these cases. |
-| 2 | LINQ `Select`, `Regex.Replace` with a function | Require delegate conversion. `Select` also requires generic inference. The regex diagnostic currently shows a string mismatch because the delegate overload was filtered out. |
+| 2 | LINQ `Select`, `Regex.Replace` with a function | Require delegate conversion. `Select` also requires generic inference. The original string mismatch now also identifies the rejected delegate overload. |
 | 2 | `Dictionary<string,int>()`, `Environment.GetEnvironmentVariables` | A generic dictionary constructor and a non-generic `IDictionary` return need different projections. Neither is supported. |
 | 1 | `Regex.Matches(...).Count` | `MatchCollection` is a concrete enumerable outside the supported collection shapes. |
 | 2 | `JsonSerializer.Serialize`, `Deserialize` | The typed forms need generic methods and options. Deserialization also needs result-type inference. Serializer metadata and AOT behavior need separate verification. |
@@ -90,12 +91,12 @@ combine observed diagnostics, local .NET 11 metadata and the
 
 ## Recommended next steps
 
-1. **Improve diagnostics and optional arguments first.** Distinguish an
-   unavailable assembly from a missing type, show why candidate signatures
-   were filtered out, and identify a partially applied method on member
-   access. Preserve explicit partial applications. Start with trailing
-   metadata defaults and test `JsonElement.Parse` with and without options.
-   This removes friction for one measured retry. Defaults alone would leave
+The [overload diagnostics](specs/direct-dotnet-interop.md#reading-overload-diagnostics)
+now explain rejected signatures and incomplete calls. The task counts remain unchanged.
+
+1. **Consider optional arguments alongside FScript defaults.** Test
+   `JsonElement.Parse` with and without options while preserving intentional
+   partial applications. This would remove friction for one measured retry. Defaults alone would leave
    the 24 blocked tasks unresolved.
 2. **Try a small set of non-owning abstract and interface types.** Test
    `Encoding.UTF8` and `IFormatProvider` with exact overloads ranked above
