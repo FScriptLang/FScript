@@ -881,3 +881,9 @@ dotnet :: [2]""" with
         match Helpers.parse "{ Bcl.UriBuilder() with\n    Port = 8080\n    Path = \"/docs\" }" with
         | [ SExpr(ERecordUpdate(EApply(_,EUnit _,_),[("Port",_);("Path",_)],_)) ] -> ()
         | _ -> Assert.Fail("Expected a constructor followed by ordered updates")
+
+    [<Test>]
+    member _.``Qualified constant patterns preserve nested names for import resolution`` () =
+        match Helpers.parse "match value with | Bcl.Environment.SpecialFolder.Personal -> true | _ -> false" with
+        | [ SExpr(EMatch(_, (PUnionCase(Some "Bcl.Environment.SpecialFolder", "Personal", None, _), _, _, _) :: _, _)) ] -> ()
+        | _ -> Assert.Fail("Expected a qualified constant pattern")

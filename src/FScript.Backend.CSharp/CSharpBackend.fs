@@ -201,6 +201,7 @@ module CSharpBackend =
         let fresh prefix = temporary <- temporary + 1; prefix + string temporary
         let constant = function
             | Lir.Unit -> "default(Unit)"
+            | Lir.Enum e -> $"unchecked(({csType (TNamed e.TypeName)}){uint64 e.Bits}UL)"
             | Lir.Int value -> if value = Int64.MinValue then "long.MinValue" else string value + "L"
             | Lir.Float value -> if Double.IsNaN value then "double.NaN" elif Double.IsPositiveInfinity value then "double.PositiveInfinity" elif Double.IsNegativeInfinity value then "double.NegativeInfinity" else value.ToString("R", Globalization.CultureInfo.InvariantCulture) + "d"
             | Lir.Bool value -> if value then "true" else "false"
@@ -1052,6 +1053,8 @@ module CSharpBackend =
                             match operation with
                             | Lir.IntAdd | Lir.FloatAdd | Lir.NumericAdd -> "+" | Lir.IntSubtract | Lir.FloatSubtract | Lir.NumericSubtract -> "-"
                             | Lir.IntMultiply | Lir.FloatMultiply | Lir.NumericMultiply -> "*" | Lir.IntDivide | Lir.FloatDivide | Lir.NumericDivide -> "/"
+                            | Lir.Flags Combine -> "|" | Lir.Flags Toggle -> "^"
+                            | Lir.Flags Remove -> "& ~" | Lir.Flags Has -> "&"
                             | Lir.IntRemainder -> "%" | Lir.NumericLessThan -> "<" | Lir.NumericGreaterThan -> ">"
                             | Lir.NumericLessThanOrEqual -> "<=" | Lir.NumericGreaterThanOrEqual -> ">="
                             | Lir.BooleanAnd -> "&&" | Lir.BooleanOr -> "||" | Lir.StructuralEqual -> "="
@@ -1064,6 +1067,9 @@ module CSharpBackend =
                         | (Lir.IntDivide | Lir.NumericDivide | Lir.IntRemainder), Lir.Constant(Lir.Int Int64.MinValue), Lir.Constant(Lir.Int -1L) ->
                             let methodName = if operation = Lir.IntRemainder then "IntRemainder" else "IntDivide"
                             $"FsPure.{methodName}({emit left}, {emit right})"
+                        | Lir.Flags Has,_,_ ->
+                            let flags,mask = fresh "flags",fresh "mask"
+                            wrap "bool" $"var {flags} = {emit left}; var {mask} = {emit right}; return ({flags} & {mask}) == {mask};"
                         | _ when op = "=" -> equal left.Type (emit left) (coerce right.Type left.Type (emit right))
                         | _ -> $"({emit left} {op} {emit right})"
                     | Lir.Tuple items ->
@@ -1343,6 +1349,7 @@ module CSharpBackend =
                     | TTuple items ->
                         items |> List.mapi (fun i t -> $"{eqName t}(a.Item{i},b.Item{i})") |> joinChecks,
                         "\"(\" + " + (items |> List.mapi (fun i t -> $"{fmtName t}(value.Item{i})") |> String.concat " + \", \" + ") + " + \")\""
+                    | THostManaged(name,_) when Types.isEnumName name -> "a == b","value.ToString()"
                     | THostManaged(name,_) when Types.isDotNetName name ->
                         "throw new InvalidOperationException(\"CLR objects do not support structural equality.\")", quote $"<{Types.displayName name}>"
                     | TRecord fields | THostManaged(_,fields) ->

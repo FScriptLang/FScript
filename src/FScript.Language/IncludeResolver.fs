@@ -13,6 +13,7 @@ module IncludeResolver =
     type DotNetResolver =
         { Import: string -> Span -> unit
           TypeName: string -> string -> Span -> string
+          EnumLiteral: string -> string -> string -> Span -> Literal option
           Member: string -> string -> string -> int -> Span -> Expr }
 
 #if FABLE_COMPILER
@@ -371,9 +372,9 @@ module IncludeResolver =
 
         let typeName span name =
             match parseDotted name with
-            | [alias; name] when namespaces.ContainsKey alias ->
+            | alias :: parts when not parts.IsEmpty && namespaces.ContainsKey alias ->
                 let ns, resolver = namespaces[alias]
-                resolver.TypeName ns name span
+                resolver.TypeName ns (String.concat "+" parts) span
             | _ -> rewriteTypeName aliases selfPrefix topLevelTypeNames name
 
         // A private case never participates in another file's unqualified
@@ -405,6 +406,12 @@ module IncludeResolver =
                     span)
             | PSome (inner, span) ->
                 PSome(rewritePattern rename inner, span)
+            | PUnionCase (Some qualifier, caseName, payload, span) when namespaces.ContainsKey (List.head (parseDotted qualifier)) ->
+                let parts = parseDotted qualifier
+                let ns,resolver = namespaces[parts.Head]
+                match resolver.EnumLiteral ns (String.concat "+" parts.Tail) caseName span, payload with
+                | Some literal, None -> PLiteral(literal,span)
+                | _ -> raise (TypeException { Span = span; Message = "Expected a qualified .NET enum constant." })
             | PUnionCase (qualifier, caseName, payload, span) ->
                 PUnionCase(
                     rewriteTypeQualifier aliases selfPrefix topLevelTypeNames (Option.orElseWith (fun () -> privateCases.TryFind caseName) qualifier),
@@ -510,7 +517,15 @@ module IncludeResolver =
             | EFieldGet (target, fieldName, span) ->
                 // Resolve just the module member. Further dots may project fields
                 // whose visibility depends on the type of the imported value.
+                let rec enumLiteral parts = function
+                    | EFieldGet(parent,part,_) -> enumLiteral (part::parts) parent
+                    | EVar(root,_) when not parts.IsEmpty && namespaces.ContainsKey root && not (boundNames.Contains root) ->
+                        let ns,resolver = namespaces[root]
+                        resolver.EnumLiteral ns (String.concat "+" parts) fieldName span
+                    | _ -> None
+                let literal = if namespaces.IsEmpty then None else enumLiteral [] target
                 match target with
+                | _ when literal.IsSome -> ELiteral(literal.Value,span)
                 | EFieldGet(EVar(root, _), typeName, _) when namespaces.ContainsKey root && not (boundNames.Contains root) ->
                     let ns, resolver = namespaces[root]
                     resolver.Member ns typeName fieldName supplied span

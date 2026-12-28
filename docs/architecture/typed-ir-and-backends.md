@@ -23,6 +23,21 @@ This preserves source order and evaluates the base only once. The rewritten
 program goes through ordinary overload resolution and final type checking.
 The language layer imports no CLR reflection machinery.
 
+Enum constants and patterns share a typed literal. Runtime resolves public
+literal fields by exact name, including nested CLR types. Reserved nominal
+names distinguish enums and flags from opaque objects. The portable evaluator
+and serialized LIR carry bits and display names as data. Only the trusted
+call boundary converts between these values and boxed CLR enums. Equality
+and pattern checks use the nominal type and bits, so aliases compare equal.
+Match coverage treats enums as open sets.
+
+After ordinary extension lookup, a saturated flag extension lowers to a
+binary primitive. A partial application captures the receiver once. LIR
+folds literal operands and preserves dynamic operations for the interpreter
+or native emitter. C# and IL use native enum constants and bitwise operations.
+The all-bits test evaluates each operand once. These operations are pure,
+while a property read or method call used as an operand retains its effects.
+
 The interpreter carries objects in opaque payloads with no field snapshots.
 It copies boxed structs before property access and preserves class references.
 LIR transports the payload and descriptor, then validates results against

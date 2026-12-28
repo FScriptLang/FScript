@@ -104,7 +104,14 @@ module Types =
     let dotNetPrefix = "#dotnet."
 
     let isDotNetName (name: string) = name.StartsWith(dotNetPrefix, System.StringComparison.Ordinal)
-    let displayName (name: string) = if isDotNetName name then name.Substring(dotNetPrefix.Length) else name
+    let enumPrefix = dotNetPrefix + "enum."
+    let flagsPrefix = dotNetPrefix + "flags."
+    let isFlagsName (name: string) = name.StartsWith(flagsPrefix, System.StringComparison.Ordinal)
+    let isEnumName (name: string) = isFlagsName name || name.StartsWith(enumPrefix, System.StringComparison.Ordinal)
+    let displayName (name: string) =
+        if isEnumName name then name.Substring(name.IndexOf('.', dotNetPrefix.Length) + 1).Replace('+', '.')
+        elif isDotNetName name then name.Substring(dotNetPrefix.Length)
+        else name
 
     let mutable private nextId = 0
 

@@ -3,6 +3,7 @@ import dotnet::System.IO as IO
 import dotnet::System.Linq as Linq
 import dotnet::System.Drawing as Drawing
 import dotnet::System.Net as Net
+import dotnet::System.Text.RegularExpressions as Rx
 
 // The process arguments include the launcher. Env.Arguments contains only script arguments.
 let processArgs: string list = Bcl.Environment.GetCommandLineArgs()
@@ -52,4 +53,16 @@ let basics = (List.length processArgs > 0, IO.Path.GetFileName relativePath, mag
 let conversions = (decoded, largest, hasHome)
 let objects = (builder.Port, destination, point.X, moved.X, tomorrow.Day)
 
-(basics, conversions, objects, outputs)
+// Enum values are nominal. Match unknown values with a catch-all.
+let weekend =
+    match date.DayOfWeek with
+    | Bcl.DayOfWeek.Saturday -> true
+    | Bcl.DayOfWeek.Sunday -> true
+    | _ -> false
+
+// Flag extensions return new values. The original options stay unchanged.
+let options = Rx.RegexOptions.IgnoreCase.combine Rx.RegexOptions.Multiline
+let matched = Rx.Regex.IsMatch "Hello" "^hello$" options
+let enums = (date.DayOfWeek, weekend, matched, options.has Rx.RegexOptions.IgnoreCase)
+
+(basics, conversions, objects, outputs, enums)

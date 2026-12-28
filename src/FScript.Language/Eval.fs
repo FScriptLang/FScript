@@ -200,6 +200,9 @@ module Eval =
 
     let private literalToValue lit =
         match lit with
+        | LEnum value ->
+            let descriptor = { Name = value.TypeName; Fields = Map.empty; HostManaged = true; TypeParameters = [] }
+            VHostManaged { Descriptor = descriptor; Fields = Map.empty; Payload = value }
         | LInt v -> VInt v
         | LFloat v -> VFloat v
         | LBool v -> VBool v
@@ -216,6 +219,7 @@ module Eval =
             xs |> List.map valueToInterpolationString |> String.concat ";" |> sprintf "[%s]"
         | VTuple xs ->
             xs |> List.map valueToInterpolationString |> String.concat ", " |> sprintf "(%s)"
+        | VHostManaged host when Types.isEnumName host.Descriptor.Name -> string host.Payload
         | VHostManaged host when Types.isDotNetName host.Descriptor.Name -> $"<{Types.displayName host.Descriptor.Name}>"
         | VRecord fields
         | VHostManaged { Fields = fields } ->
@@ -259,6 +263,8 @@ module Eval =
             xs.Length = ys.Length && List.forall2 valuesEqual xs ys
         | VTuple xs, VTuple ys ->
             xs.Length = ys.Length && List.forall2 valuesEqual xs ys
+        | VHostManaged a, VHostManaged b when Types.isEnumName a.Descriptor.Name && Types.isEnumName b.Descriptor.Name ->
+            a.Descriptor.Name = b.Descriptor.Name && (unbox<EnumValue> a.Payload).Bits = (unbox<EnumValue> b.Payload).Bits
         | VHostManaged host, _ | _, VHostManaged host when Types.isDotNetName host.Descriptor.Name ->
             raise (EvalException { Message = "CLR objects do not support structural equality."; Span = unknownSpan })
         | VHostManaged left, VHostManaged right when not (left.Descriptor.TypeParameters.IsEmpty && right.Descriptor.TypeParameters.IsEmpty) ->
@@ -569,6 +575,13 @@ module Eval =
                 | "<=" -> VBool(x <= y)
                 | _ -> VBool(x >= y)
             | _ -> raise (EvalException { Message = "Numeric operands required"; Span = span })
+        | _ when FlagOperation.TryParse(op).IsSome ->
+            match av,bv with
+            | VHostManaged a,VHostManaged b ->
+                match (FlagOperation.TryParse(op).Value).Apply(unbox a.Payload,unbox b.Payload) with
+                | Choice1Of2 value -> literalToValue (LEnum value)
+                | Choice2Of2 value -> VBool value
+            | _ -> invalidOp "Expected flag operands."
         | "=" ->
             try VBool (valuesEqual av bv)
             with EvalException error -> raise (EvalException { error with Span = span })

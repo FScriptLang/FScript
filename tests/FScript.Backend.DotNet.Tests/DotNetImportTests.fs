@@ -179,3 +179,46 @@ let previous: Bcl.Guid = Trace.EventSource.SetCurrentThreadActivityId current
         let _, program = prepare "import dotnet::System as Bcl\nlet ignored = Bcl.Math.DivRem 7 0\n42"
         let error = Assert.Throws<Reflection.TargetInvocationException>(fun () -> Harness.execute program |> ignore) |> nonNull
         Assert.That(error.GetBaseException(), Is.TypeOf<DivideByZeroException>())
+
+    [<Test>]
+    member _.``Enums and dynamic flags survive IR round trip CSharp and IL`` () =
+        let prepared,program = prepare """import dotnet::System as Bcl
+import dotnet::System.Text.RegularExpressions as Rx
+let (ok, uri) = Bcl.Uri.TryCreate "https://example.com" Bcl.UriKind.Absolute
+let day = (Bcl.DateTime 2026 12 25).DayOfWeek
+let weekend =
+    match day with
+    | Bcl.DayOfWeek.Saturday -> true
+    | Bcl.DayOfWeek.Sunday -> true
+    | _ -> false
+let folder: Bcl.Environment.SpecialFolder = Bcl.Environment.SpecialFolder.Personal
+let alias = folder = Bcl.Environment.SpecialFolder.MyDocuments
+let pattern = Rx.Regex "^hello$" Rx.RegexOptions.IgnoreCase
+let flags = pattern.Options
+let add = flags.combine
+let both = add Rx.RegexOptions.Multiline
+let removed = both.remove flags
+let toggled = removed.toggle flags
+let matched = Rx.Regex.IsMatch "Hello" "^hello$" toggled
+(ok, matched, weekend, alias, both.has flags, removed, day, [Some day] = [Some (Bcl.DayOfWeek.Friday)])"""
+        let context = { ScriptName = None; Arguments = [] }
+        let bindings = prepared.Bindings |> List.map (fun b -> b.Function, b.Method)
+        match (LirInterpreter.executeWithDotNetImports context HostPermissions.Native bindings program |> unwrap).Value with
+        | VTuple [VBool true; VBool true; VBool false; VBool true; VBool true; VNative(_,a); VNative(_,b); VBool true] ->
+            Assert.That((string a,string b), Is.EqualTo(("Multiline","Friday")))
+        | value -> Assert.Fail(sprintf "Unexpected result %A" value)
+        let expected = "(true, true, false, true, true, Multiline, Friday, true)"
+        Assert.That(Harness.execute program, Is.EqualTo(expected))
+        let target = (Harness.csharpAssembly [] program).GetType("Generated.Program") |> nonNull
+        let value = (target.GetMethod("Run") |> nonNull).Invoke(null,[||])
+        let formatted = (target.GetMethod("FormatResult") |> nonNull).Invoke(null,[|value|])
+        Assert.That(formatted, Is.EqualTo(expected))
+
+    [<Test>]
+    member _.``Enum equality and flag combinations fold to literals`` () =
+        let _,program = prepare """import dotnet::System as Bcl
+let both = Bcl.StringSplitOptions.TrimEntries.combine Bcl.StringSplitOptions.RemoveEmptyEntries
+(both, Bcl.DayOfWeek.Monday = Bcl.DayOfWeek.Tuesday)"""
+        let artifact = System.Text.Encoding.UTF8.GetString(IrArtifact.serialize program)
+        Assert.That(artifact, Does.Not.Contain("Flags Combine").And.Not.Contain("StructuralEqual"))
+        Assert.That(Harness.execute program, Is.EqualTo("(RemoveEmptyEntries, TrimEntries, false)"))

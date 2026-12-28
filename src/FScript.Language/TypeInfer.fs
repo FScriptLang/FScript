@@ -364,6 +364,7 @@ module TypeInfer =
         | IntegerSubtraction | FloatingSubtraction
         | IntegerMultiplication | FloatingMultiplication
         | IntegerDivision | FloatingDivision
+        | FlagOperation of FlagOperation
         | IntegerRemainder | StructuralEquality
         | NumericComparison of string
         | BooleanOperation of string
@@ -375,6 +376,7 @@ module TypeInfer =
 
     type ResolvedLiteral =
         | ResolvedUnit
+        | ResolvedEnum of EnumValue
         | ResolvedInt of int64
         | ResolvedFloat of float
         | ResolvedBool of bool
@@ -1010,6 +1012,7 @@ module TypeInfer =
             let t =
                 match lit with
                 | LInt n when telemetry |> Option.exists _.ContextualIntegers -> pendingInteger [n, at]
+                | LEnum value -> TNamed value.TypeName
                 | LInt _ -> TInt
                 | LFloat _ -> TFloat
                 | LBool _ -> TBool
@@ -1228,6 +1231,7 @@ module TypeInfer =
             let t =
                 match lit with
                 | LInt n when telemetry |> Option.exists _.ContextualIntegers -> pendingInteger [n, at]
+                | LEnum value -> TNamed value.TypeName
                 | LInt _ -> TInt
                 | LFloat _ -> TFloat
                 | LBool _ -> TBool
@@ -1892,8 +1896,8 @@ module TypeInfer =
                     | "=" ->
                         let rec containsNative seen = function
                             | TNamed n when not (Set.contains n seen) ->
-                                Types.isDotNetName n || (typeDefs.TryFind n |> Option.exists (containsNative (Set.add n seen)))
-                            | THostManaged(n,_) -> Types.isDotNetName n
+                                (Types.isDotNetName n && not (Types.isEnumName n)) || (typeDefs.TryFind n |> Option.exists (containsNative (Set.add n seen)))
+                            | THostManaged(n,_) -> (Types.isDotNetName n && not (Types.isEnumName n))
                             | TList t | TOption t | TMap(_,t) -> containsNative seen t
                             | TTuple items -> List.exists (containsNative seen) items
                             | TRecord fields -> fields |> Map.exists (fun _ -> containsNative seen)
@@ -1905,6 +1909,11 @@ module TypeInfer =
                     | "<" | ">" | "<=" | ">=" ->
                         let constraintSubst, _ = constrainNumeric typeDefs t span
                         constraintSubst, TBool
+                    | _ when FlagOperation.TryParse(op).IsSome ->
+                        match t with
+                        | TNamed n | THostManaged(n,_) when Types.isFlagsName n ->
+                            emptySubst, (if op = "#has" then TBool else t)
+                        | _ -> raise (TypeException { Message = "Expected matching flag enums."; Span = span })
                     | "&&" | "||" -> unify typeDefs t TBool span, TBool
                     | _ -> raise (TypeException { Message = sprintf "Unknown operator %s" op; Span = span })
                 let s = compose sOp (compose s3 (compose s2 s1))
@@ -2000,6 +2009,7 @@ module TypeInfer =
                 let result = resolve data
                 currentSpan <- previous
                 result
+            | SDLiteral(LEnum _) -> invalidOp "Enum literals are not attribute data."
             | SDLiteral(LInt n) -> TInt, VInt n
             | SDLiteral(LFloat n) -> TFloat, VFloat n
             | SDLiteral(LString s) -> TString, VString s
@@ -2662,11 +2672,15 @@ module TypeInfer =
         with _ ->
             reraise ()
 
+    type MemberReplacement =
+        | MemberExpression of Expr
+        | FlagExtension of receiver: Expr * enumName: string * op: string
+
     /// Discover members on statically known receivers after extension lookup.
     /// This pass never supplies executable evidence. The returned source must be
     /// checked again with the concrete external signatures.
     let prepareMemberCalls registration program discover =
-        let replacements = System.Collections.Generic.Dictionary<Expr, Expr>(HashIdentity.Reference)
+        let replacements = System.Collections.Generic.Dictionary<Expr, MemberReplacement>(HashIdentity.Reference)
         let arities = System.Collections.Generic.Dictionary<Expr,int>(HashIdentity.Reference)
         let rec mapProgram visit = function
             | SLet(n,p,t,e,r,x,s) -> SLet(n,p,t,visit e,r,x,s)
@@ -2707,8 +2721,22 @@ module TypeInfer =
                 | Some t when (select t expr).IsSome -> resolvedLater <- true
                 | _ -> ()
         let rec rewrite expr =
-            let node = match replacements.TryGetValue expr with true,e -> e | _ -> expr
-            mapExpressionChildren (fun _ -> id) rewrite node
+            let children = mapExpressionChildren (fun _ -> id) rewrite
+            match expr with
+            | EApply(fn,arg,span) ->
+                match replacements.TryGetValue fn with
+                | true,FlagExtension(target,_,op) -> EBinOp(op,rewrite target,rewrite arg,span)
+                | _ -> children expr
+            | _ ->
+                match replacements.TryGetValue expr with
+                | true,MemberExpression node -> children node
+                | true,FlagExtension(target,name,op) ->
+                    // A partial application captures the receiver once, at binding time.
+                    let span = Ast.spanOfExpr expr
+                    let other = { Name = "#other"; Annotation = Some(TRName name); Span = span }
+                    let body = EBinOp(op,EVar("#flags",span),EVar(other.Name,span),span)
+                    ELet("#flags",rewrite target,ELambda(other,body,span),false,None,0,span)
+                | _ -> children expr
         program |> List.map (mapProgram rewrite), resolvedLater
 
     let private requiresEvaluationEvidence registration =
@@ -2998,6 +3026,7 @@ module TypeInfer =
             | TRecord fields -> RecordField.storageKey fields name
             | _ -> name
         let resolvedLiteral = function
+            | LEnum value -> ResolvedEnum value
             | LInt value -> ResolvedInt value
             | LFloat value -> ResolvedFloat value
             | LBool value -> ResolvedBool value
@@ -3100,7 +3129,7 @@ module TypeInfer =
                     | "%", (TInt | TBounded _) -> Some IntegerRemainder | "=", _ -> Some StructuralEquality
                     | ("<" | ">" | "<=" | ">="), _ -> Some(NumericComparison op)
                     | ("&&" | "||"), _ -> Some(BooleanOperation op)
-                    | _ -> None
+                    | _ -> FlagOperation.TryParse op |> Option.map FlagOperation
                 | _ -> None
             let node : ResolvedExpressionNode =
                 match expression with

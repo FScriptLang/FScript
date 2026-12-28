@@ -2,7 +2,7 @@
 
 Can a script use a BCL method without declaring a signature, building a provider
 assembly or losing static checking? Start with one script that has to work in
-the interpreter and compiled programs. The [implemented milestones](./specs/direct-dotnet-interop.md) cover static calls, checked numeric conversions, closed collections, nullability, constructors, instance methods, property reads and updates, and pure output parameters.
+the interpreter and compiled programs. The [implemented milestones](./specs/direct-dotnet-interop.md) cover static calls, checked numeric conversions, closed collections, nullability, constructors, instance methods, property reads and updates, pure output parameters, enums and flag extensions.
 The later experiments below remain proposals.
 
 ## First script

@@ -6,6 +6,16 @@ open NUnit.Framework
 open FScript.Language
 open FScript.Runtime
 
+// Exercise backing widths even when the target framework exposes no such enum.
+type private Signed8 = Zero = 0y
+type private Unsigned8 = Zero = 0uy
+type private Signed16 = Zero = 0s
+type private Unsigned16 = Zero = 0us
+type private Signed32 = Zero = 0
+type private Unsigned32 = Zero = 0u
+type private Signed64 = Zero = 0L
+type private Unsigned64 = Zero = 0UL
+
 [<TestFixture>]
 type DotNetImportTests() =
     let trusted = HostInterop.withPermissions HostPermissions.Native HostInterop.empty
@@ -255,10 +265,77 @@ let current = Trace.EventSource.CurrentThreadActivityId
     [<Test>]
     member _.``Reference inputs and readonly references remain unsupported`` () =
         for source in [ "import dotnet::System.Threading as Threading\nThreading.Interlocked.Increment 1"
-                        prelude + "Bcl.Uri.TryCreate \"https://example.com\"" ] do
+                        prelude + "let result: (bool * Bcl.Uri option) = Bcl.Uri.TryCreate \"https://example.com\"" ] do
             Assert.Throws<TypeException>(Action(fun () -> run source |> ignore)) |> ignore
 
     [<Test>]
     member _.``Failed calls propagate even when an output tuple is unused`` () =
         let error = Assert.Throws<EvalException>(Action(fun () -> run (prelude + "let ignored = Bcl.Math.DivRem 7 0\n42") |> ignore)) |> nonNull
         Assert.That(error.Message, Does.Contain("DivRem"))
+
+    [<Test>]
+    member _.``Enum aliases nested patterns and returned properties use nominal equality`` () =
+        let source = prelude + """import dotnet::System as Other
+let folder: Bcl.Environment.SpecialFolder = Bcl.Environment.SpecialFolder.MyDocuments
+let alias =
+    match folder with
+    | Other.Environment.SpecialFolder.Personal -> true
+    | _ -> false
+let date = Bcl.DateTime 2026 12 25
+let day: Other.DayOfWeek = date.DayOfWeek
+let (ok, uri) = Bcl.Uri.TryCreate "https://example.com" Bcl.UriKind.Absolute
+(alias, day, [Some day] = [Some (Bcl.DayOfWeek.Friday)], ok, Option.isSome uri)"""
+        Assert.That(run source, Is.EqualTo("(true, Friday, true, true, true)"))
+
+    [<Test>]
+    member _.``Flag extensions support partial application composite and zero masks without mutation`` () =
+        let source = prelude + """import dotnet::System.Text.RegularExpressions as Rx
+let original = Rx.RegexOptions.IgnoreCase
+let add = original.combine
+let both = add Rx.RegexOptions.Multiline
+let removed = both.remove original
+let toggled = removed.toggle original
+let matched = Rx.Regex.IsMatch "Hello" "^hello$" both
+(matched, both.has original, original.has both, original.has Rx.RegexOptions.None, toggled = both, removed, original)"""
+        Assert.That(run source, Is.EqualTo("(true, true, false, true, true, Multiline, IgnoreCase)"))
+
+    [<TestCase("Bcl.DayOfWeek.Monday = 1")>]
+    [<TestCase("Bcl.DayOfWeek.Monday = Bcl.UriKind.Absolute")>]
+    [<TestCase("Bcl.DayOfWeek.Unknown")>]
+    [<TestCase("Bcl.DayOfWeek.Monday.combine Bcl.DayOfWeek.Tuesday")>]
+    [<TestCase("Bcl.StringSplitOptions.None.has Bcl.Base64FormattingOptions.None")>]
+    [<TestCase("match Bcl.DayOfWeek.Friday with | Bcl.DayOfWeek.Friday -> true")>]
+    [<TestCase("match Bcl.DayOfWeek.Friday with | Bcl.UriKind.Absolute -> true | _ -> false")>]
+    member _.``Enums reject mixed types unknown values invalid flags and incomplete matches`` (body: string) =
+        Assert.Throws<TypeException>(Action(fun () -> run (prelude + body) |> ignore)) |> ignore
+
+    [<Test>]
+    member _.``Enum collections options and unknown bits round trip without numeric coercion`` () =
+        let name = Types.enumPrefix + typeof<DayOfWeek>.FullName
+        let days = [| DayOfWeek.Friday; enum<DayOfWeek> 100 |]
+        let values = DotNetImports.decode (TList(TNamed name)) days
+        Assert.That(Pretty.valueToString values, Is.EqualTo("[Friday;100]"))
+        Assert.That(DotNetImports.argument typeof<DayOfWeek[]> values, Is.EqualTo(days))
+        let optional = DotNetImports.decode (TOption(TNamed name)) DayOfWeek.Monday
+        Assert.That(DotNetImports.argument typeof<Nullable<DayOfWeek>> optional, Is.EqualTo(DayOfWeek.Monday))
+        let flags = enum<StringSplitOptions> 128
+        let flagType = TNamed(Types.flagsPrefix + typeof<StringSplitOptions>.FullName)
+        let unknown = DotNetImports.decode flagType flags
+        Assert.That(Pretty.valueToString unknown, Is.EqualTo("128"))
+        Assert.That(DotNetImports.argument typeof<StringSplitOptions> unknown, Is.EqualTo(flags))
+
+    [<Test>]
+    member _.``All enum widths preserve the highest bit and print unknown numbers with the correct sign`` () =
+        for typ in [ typeof<Signed8>; typeof<Unsigned8>; typeof<Signed16>; typeof<Unsigned16>
+                     typeof<Signed32>; typeof<Unsigned32>; typeof<Signed64>; typeof<Unsigned64> ] do
+            let value = Enum.ToObject(typ,-1L)
+            let script = DotNetImports.decode (TNamed(Types.enumPrefix + typ.FullName)) value
+            Assert.That(Pretty.valueToString script, Is.EqualTo(string value))
+            Assert.That(DotNetImports.argument typ script, Is.EqualTo(value))
+
+    [<Test>]
+    member _.``Explicit script extensions take precedence over flag extensions`` () =
+        let source = prelude + """let has (this flags: Bcl.StringSplitOptions) other = false
+let flags = Bcl.StringSplitOptions.TrimEntries
+flags.has flags"""
+        Assert.That(run source, Is.EqualTo("false"))

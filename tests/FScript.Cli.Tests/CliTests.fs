@@ -1464,6 +1464,9 @@ let (parsed, number) = Bcl.Int32.TryParse "42"
 let (valid, address) = Net.IPAddress.TryParse "bad"
 let parts = (Bcl.DateOnly 2026 12 25).Deconstruct()
 let outputs = (parsed, number, valid, address, parts)
+let (accepted, url) = Bcl.Uri.TryCreate "https://example.com" Bcl.UriKind.Absolute
+let options = Bcl.StringSplitOptions.TrimEntries.combine Bcl.StringSplitOptions.RemoveEmptyEntries
+let enums = (accepted, options.has Bcl.StringSplitOptions.TrimEntries, (Bcl.DateTime 2026 12 25).DayOfWeek)
 let builder = Bcl.UriBuilder "https://example.com"
 let changed = { builder with Port = 8080; Path = "/native" }
 let point = Drawing.Point 1 2
@@ -1475,7 +1478,7 @@ let largest = Linq.Enumerable.Max [Some 3; None; Some 7]
 let args = Bcl.Environment.GetCommandLineArgs()
 let suffix = args |> List.rev |> List.tryHead |> Option.defaultValue "missing"
 let n = Bcl.Math.Abs (List.length Env.Arguments)
-(Bcl.String.Join "-" ["hello"; suffix], changed.Uri.AbsoluteUri, builder.Port, point.X, moved.X, next.Day, outputs, encoded, largest, Bcl.MathF.Sqrt 16.0, n)"""
+(Bcl.String.Join "-" ["hello"; suffix], changed.Uri.AbsoluteUri, builder.Port, point.X, moved.X, next.Day, outputs, enums, encoded, largest, Bcl.MathF.Sqrt 16.0, n)"""
         File.WriteAllText(script, source)
         let denied, _, reason = runCliRaw repo root [script] None
         Assert.That(denied, Is.Not.Zero)
@@ -1495,4 +1498,5 @@ let n = Bcl.Math.Abs (List.length Env.Arguments)
         Assert.That(proc.ExitCode, Is.Zero)
         Assert.That(text, Does.Contain("https://example.com:8080/native").And.Contain("8080, 1, 9, 26"))
         Assert.That(text, Does.Contain("(true, 42, false, None, (2026, 12, 25))"))
+        Assert.That(text, Does.Contain("(true, true, Friday)"))
         Assert.That(text, Does.Contain("hello-standalone").And.Contain("AQIDBA==").And.Contain("Some 7, 4, 1)"))

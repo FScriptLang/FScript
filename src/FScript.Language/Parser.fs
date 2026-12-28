@@ -636,8 +636,12 @@ module Parser =
                 PWildcard t.Span
             | Ident name ->
                 let t = stream.Next()
-                if isUpperIdent name && stream.Match(Dot) then
-                    let caseTok = stream.ExpectIdent("Expected union case name after '.'")
+                if stream.Match(Dot) then
+                    let mutable name = name
+                    let mutable caseTok = stream.ExpectIdent("Expected union case name after '.'")
+                    while stream.Match(Dot) do
+                        match caseTok.Kind with Ident part -> name <- name + "." + part | _ -> ()
+                        caseTok <- stream.ExpectIdent("Expected case name after '.'")
                     let caseName =
                         match caseTok.Kind with
                         | Ident n -> n

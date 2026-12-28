@@ -104,6 +104,7 @@ module LirCommonSubexpressions =
                 | Lir.Load id -> Some(Map.tryFind id environment.Values |> Option.defaultValue (Key(value.Type,"load",[string (Lir.symbolNumber id)],[])))
                 | Lir.Constant literal ->
                     let tag,text=match literal with
+                                 | Lir.Enum e -> e.TypeName,string e.Bits
                                  | Lir.Unit -> "unit","" | Lir.Int n -> "int",string n
                                  | Lir.Float n -> "float",string (System.BitConverter.DoubleToInt64Bits n)
                                  | Lir.Bool b -> "bool",string b | Lir.String s -> "string",s

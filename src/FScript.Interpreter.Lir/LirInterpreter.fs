@@ -58,11 +58,14 @@ module LirInterpreter =
     let private currentHostExternals = AsyncLocal<Map<string, HostExternal>>()
     let private currentTypeDefinitions = AsyncLocal<Map<string, Type>>()
     let private constantValue = function
+        | Lir.Enum e ->
+            VNative({ Name = e.TypeName; Fields = Map.empty; HostManaged = true; TypeParameters = [] },e)
         | Lir.Unit -> VUnit | Lir.Int value -> VInt value | Lir.Float value -> VFloat value
         | Lir.Bool value -> VBool value | Lir.String value -> VString value
 
     let rec private equal left right =
         match left, right with
+        | VNative(_,(:? EnumValue as a)), VNative(_,(:? EnumValue as b)) -> a.TypeName = b.TypeName && a.Bits = b.Bits
         | VNative _, VNative _ -> invalidOp "CLR objects do not support structural equality."
         | VUnit, VUnit -> true
         | VBounded(r,a), VBounded(s,b) -> r = s && a = b
@@ -104,6 +107,7 @@ module LirInterpreter =
         | VExternal _ -> "<external>"
         | VTypeToken value -> $"<type {Types.typeToString value}>"
         | VRuntimeContext -> "<runtime-context>"
+        | VNative(_,(:? EnumValue as e)) -> string e
         | VNative(d,_) -> $"<{Types.displayName d.Name}>"
         | VTargetImport _ -> "<target-import>"
 
@@ -532,6 +536,10 @@ module LirInterpreter =
                     | (Lir.FloatDivide | Lir.NumericDivide), VFloat a, VFloat b -> Ok(VFloat(a / b))
                     | Lir.IntRemainder, VInt _, VInt 0L -> fail "FSI3005" expression.Span "Division by zero."
                     | Lir.IntRemainder, VInt a, VInt b -> Ok(VInt(a % b))
+                    | Lir.Flags op, VNative(_,(:? EnumValue as a)), VNative(_,(:? EnumValue as b)) ->
+                        match op.Apply(a,b) with
+                        | Choice1Of2 value -> Ok(constantValue (Lir.Enum value))
+                        | Choice2Of2 value -> Ok(VBool value)
                     | Lir.StructuralEqual, a, b ->
                         try Ok(VBool(equal a b))
                         with :? System.InvalidOperationException as ex -> fail "FSI3022" expression.Span ex.Message

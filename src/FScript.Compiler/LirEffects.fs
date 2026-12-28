@@ -30,7 +30,7 @@ module LirEffects =
                 let definition = Types.expand definitions applied
                 definition <> applied && stable (Set.add name seen) definition
             | TNamed name | THostManaged(name,_) ->
-                if Set.contains name seen then true else
+                if Types.isEnumName name || Set.contains name seen then true else
                 match Map.tryFind name types with
                 | Some value when value.IsPure -> true
                 | Some value when value.Import.IsNone ->

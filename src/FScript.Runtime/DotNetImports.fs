@@ -79,7 +79,36 @@ module DotNetImports =
 
     let private plain t = { Script = t; Numeric = 0; Lift = 0; CollectionCost = 0 }
 
-    let private nativeName (t: System.Type) = Types.dotNetPrefix + t.FullName
+    let private enumType (t: System.Type) =
+        t.IsEnum && t.IsVisible && not t.ContainsGenericParameters && List.contains t.Assembly framework.Value &&
+        List.contains (Enum.GetUnderlyingType t) [typeof<byte>;typeof<sbyte>;typeof<int16>;typeof<uint16>;typeof<int>;typeof<uint32>;typeof<int64>;typeof<uint64>]
+
+    let private nativeName (t: System.Type) =
+        let prefix =
+            if not t.IsEnum then Types.dotNetPrefix
+            elif t.IsDefined(typeof<FlagsAttribute>,false) then Types.flagsPrefix
+            else Types.enumPrefix
+        prefix + t.FullName
+
+    // A snapshot of a flag array should share one immutable name table.
+    let private flagNames = Collections.Concurrent.ConcurrentDictionary<System.Type,(int64 * string) list>()
+
+    let private enumValue (t: System.Type) (value: obj) =
+        let underlying = Enum.GetUnderlyingType t
+        let bits (v: obj) =
+            if underlying = typeof<uint64> then int64 (Convert.ToUInt64 v)
+            else Convert.ToInt64 v
+        let name = nativeName t
+        let members =
+            if Types.isFlagsName name then
+                flagNames.GetOrAdd(t, fun typ ->
+                    Enum.GetValues typ |> Seq.cast<obj> |> Seq.distinctBy bits
+                    |> Seq.map (fun v -> bits v, string v) |> List.ofSeq)
+            else
+                match Enum.GetName(t,value) |> Option.ofObj with
+                | Some label -> [bits value,label]
+                | None -> []
+        { TypeName = name; Bits = bits value; Unsigned = underlying = typeof<uint64>; Members = members }
 
     let private descriptor name : HostTypeDescriptor =
         { Name = name; Fields = Map.empty; HostManaged = true; TypeParameters = [] }
@@ -112,7 +141,7 @@ module DotNetImports =
                 elif core = typeof<single> then [{ plain TFloat with Numeric = 1 }]
                 elif List.contains core [typeof<byte>;typeof<sbyte>;typeof<int16>;typeof<uint16>;typeof<int>;typeof<uint32>;typeof<uint64>] then
                     [{ plain TInt with Numeric = 1 }]
-                elif objectType core then [plain (TNamed(register core))]
+                elif enumType core || objectType core then [plain (TNamed(register core))]
                 else []
             optional info t projections
         match elementType native with
@@ -185,7 +214,7 @@ module DotNetImports =
         let best = choices |> List.map rank |> List.min
         choices |> List.filter (fun c -> rank c = best)
 
-    let private findType typeName =
+    let private findFrameworkType typeName =
         framework.Value
         |> List.tryPick (fun assembly -> assembly.GetType(typeName, false, false) |> Option.ofObj)
         |> Option.filter (fun t -> t.IsVisible && not t.ContainsGenericParameters)
@@ -237,6 +266,10 @@ module DotNetImports =
 
     let rec internal argument (native: System.Type) value : obj | null =
         match value with
+        | VHostManaged host when Types.isEnumName host.Descriptor.Name ->
+            let core = Nullable.GetUnderlyingType(native) |> Option.ofObj |> Option.defaultValue native
+            if not core.IsEnum || nativeName core <> host.Descriptor.Name then invalidArg "value" "Expected matching enum type."
+            Enum.ToObject(core,(unbox<EnumValue> host.Payload).Bits)
         | VHostManaged host when native.IsInstanceOfType host.Payload -> host.Payload
         | VOption None -> null
         | VOption(Some v) -> argument native v
@@ -270,6 +303,8 @@ module DotNetImports =
         | _, null -> invalidOp "Unexpected null returned by .NET."
         | TList t, (:? Collections.IEnumerable as items) ->
             items |> Seq.cast<obj | null> |> Seq.map (decode t) |> List.ofSeq |> VList
+        | TNamed name, payload when Types.isEnumName name ->
+            VHostManaged { Descriptor = descriptor name; Fields = Map.empty; Payload = enumValue (payload.GetType()) payload }
         | TNamed name, payload -> VHostManaged { Descriptor = descriptor name; Fields = Map.empty; Payload = payload }
         | TInt, n -> VInt(Convert.ToInt64(n, Globalization.CultureInfo.InvariantCulture))
         | TFloat, x -> VFloat(Convert.ToDouble(x, Globalization.CultureInfo.InvariantCulture))
@@ -352,6 +387,14 @@ module DotNetImports =
         let partial = Collections.Generic.HashSet<string>()
         let cache = Collections.Generic.Dictionary<System.Type * bool * string * bool, Candidate list>()
         let types = Collections.Generic.Dictionary<string,System.Type>()
+        let typeCache = Collections.Generic.Dictionary<string,System.Type option>()
+        let findType name =
+            match typeCache.TryGetValue name with
+            | true,t -> t
+            | _ ->
+                let t = findFrameworkType name
+                typeCache.Add(name,t)
+                t
         let register native =
             let name = nativeName native
             types[name] <- native
@@ -381,8 +424,17 @@ module DotNetImports =
               TypeName = fun ns typ span ->
                 let name = ns + "." + typ
                 match findType name with
-                | Some t when objectType t -> register t
+                | Some t when enumType t || objectType t -> register t
                 | _ -> fail span $"Unknown or unsupported .NET type '{name}'."
+              EnumLiteral = fun ns typ field span ->
+                match findType (ns + "." + typ) with
+                | Some t when enumType t ->
+                    match t.GetField(field,BindingFlags.Static ||| BindingFlags.Public) |> Option.ofObj with
+                    | Some f when f.IsLiteral ->
+                        register t |> ignore
+                        Some(LEnum(enumValue t (f.GetRawConstantValue() |> nonNull)))
+                    | _ -> fail span $"Unknown enum constant '{typ}.{field}'."
+                | _ -> None
               Member = fun ns typ memberName supplied span ->
                 let typeName = ns + "." + typ
                 let declaring = findType typeName |> Option.defaultWith (fun () -> fail span $"Unknown or unsupported .NET type '{typeName}'.")
@@ -397,17 +449,24 @@ module DotNetImports =
             | TNamed name | THostManaged(name,_) when types.ContainsKey name ->
                 let declaring = types[name]
                 match expr with
+                | EFieldGet(target,field,span) when declaring.IsEnum ->
+                    if not (Types.isFlagsName name) || (FlagOperation.TryParse("#" + field)).IsNone then
+                        fail span $"Unknown enum member '{field}'. Only [Flags] enums support combine, remove, toggle and has."
+                    let fn = TypeInfer.FlagExtension(target,name,"#" + field)
+                    let result = if field = "has" then TBool else TNamed name
+                    Some(fn,Forall([],TFun(TNamed name,result)))
+                | ERecordUpdate(_,_,span) when declaring.IsEnum -> fail span "Enums have no writable properties."
                 | EFieldGet(target,field,span) ->
                     let fn, choices = add declaring true field false supplied span
                     let (Forall(vars,signature)) = (provisional "" choices).Scheme
                     match signature with
-                    | TFun(_,result) -> Some(EApply(fn,target,span),Forall(vars,result))
+                    | TFun(_,result) -> Some(TypeInfer.MemberExpression(EApply(fn,target,span)),Forall(vars,result))
                     | _ -> fail span "Missing .NET receiver."
                 | ERecordUpdate(target,updates,span) ->
                     let update current (field,value) =
                         let fn,_ = add declaring true field true 1 (Ast.spanOfExpr value)
                         EApply(EApply(fn,current,span),value,span)
-                    Some(List.fold update target updates,Forall([],receiver))
+                    Some(TypeInfer.MemberExpression(List.fold update target updates),Forall([],receiver))
                 | _ -> None
             | _ -> None
         let rec prepareMembers program =

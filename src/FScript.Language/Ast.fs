@@ -36,7 +36,42 @@ type Param =
       Annotation: TypeRef option
       Span: Span }
 
+/// Data-only enum values keep the portable evaluator independent of CLR reflection.
+/// Members are in unsigned value order, with aliases collapsed by the importer.
+type EnumValue =
+    { TypeName: string
+      Bits: int64
+      Unsigned: bool
+      Members: (int64 * string) list }
+    override x.ToString() =
+        let numeric () = if x.Unsigned then string (uint64 x.Bits) else string x.Bits
+        match List.tryFind (fun (n,_) -> n = x.Bits) x.Members with
+        | Some(_,label) -> label
+        | None when Types.isFlagsName x.TypeName && x.Bits <> 0L ->
+            let mutable rest = x.Bits
+            let mutable names = []
+            for n,label in List.rev x.Members do
+                if n <> 0L && rest &&& n = n then
+                    rest <- rest &&& ~~~n
+                    names <- label :: names
+            if rest = 0L then String.concat ", " names else numeric ()
+        | None -> numeric ()
+
+type FlagOperation =
+    | Combine | Remove | Toggle | Has
+    member op.Apply(a: EnumValue, b: EnumValue) =
+        match op with
+        | Has -> Choice2Of2(a.Bits &&& b.Bits = b.Bits)
+        | Combine -> Choice1Of2 { a with Bits = a.Bits ||| b.Bits }
+        | Remove -> Choice1Of2 { a with Bits = a.Bits &&& ~~~b.Bits }
+        | Toggle -> Choice1Of2 { a with Bits = a.Bits ^^^ b.Bits }
+    static member TryParse = function
+        | "#combine" -> Some Combine | "#remove" -> Some Remove
+        | "#toggle" -> Some Toggle | "#has" -> Some Has
+        | _ -> None
+
 type Literal =
+    | LEnum of EnumValue
     | LInt of int64
     | LFloat of float
     | LBool of bool

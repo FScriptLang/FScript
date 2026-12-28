@@ -53,6 +53,7 @@ module LirSimplification =
         | Lir.NumericGreaterThan, Lir.Float a, Lir.Float b -> Some(Lir.Bool(a > b))
         | Lir.NumericLessThanOrEqual, Lir.Float a, Lir.Float b -> Some(Lir.Bool(a <= b))
         | Lir.NumericGreaterThanOrEqual, Lir.Float a, Lir.Float b -> Some(Lir.Bool(a >= b))
+        | op, Lir.Enum a, Lir.Enum b -> LirOptimization.foldEnum op a b
         | Lir.StructuralEqual, Lir.Float a, Lir.Float b -> Some(Lir.Bool(a = b))
         | Lir.StructuralEqual, _, _ -> Some(Lir.Bool(left = right))
         | _ -> None

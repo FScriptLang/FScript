@@ -7,6 +7,7 @@ module Hir =
 
     type LiteralValue =
         | Unit
+        | Enum of EnumValue
         | Int of int64
         | Float of float
         | Bool of bool
@@ -23,6 +24,7 @@ module Hir =
         | IntDivide
         | FloatDivide
         | IntRemainder
+        | Flags of FlagOperation
         | StructuralEqual
         | NumericLessThan
         | NumericGreaterThan
@@ -157,6 +159,7 @@ module Hir =
     let private formatLiteral value =
         match value with
         | Unit -> "unit"
+        | Enum value -> $"enum {Types.displayName value.TypeName} {value.Bits}"
         | Int value -> $"int {value}"
         | Float value -> $"float {value:R}"
         | Bool value -> $"bool {value.ToString().ToLowerInvariant()}"

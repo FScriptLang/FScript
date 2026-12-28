@@ -57,6 +57,7 @@ module HirLowering =
         | TypeInfer.IntegerDivision -> Hir.IntDivide
         | TypeInfer.FloatingDivision -> Hir.FloatDivide
         | TypeInfer.IntegerRemainder -> Hir.IntRemainder
+        | TypeInfer.FlagOperation op -> Hir.Flags op
         | TypeInfer.StructuralEquality -> Hir.StructuralEqual
         | TypeInfer.NumericComparison "<" -> Hir.NumericLessThan
         | TypeInfer.NumericComparison ">" -> Hir.NumericGreaterThan
@@ -68,6 +69,7 @@ module HirLowering =
 
     let private resolvedLiteral = function
         | TypeInfer.ResolvedUnit -> Hir.Unit
+        | TypeInfer.ResolvedEnum value -> Hir.Enum value
         | TypeInfer.ResolvedInt value -> Hir.Int value
         | TypeInfer.ResolvedFloat value -> Hir.Float value
         | TypeInfer.ResolvedBool value -> Hir.Bool value

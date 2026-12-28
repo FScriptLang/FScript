@@ -112,6 +112,54 @@ must carry readonly metadata on the struct or method. A getter on a struct
 operates on a copy. Constructors, property accesses and method calls are
 effectful even when their results are discarded.
 
+## Enum values and flag extensions
+
+Use `Alias.Type.Member` to name an enum constant. The same spelling works in
+patterns. Nested types keep their enclosing name, for example
+`Bcl.Environment.SpecialFolder.MyDocuments`.
+
+```fsharp
+import dotnet::System as Bcl
+import dotnet::System.Text.RegularExpressions as Rx
+
+let (valid, uri) = Bcl.Uri.TryCreate "https://example.com" Bcl.UriKind.Absolute
+let options = Rx.RegexOptions.IgnoreCase.combine Rx.RegexOptions.Multiline
+let matched = Rx.Regex.IsMatch "Hello" "^hello$" options
+
+let day: Bcl.DayOfWeek = (Bcl.DateTime 2026 12 25).DayOfWeek
+let weekend =
+    match day with
+    | Bcl.DayOfWeek.Saturday -> true
+    | Bcl.DayOfWeek.Sunday -> true
+    | _ -> false
+
+(valid, matched, weekend)
+```
+
+This returns `(true, true, false)`. Every enum has its own nominal type.
+A different namespace alias for the same type is fine. Integers and other
+enums cannot be substituted. Enum values support equality, including inside
+lists, options and tuples. Two names for the same value compare equal and
+match the same pattern. A CLR enum can also contain unnamed values, so
+include an unguarded catch-all even if you list every declared member.
+
+Enums marked with .NET's `[Flags]` attribute provide four extension functions.
+The argument must have the receiver's type. Each operation leaves the receiver
+unchanged. You can bind a partial application such as `let add = options.combine`.
+
+| Expression | Result |
+| --- | --- |
+| `options.combine mask` | Set every bit in the mask |
+| `options.remove mask` | Clear every bit in the mask |
+| `options.toggle mask` | Invert every bit in the mask |
+| `options.has mask` | Return true if every bit in the mask is set, including for a zero mask |
+
+All eight signed and unsigned integer backing types preserve their bits.
+Display and interpolation use symbolic names when possible, including
+comma-separated flag combinations. Unnamed values without a complete
+symbolic representation print as numbers. Avoid depending on which alias
+is printed. Explicit numeric conversions and enum parsing are out of scope.
+
 ## Supported signatures
 
 The resolver looks up public members on visible types in System namespaces. The framework set covers assemblies containing
@@ -127,6 +175,7 @@ access to third-party assemblies.
 | String | string |
 | Nullable value or annotated nullable reference | option of the projected type |
 | `T[]`, `List<T>`, `IList<T>`, `IReadOnlyList<T>`, `ICollection<T>`, `IReadOnlyCollection<T>`, `IEnumerable<T>` | list of the projected element type |
+| Public enum, including nested enums | Nominal enum type |
 | Supported class or struct | Opaque nominal type |
 | Void result | unit |
 
@@ -262,8 +311,8 @@ Parameter arrays require an explicit list. Optional arguments require explicit
 values. Object projection covers public, concrete, non-nested, non-generic
 classes and structs from the framework set. The scalar and collection rules
 above take precedence. Disposable and async-disposable objects, delegates,
-arbitrary enumerable types, enums, byref-like types and additional numeric
-types are excluded. Fields, indexers, generic
+arbitrary enumerable types, byref-like types and additional numeric
+types are excluded. Fields other than enum constants, indexers, generic
 methods, nested collections, dictionaries, callbacks, tasks and NuGet
 discovery are outside this milestone.
 
