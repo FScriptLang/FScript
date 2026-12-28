@@ -60,8 +60,9 @@ let weekend =
     | Bcl.DayOfWeek.Sunday -> true
     | _ -> false
 
-// Flag extensions return new values. The original options stay unchanged.
-let options = Rx.RegexOptions.IgnoreCase.combine Rx.RegexOptions.Multiline
+// Bitwise operators preserve the flag type. Clear a mask with &&& and ~.
+let both = Rx.RegexOptions.IgnoreCase ||| Rx.RegexOptions.Multiline
+let options = both &&& ~Rx.RegexOptions.Multiline
 let matched = Rx.Regex.IsMatch "Hello" "^hello$" options
 let enums = (date.DayOfWeek, weekend, matched, options.has Rx.RegexOptions.IgnoreCase)
 

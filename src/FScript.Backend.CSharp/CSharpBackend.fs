@@ -223,6 +223,7 @@ module CSharpBackend =
             let unary name item = $"{st}.New{name}({sdkType item})"
             match t with
             | TUnit -> st+".TUnit" | TInt | TBounded _ -> st+".TInt" | TFloat -> st+".TFloat" | TBool -> st+".TBool" | TString -> st+".TString" | TTypeToken -> st+".TTypeToken"
+            | TBitwise _ -> invalidOp "Expected a specialized bitwise type at the SDK boundary."
             | TVar id -> $"{st}.NewTVar({id})" | TNumeric id -> $"{st}.NewTNumeric({id})"
             | TNamed name -> $"{st}.NewTNamed({quote name})"
             | TList item -> unary "TList" item | TOption item -> unary "TOption" item | TTask item -> unary "TTask" item
@@ -1048,11 +1049,14 @@ module CSharpBackend =
                         let noCode=coerce no.Type value.Type (emit no)
                         if assemblyMode then $"({emit condition} ? ({nativeType value.Type})({yesCode}) : ({nativeType value.Type})({noCode}))"
                         else $"({emit condition} ? {yesCode} : {noCode})"
+                    | Lir.Operation(Lir.Complement,[operand]) -> $"(~({emit operand}))"
                     | Lir.Operation(operation,[left;right]) ->
                         let op =
                             match operation with
                             | Lir.IntAdd | Lir.FloatAdd | Lir.NumericAdd -> "+" | Lir.IntSubtract | Lir.FloatSubtract | Lir.NumericSubtract -> "-"
                             | Lir.IntMultiply | Lir.FloatMultiply | Lir.NumericMultiply -> "*" | Lir.IntDivide | Lir.FloatDivide | Lir.NumericDivide -> "/"
+                            | Lir.Bitwise AndBits -> "&" | Lir.Bitwise OrBits -> "|" | Lir.Bitwise XorBits -> "^"
+                            | Lir.Complement -> invalidOp "Complement requires one operand."
                             | Lir.Flags Combine -> "|" | Lir.Flags Toggle -> "^"
                             | Lir.Flags Remove -> "& ~" | Lir.Flags Has -> "&"
                             | Lir.IntRemainder -> "%" | Lir.NumericLessThan -> "<" | Lir.NumericGreaterThan -> ">"

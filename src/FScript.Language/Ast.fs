@@ -41,8 +41,16 @@ type Param =
 type EnumValue =
     { TypeName: string
       Bits: int64
+      Width: int
       Unsigned: bool
       Members: (int64 * string) list }
+    member x.Complement() =
+        // Signed values already have sign extension. Narrow unsigned values
+        // need the high bits cleared after complementing the 64-bit carrier.
+        let bits =
+            if x.Unsigned && x.Width < 64 then (~~~x.Bits) &&& ((1L <<< x.Width) - 1L)
+            else ~~~x.Bits
+        { x with Bits = bits }
     override x.ToString() =
         let numeric () = if x.Unsigned then string (uint64 x.Bits) else string x.Bits
         match List.tryFind (fun (n,_) -> n = x.Bits) x.Members with
@@ -57,6 +65,17 @@ type EnumValue =
             if rest = 0L then String.concat ", " names else numeric ()
         | None -> numeric ()
 
+type BitwiseOperator =
+    | AndBits | OrBits | XorBits
+    member op.Apply(a: int64, b: int64) =
+        match op with
+        | AndBits -> a &&& b
+        | OrBits -> a ||| b
+        | XorBits -> a ^^^ b
+    static member TryParse = function
+        | "&&&" -> Some AndBits | "|||" -> Some OrBits | "^^^" -> Some XorBits
+        | _ -> None
+
 type FlagOperation =
     | Combine | Remove | Toggle | Has
     member op.Apply(a: EnumValue, b: EnumValue) =
@@ -66,8 +85,8 @@ type FlagOperation =
         | Remove -> Choice1Of2 { a with Bits = a.Bits &&& ~~~b.Bits }
         | Toggle -> Choice1Of2 { a with Bits = a.Bits ^^^ b.Bits }
     static member TryParse = function
-        | "#combine" -> Some Combine | "#remove" -> Some Remove
-        | "#toggle" -> Some Toggle | "#has" -> Some Has
+        | "combine" -> Some Combine | "remove" -> Some Remove
+        | "toggle" -> Some Toggle | "has" -> Some Has
         | _ -> None
 
 type Literal =
@@ -137,6 +156,7 @@ and Expr =
     | EIndexGet of Expr * Expr * Span
     | ECons of Expr * Expr * Span
     | EAppend of Expr * Expr * Span
+    | EComplement of Expr * Span
     | EBinOp of string * Expr * Expr * Span
     | ESome of Expr * Span
     | ENone of Span
@@ -205,7 +225,7 @@ module Ast =
             | EIf(c,a,b,_) -> expression c || expression a || expression b
             | ELetPattern(_,a,b,_) | EFor(_,a,b,_) | EApply(a,b,_) | ERange(a,b,_)
             | EIndexGet(a,b,_) | ECons(a,b,_) | EAppend(a,b,_) | EBinOp(_,a,b,_) -> expression a || expression b
-            | EParen(e,_) | ERaise(e,_) | EFieldGet(e,_,_) | ESome(e,_)
+            | EComplement(e,_) | EParen(e,_) | ERaise(e,_) | EFieldGet(e,_,_) | ESome(e,_)
             | EEvaluationType(e,_) | EClosureSignature(e,_) -> expression e
             | ETuple(es,_) | EList(es,_) -> List.exists expression es
             | ERecord(fs,_) | EStructuralRecord(fs,_) -> List.exists (snd >> expression) fs
@@ -278,6 +298,7 @@ module Ast =
         | EIndexGet (_, _, s) -> s
         | ECons (_, _, s) -> s
         | EAppend (_, _, s) -> s
+        | EComplement (_, s) -> s
         | EBinOp (_, _, _, s) -> s
         | ESome (_, s) -> s
         | ENone s -> s

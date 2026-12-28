@@ -62,6 +62,7 @@ type TokenKind =
     | Greater
     | LessEqual
     | GreaterEqual
+    | BitAnd | BitOr | BitXor | Tilde
     | AndAnd
     | OrOr
     | PipeForward

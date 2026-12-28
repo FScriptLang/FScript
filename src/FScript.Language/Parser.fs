@@ -70,7 +70,7 @@ module Parser =
 
     let private isStartAtom (k: TokenKind) =
         match k with
-        | Ident _ | IntLit _ | FloatLit _ | StringLit _ | InterpString _ | BoolLit _ | LParen | LBracket | LBrace | Let | Fun | If | Raise | For | Match | Typeof | Nameof -> true
+        | Ident _ | IntLit _ | FloatLit _ | StringLit _ | InterpString _ | BoolLit _ | LParen | LBracket | LBrace | Let | Fun | If | Raise | For | Match | Typeof | Nameof | Tilde -> true
         | _ -> false
 
     let private isUpperIdent (name: string) =
@@ -262,7 +262,7 @@ module Parser =
             String.concat "." parts
 
         let builtInTypeNames =
-            set [ "unit"; "int"; "float"; "numeric"; "bool"; "string"; "type"
+            set [ "unit"; "int"; "float"; "numeric"; "bitwise"; "bool"; "string"; "type"
                   "list"; "List"; "option"; "Option"; "task"; "Task"; "map"; "Map" ]
 
         let parseTypeParameters () =
@@ -1229,15 +1229,22 @@ module Parser =
                     keepGoing <- false
             expr
 
+        and parsePrefix () : Expr =
+            let token = stream.Peek()
+            if stream.Match(Tilde) then
+                let operand = parsePrefix()
+                EComplement(operand, mkSpanFrom token.Span (Ast.spanOfExpr operand))
+            else parsePostfix()
+
         and parseApplication () : Expr =
-            let mutable expr = parsePostfix()
+            let mutable expr = parsePrefix()
             let mutable keepGoing = true
             let mutable hasMultilineArgBlock = false
             while keepGoing do
                 let next = stream.Peek()
                 let sameLineAsExpr = next.Span.Start.Line = (Ast.spanOfExpr expr).End.Line
                 if sameLineAsExpr && isStartAtom next.Kind then
-                    let arg = parsePostfix()
+                    let arg = parsePrefix()
                     expr <- EApply(expr, arg, mkSpanFrom (Ast.spanOfExpr expr) (Ast.spanOfExpr arg))
                 else
                     let mark = stream.Mark()
@@ -1252,7 +1259,7 @@ module Parser =
                         let calleeColumn = (Ast.spanOfExpr expr).Start.Column
                         let isIndentedContinuation = candidate.Span.Start.Column > calleeColumn
                         if isIndentedContinuation && isStartAtom candidate.Kind then
-                            let arg = parsePostfix()
+                            let arg = parsePrefix()
                             expr <- EApply(expr, arg, mkSpanFrom (Ast.spanOfExpr expr) (Ast.spanOfExpr arg))
                         elif hasMultilineArgBlock && candidate.Kind = Dedent then
                             stream.Next() |> ignore
@@ -1270,8 +1277,11 @@ module Parser =
             let mutable left = parseApplication()
             let precedence op =
                 match op with
-                | Star | Slash | Percent -> 7
-                | Plus | Minus -> 6
+                | Star | Slash | Percent -> 10
+                | Plus | Minus -> 9
+                | BitAnd -> 8
+                | BitXor -> 7
+                | BitOr -> 6
                 | Append -> 5
                 | Cons -> 4
                 | Equals | Less | Greater | LessEqual | GreaterEqual -> 3
@@ -1291,6 +1301,9 @@ module Parser =
                 | Greater -> ">"
                 | LessEqual -> "<="
                 | GreaterEqual -> ">="
+                | BitAnd -> "&&&"
+                | BitXor -> "^^^"
+                | BitOr -> "|||"
                 | AndAnd -> "&&"
                 | OrOr -> "||"
                 | PipeForward -> "|>"

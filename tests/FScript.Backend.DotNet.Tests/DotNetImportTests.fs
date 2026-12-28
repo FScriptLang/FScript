@@ -220,5 +220,37 @@ let matched = Rx.Regex.IsMatch "Hello" "^hello$" toggled
 let both = Bcl.StringSplitOptions.TrimEntries.combine Bcl.StringSplitOptions.RemoveEmptyEntries
 (both, Bcl.DayOfWeek.Monday = Bcl.DayOfWeek.Tuesday)"""
         let artifact = System.Text.Encoding.UTF8.GetString(IrArtifact.serialize program)
-        Assert.That(artifact, Does.Not.Contain("Flags Combine").And.Not.Contain("StructuralEqual"))
+        Assert.That(artifact, Does.Not.Contain("Bitwise OrBits").And.Not.Contain("StructuralEqual"))
         Assert.That(Harness.execute program, Is.EqualTo("(RemoveEmptyEntries, TrimEntries, false)"))
+
+    [<Test>]
+    member _.``Bitwise functions specialize to both flags and integers across executable IR and native targets`` () =
+        let prepared,program = prepare """import dotnet::System.Text.RegularExpressions as Rx
+let combine a b = a ||| b
+let invert x = ~x
+let clear x y = x &&& ~y
+let mask = Rx.RegexOptions.IgnoreCase
+let both = combine mask Rx.RegexOptions.Multiline
+let flags = (Rx.Regex "test" both).Options
+let has = flags.has
+(combine 1 4, invert 5, invert flags, clear flags mask, has both, flags.remove mask, flags ^^^ both, flags &&& mask = mask)"""
+        let context = { ScriptName = None; Arguments = [] }
+        let bindings = prepared.Bindings |> List.map (fun b -> b.Function, b.Method)
+        match (LirInterpreter.executeWithDotNetImports context HostPermissions.Native bindings program |> unwrap).Value with
+        | VTuple [VInt 5L; VInt -6L; VNative(_,a); VNative(_,b); VBool true; VNative(_,c); VNative(_,d); VBool true] ->
+            Assert.That([string a;string b;string c;string d], Is.EqualTo(["-4";"Multiline";"Multiline";"None"]))
+        | value -> Assert.Fail(sprintf "Unexpected result %A" value)
+        let expected = "(5, -6, -4, Multiline, true, Multiline, None, true)"
+        Assert.That(Harness.execute program, Is.EqualTo(expected))
+        let target = (Harness.csharpAssembly [] program).GetType("Generated.Program") |> nonNull
+        let value = (target.GetMethod("Run") |> nonNull).Invoke(null,[||])
+        let formatted = (target.GetMethod("FormatResult") |> nonNull).Invoke(null,[|value|])
+        Assert.That(formatted, Is.EqualTo(expected))
+
+    [<Test>]
+    member _.``Bitwise literals fold in serialized LIR`` () =
+        let _,program = prepare """import dotnet::System as Bcl
+(~5, 6 &&& 3, 5 ||| 2, 5 ^^^ 2, ~Bcl.StringSplitOptions.None)"""
+        let artifact = System.Text.Encoding.UTF8.GetString(IrArtifact.serialize program)
+        Assert.That(artifact, Does.Not.Contain("Bitwise ").And.Not.Contain("Complement"))
+        Assert.That(Harness.execute program, Is.EqualTo("(-6, 2, 7, 7, -1)"))

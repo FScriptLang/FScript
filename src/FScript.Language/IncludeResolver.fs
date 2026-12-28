@@ -544,6 +544,7 @@ module IncludeResolver =
                 ECons(rewriteExpr boundNames head, rewriteExpr boundNames tail, span)
             | EAppend (left, right, span) ->
                 EAppend(rewriteExpr boundNames left, rewriteExpr boundNames right, span)
+            | EComplement (item,span) -> EComplement(rewriteExpr boundNames item,span)
             | EBinOp (op, left, right, span) ->
                 EBinOp(op, rewriteExpr boundNames left, rewriteExpr boundNames right, span)
             | ESome (valueExpr, span) ->

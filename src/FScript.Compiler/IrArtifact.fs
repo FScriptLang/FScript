@@ -77,6 +77,7 @@ module IrArtifact =
                 writer.WriteEndObject()
                 "", [], None
             | TVar id -> "variable", [], Some(string id)
+            | TBitwise id -> "bitwise", [], Some(string id)
             | TNumeric id -> "numeric", [], Some(string id)
             | TRecordShape(id, fields, constructible) ->
                 writer.WriteString("kind", "record-shape")
@@ -133,6 +134,7 @@ module IrArtifact =
         | Lir.Enum e ->
             writer.WriteString("enumType", e.TypeName)
             writer.WriteNumber("bits", e.Bits)
+            writer.WriteNumber("width",e.Width)
             writer.WriteBoolean("unsigned", e.Unsigned)
             writer.WriteStartArray("members")
             for bits,label in e.Members do
@@ -395,6 +397,7 @@ module IrArtifact =
         | "map" -> let values = args() in TMap(values.[0], values.[1])
         | "function" -> let values = args() in TFun(values.[0], values.[1])
         | "named" -> TNamed(stringProperty "name" element) | "variable" -> TVar(Int32.Parse(stringProperty "name" element))
+        | "bitwise" -> TBitwise(Int32.Parse(stringProperty "name" element))
         | "numeric" -> TNumeric(Int32.Parse(stringProperty "name" element))
         | "applied" -> TApplied(stringProperty "name" element, args())
         | "generic-definition" ->
@@ -422,6 +425,8 @@ module IrArtifact =
         | "NumericMultiply" -> Lir.NumericMultiply | "NumericDivide" -> Lir.NumericDivide
         | "IntAdd" -> Lir.IntAdd | "FloatAdd" -> Lir.FloatAdd | "IntSubtract" -> Lir.IntSubtract | "FloatSubtract" -> Lir.FloatSubtract
         | "IntMultiply" -> Lir.IntMultiply | "FloatMultiply" -> Lir.FloatMultiply | "IntDivide" -> Lir.IntDivide | "FloatDivide" -> Lir.FloatDivide
+        | "Bitwise AndBits" -> Lir.Bitwise AndBits | "Bitwise OrBits" -> Lir.Bitwise OrBits
+        | "Bitwise XorBits" -> Lir.Bitwise XorBits | "Complement" -> Lir.Complement
         | "Flags Combine" -> Lir.Flags Combine | "Flags Toggle" -> Lir.Flags Toggle
         | "Flags Remove" -> Lir.Flags Remove | "Flags Has" -> Lir.Flags Has
         | "IntRemainder" -> Lir.IntRemainder | "StructuralEqual" -> Lir.StructuralEqual | "NumericLessThan" -> Lir.NumericLessThan
@@ -438,7 +443,9 @@ module IrArtifact =
             let members =
                 (property "members" element).EnumerateArray()
                 |> Seq.map (fun item -> bits item, stringProperty "label" item) |> List.ofSeq
-            Lir.Enum { TypeName = name; Bits = bits element; Unsigned = (property "unsigned" element).GetBoolean(); Members = members }
+            let width = if hasProperty "width" element then (property "width" element).GetInt32() else 64
+            if not (List.contains width [8;16;32;64]) then invalidOp "Invalid enum backing width."
+            Lir.Enum { TypeName = name; Bits = bits element; Width = width; Unsigned = (property "unsigned" element).GetBoolean(); Members = members }
         | "unit" -> Lir.Unit | "int" -> Lir.Int((property "intValue" element).GetInt64())
         | "float" -> Lir.Float((property "floatValue" element).GetDouble())
         | "bool" -> Lir.Bool((property "boolValue" element).GetBoolean())

@@ -97,7 +97,7 @@ module internal HostDecode =
         | TTask _
         | TFun _
         | TVar _
-        | TIntegerLiteral _ | TNumeric _ -> None
+        | TIntegerLiteral _ | TNumeric _ | TBitwise _ -> None
         | _ -> None
 
     let decodeJson target el = decodeJsonWithDefinitions Map.empty target el
@@ -166,7 +166,7 @@ module internal HostDecode =
         | TTask _
         | TFun _
         | TVar _
-        | TIntegerLiteral _ | TNumeric _ -> None
+        | TIntegerLiteral _ | TNumeric _ | TBitwise _ -> None
 
 module internal HostEncode =
     let private quoted (value: string) = JsonSerializer.Serialize(value)

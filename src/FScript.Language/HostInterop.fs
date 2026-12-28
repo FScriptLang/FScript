@@ -54,7 +54,7 @@ module HostInterop =
         { registration with Functions = registration.Functions |> List.filter (fun fn -> allows registration.Permissions fn.RequiredPermissions) }
 
     let typeDefinitions (registration: ExtensionRegistration) (scriptNames: string list) =
-        let reserved = [ "unit"; "int"; "float"; "bool"; "string"; "numeric"; "type" ] @ (BuiltinTypes.typeDefs |> List.map (fun d -> d.Name)) @ scriptNames
+        let reserved = [ "unit"; "int"; "float"; "bool"; "string"; "numeric"; "bitwise"; "type" ] @ (BuiltinTypes.typeDefs |> List.map (fun d -> d.Name)) @ scriptNames
         let mutable definitions = Map.empty
         for descriptor in registration.Types do
             if System.String.IsNullOrWhiteSpace descriptor.Name then
@@ -117,6 +117,8 @@ module HostInterop =
         | TTask _, VTask _ | TTypeToken, VTypeToken _ -> true
         | TFun _, (VClosure _ | VExternal _ | VUnionCtor _) -> true
         | TVar _, _ -> true
+        | TBitwise _, VInt _ -> true
+        | TBitwise _, VHostManaged v -> Types.isFlagsName v.Descriptor.Name
         | TNumeric _, VBounded(r,n) -> r.Contains n
         | TNumeric _, (VInt _ | VFloat _) -> true
         | _ -> false
@@ -186,7 +188,7 @@ module HostInterop =
             let observeFields (required: Map<string, Type>) (actual: Map<string, Value>) =
                 required |> Map.iter (fun name t -> observe t actual.[name])
             match expected with
-            | TVar id | TNumeric id ->
+            | TVar id | TNumeric id | TBitwise id ->
                 match bindings.TryFind id with
                 | Some bound -> observe bound value
                 | None ->

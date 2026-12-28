@@ -24,7 +24,8 @@ module Hir =
         | IntDivide
         | FloatDivide
         | IntRemainder
-        | Flags of FlagOperation
+        | Bitwise of BitwiseOperator
+        | Complement
         | StructuralEqual
         | NumericLessThan
         | NumericGreaterThan

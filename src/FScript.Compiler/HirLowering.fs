@@ -29,7 +29,7 @@ module HirLowering =
         |> Option.defaultWith (fun () -> claimSymbol state kind name span)
 
     let rec private representationType state = function
-        | TNumeric id -> TVar id
+        | TNumeric id | TBitwise id -> TVar id
         | TRecordShape(id, fields, constructible) -> TRecordShape(id, Map.map (fun _ -> representationType state) fields, constructible)
         | THostManaged(name, fields) -> THostManaged(name, Map.map (fun _ -> representationType state) fields)
         | TFun(argument, result) -> TFun(representationType state argument, representationType state result)
@@ -57,7 +57,8 @@ module HirLowering =
         | TypeInfer.IntegerDivision -> Hir.IntDivide
         | TypeInfer.FloatingDivision -> Hir.FloatDivide
         | TypeInfer.IntegerRemainder -> Hir.IntRemainder
-        | TypeInfer.FlagOperation op -> Hir.Flags op
+        | TypeInfer.Bitwise op -> Hir.Bitwise op
+        | TypeInfer.Complement -> Hir.Complement
         | TypeInfer.StructuralEquality -> Hir.StructuralEqual
         | TypeInfer.NumericComparison "<" -> Hir.NumericLessThan
         | TypeInfer.NumericComparison ">" -> Hir.NumericGreaterThan

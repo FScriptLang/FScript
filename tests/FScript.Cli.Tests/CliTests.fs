@@ -1465,8 +1465,8 @@ let (valid, address) = Net.IPAddress.TryParse "bad"
 let parts = (Bcl.DateOnly 2026 12 25).Deconstruct()
 let outputs = (parsed, number, valid, address, parts)
 let (accepted, url) = Bcl.Uri.TryCreate "https://example.com" Bcl.UriKind.Absolute
-let options = Bcl.StringSplitOptions.TrimEntries.combine Bcl.StringSplitOptions.RemoveEmptyEntries
-let enums = (accepted, options.has Bcl.StringSplitOptions.TrimEntries, (Bcl.DateTime 2026 12 25).DayOfWeek)
+let options = Bcl.StringSplitOptions.TrimEntries ||| Bcl.StringSplitOptions.RemoveEmptyEntries
+let enums = (accepted, (options &&& ~Bcl.StringSplitOptions.RemoveEmptyEntries).has Bcl.StringSplitOptions.TrimEntries, (Bcl.DateTime 2026 12 25).DayOfWeek)
 let builder = Bcl.UriBuilder "https://example.com"
 let changed = { builder with Port = 8080; Path = "/native" }
 let point = Drawing.Point 1 2

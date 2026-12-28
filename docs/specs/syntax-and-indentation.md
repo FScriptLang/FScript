@@ -139,14 +139,36 @@ Expressions, literal patterns and range endpoints accept decimal digits or a `$`
 
 ## Operator precedence
 From highest to lowest:
-1. `* / %`
-2. `+ -`
-3. `@`
-4. `::`
-5. `= < > <= >=`
-6. `&&`
-7. `||`
-8. `|>`
+1. Prefix complement `~`
+2. `* / %`
+3. `+ -`
+4. Bitwise AND `&&&`
+5. Bitwise XOR `^^^`
+6. Bitwise OR `|||`
+7. `@`
+8. `::`
+9. `= < > <= >=`
+10. `&&`
+11. `||`
+12. `|>`
+
+Prefix complement includes member and index access. Write `~(f x)` to
+complement a function result and `f ~x` to pass a complemented argument.
+The binary bitwise operators associate to the left. They evaluate both
+operands in order. Only `&&` and `||` short-circuit.
+
+```fsharp
+let read = 1
+let write = 2
+let both = read ||| write
+let canWrite = both &&& write = write
+let readOnly = both &&& ~write
+let toggled = readOnly ^^^ write
+(canWrite, readOnly, toggled) // (true, 1, 3)
+```
+
+See [bitwise types](supported-types.md#type-inference-model) and
+[.NET flags](direct-dotnet-interop.md#enum-values-and-flag-extensions).
 
 ## Indentation and layout rules
 

@@ -503,6 +503,11 @@ module LirInterpreter =
                     evaluate environment right
                     |> Result.bind (function VBool value -> Ok(VBool value) | _ -> fail "FSI3006" expression.Span "Primitive operands do not match their LIR operation.")
                 | _ -> fail "FSI3006" expression.Span "Primitive operands do not match their LIR operation.")
+        | Lir.Operation(Lir.Complement,[operand]) ->
+            evaluate environment operand |> Result.bind (function
+                | VInt n -> Ok(VInt(~~~n))
+                | VNative(d,(:? EnumValue as e)) when Types.isFlagsName d.Name -> Ok(VNative(d,e.Complement()))
+                | _ -> fail "FSI3006" expression.Span "Expected a bitwise operand.")
         | Lir.Operation(op, [leftExpr;rightExpr]) ->
             match evaluate environment leftExpr with
             | Error errors -> Error errors
@@ -536,6 +541,10 @@ module LirInterpreter =
                     | (Lir.FloatDivide | Lir.NumericDivide), VFloat a, VFloat b -> Ok(VFloat(a / b))
                     | Lir.IntRemainder, VInt _, VInt 0L -> fail "FSI3005" expression.Span "Division by zero."
                     | Lir.IntRemainder, VInt a, VInt b -> Ok(VInt(a % b))
+                    | Lir.Bitwise op, VInt a, VInt b -> Ok(VInt(op.Apply(a,b)))
+                    | Lir.Bitwise op, VNative(d,(:? EnumValue as a)), VNative(_,(:? EnumValue as b))
+                        when a.TypeName = b.TypeName && Types.isFlagsName a.TypeName ->
+                        Ok(VNative(d,{ a with Bits = op.Apply(a.Bits,b.Bits) }))
                     | Lir.Flags op, VNative(_,(:? EnumValue as a)), VNative(_,(:? EnumValue as b)) ->
                         match op.Apply(a,b) with
                         | Choice1Of2 value -> Ok(constantValue (Lir.Enum value))

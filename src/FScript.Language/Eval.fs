@@ -330,7 +330,7 @@ module Eval =
             | TRPostfix (inner, "option") -> resolve inner |> Option.map TOption
             | TRPostfix (inner, "map") -> resolve inner |> Option.map (fun t -> TMap (TString, t))
             | TRMap (keyType, valueType) ->
-                match (if keyType = TRName "numeric" then Some TInt else resolve keyType), resolve valueType with
+                match (if keyType = TRName "numeric" || keyType = TRName "bitwise" then Some TInt else resolve keyType), resolve valueType with
                 | Some key, Some value -> Some (TMap(key, value))
                 | _ -> None
             | TRPostfix _ -> None
@@ -575,13 +575,14 @@ module Eval =
                 | "<=" -> VBool(x <= y)
                 | _ -> VBool(x >= y)
             | _ -> raise (EvalException { Message = "Numeric operands required"; Span = span })
-        | _ when FlagOperation.TryParse(op).IsSome ->
+        | "&&&" | "|||" | "^^^" ->
+            let operation = BitwiseOperator.TryParse(op).Value
             match av,bv with
-            | VHostManaged a,VHostManaged b ->
-                match (FlagOperation.TryParse(op).Value).Apply(unbox a.Payload,unbox b.Payload) with
-                | Choice1Of2 value -> literalToValue (LEnum value)
-                | Choice2Of2 value -> VBool value
-            | _ -> invalidOp "Expected flag operands."
+            | VInt a,VInt b -> VInt(operation.Apply(a,b))
+            | VHostManaged a,VHostManaged b when Types.isFlagsName a.Descriptor.Name && a.Descriptor.Name = b.Descriptor.Name ->
+                let x,y = unbox<EnumValue> a.Payload, unbox<EnumValue> b.Payload
+                literalToValue (LEnum { x with Bits = operation.Apply(x.Bits,y.Bits) })
+            | _ -> raise (EvalException { Message = "Expected matching bitwise operands."; Span = span })
         | "=" ->
             try VBool (valuesEqual av bv)
             with EvalException error -> raise (EvalException { error with Span = span })
@@ -1149,6 +1150,13 @@ module Eval =
             | VMap _, _ -> return raise (EvalException { Message = "Map index key must be string, int, bool, or a payload-free union case"; Span = span })
             | VList _, _ -> return raise (EvalException { Message = "List index must be int"; Span = span })
             | _ -> return raise (EvalException { Message = "Index access requires a list or map value"; Span = span })
+        | EComplement(item,span) ->
+            let! value = evalExpr runtime typeDefs env item
+            match value with
+            | VInt n -> return VInt(~~~n)
+            | VHostManaged host when Types.isFlagsName host.Descriptor.Name ->
+                return literalToValue (LEnum ((unbox<EnumValue> host.Payload).Complement()))
+            | _ -> return raise (EvalException { Message = "Expected a bitwise operand."; Span = span })
         | EBinOp(("&&" | "||") as op, a, b, span) ->
             let! first = evalExpr runtime typeDefs env a
             match first with

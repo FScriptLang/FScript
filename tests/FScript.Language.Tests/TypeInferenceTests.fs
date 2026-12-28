@@ -1112,3 +1112,22 @@ type IntegerRangeTests() =
             Assert.That(error.Message, Does.Contain("Missing case: B"))
             Assert.That(error.Span.Start, Is.EqualTo(Span.pos 2 10))
             Assert.That(error.Span.End, Is.EqualTo(Span.pos 2 15))
+
+    [<Test>]
+    member _.``Bitwise operands and result share a constraint which intersects numeric at int`` () =
+        let typed = Helpers.infer "let clear x y = x &&& ~y\nlet addBits a b = (a ||| b) + a"
+        match typed with
+        | [ TypeInfer.TSLet(_,_,TFun(TBitwise a,TFun(TBitwise b,TBitwise c)),_,_,_)
+            TypeInfer.TSLet(_,_,TFun(TInt,TFun(TInt,TInt)),_,_,_) ] ->
+            Assert.That((a,b),Is.EqualTo((c,c)))
+        | _ -> Assert.Fail(sprintf "Unexpected signatures %A" typed)
+
+    [<TestCase("true ||| false")>]
+    [<TestCase("1.0 &&& 1.0")>]
+    [<TestCase("~1.0")>]
+    [<TestCase("let n: 0..15 = 4\n~n")>]
+    [<TestCase("let n: 0..15 = 4\nn ^^^ n")>]
+    [<TestCase("let combine x y = x ||| y\nlet f = combine\nf true false")>]
+    [<TestCase("let flip (x: bitwise) = ~x\nList.map flip [true]")>]
+    member _.``Bitwise constraints reject unsupported types`` (source: string) =
+        (fun () -> Helpers.infer source |> ignore) |> should throw typeof<TypeException>

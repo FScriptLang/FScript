@@ -72,7 +72,7 @@ module LirCommonSubexpressions =
             | TTuple values -> List.forall (immutable seen) values
             | TList t | TOption t -> immutable seen t
             | TMap(a,b) -> immutable seen a && immutable seen b
-            | TFun _ | TTask _ | TVar _ | TNumeric _ | TRecordShape _ -> false
+            | TFun _ | TTask _ | TVar _ | TBitwise _ | TNumeric _ | TRecordShape _ -> false
             | _ -> true
         let rec callableType = function
             | TFun(a,b) -> callableType a && callableType b

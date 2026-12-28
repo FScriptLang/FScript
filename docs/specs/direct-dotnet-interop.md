@@ -147,12 +147,17 @@ Enums marked with .NET's `[Flags]` attribute provide four extension functions.
 The argument must have the receiver's type. Each operation leaves the receiver
 unchanged. You can bind a partial application such as `let add = options.combine`.
 
-| Expression | Result |
-| --- | --- |
-| `options.combine mask` | Set every bit in the mask |
-| `options.remove mask` | Clear every bit in the mask |
-| `options.toggle mask` | Invert every bit in the mask |
-| `options.has mask` | Return true if every bit in the mask is set, including for a zero mask |
+The same flags support bitwise operators directly. For example, write
+`Rx.RegexOptions.IgnoreCase ||| Rx.RegexOptions.Multiline` to set both flags.
+Complement inverts every bit of the underlying type, including unnamed bits.
+Each extension evaluates the receiver and mask once in that order.
+
+| Expression | Equivalent for bound values | Result |
+| --- | --- | --- |
+| `options.combine mask` | `options \|\|\| mask` | Set every bit in the mask |
+| `options.remove mask` | `options &&& ~mask` | Clear every bit in the mask |
+| `options.toggle mask` | `options ^^^ mask` | Invert every bit in the mask |
+| `options.has mask` | `(options &&& mask) = mask` | Test that every bit is set. A zero mask always passes. |
 
 All eight signed and unsigned integer backing types preserve their bits.
 Display and interpolation use symbolic names when possible, including

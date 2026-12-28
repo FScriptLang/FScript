@@ -4,6 +4,7 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Use `|||`, `&&&`, `^^^` and `~` with integers and .NET flag enums, including in reusable functions with a `bitwise` constraint.
 - Use .NET enum constants in calls and patterns, and combine, remove, toggle or test flags with extension functions.
 - Call .NET methods with `out` parameters directly and unpack their outputs with ordinary tuple patterns.
 - Construct .NET objects, call instance methods and use `with` to update class properties in place or struct properties on a copy.

@@ -67,7 +67,7 @@ type DebugSession(registration: ExtensionRegistration, program: Program, stopOnE
     let children expression =
         match expression with
         | EEvaluationType(x, _) | EClosureSignature(x, _) -> [x]
-        | EParen(x, _) | ELambda(_, x, _) | ERaise(x, _) | ESome(x, _) | EFieldGet(x, _, _) -> [x]
+        | EComplement(x, _) | EParen(x, _) | ELambda(_, x, _) | ERaise(x, _) | ESome(x, _) | EFieldGet(x, _, _) -> [x]
         | EApply(a,b,_) | ERange(a,b,_) | EIndexGet(a,b,_) | ECons(a,b,_) | EAppend(a,b,_) | EBinOp(_,a,b,_) -> [a;b]
         | EIf(a,b,c,_) -> [a;b;c]
         | EFor(_,a,b,_) | ELet(_,a,b,_,_, _,_) | ELetPattern(_,a,b,_) -> [a;b]

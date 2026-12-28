@@ -780,3 +780,16 @@ let ys = List.tail xs
         let head = EvalTests.IndexedHead()
         System.GC.Collect()
         Assert.That(head.IsAlive, Is.False)
+
+    [<Test>]
+    member _.``Bitwise precedence and signed 64 bit complements`` () =
+        Helpers.eval "1 ||| 6 ^^^ 2 &&& 3 = 5 && true" |> assertBool true
+        Helpers.eval "1 &&& 2 + 1" |> assertInt 1L
+        Helpers.eval "~0 * 3" |> assertInt -3L
+        Helpers.eval "~~4294967296" |> assertInt 4294967296L
+        Helpers.eval "let flip x = ~x\nflip 9223372036854775807" |> assertInt System.Int64.MinValue
+
+    [<Test>]
+    member _.``Bitwise operations always evaluate the right operand`` () =
+        for expression in ["0 &&& (raise \"right\")"; "-1 ||| (raise \"right\")"] do
+            (fun () -> Helpers.eval expression |> ignore) |> should throw typeof<EvalException>

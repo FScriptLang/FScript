@@ -31,11 +31,15 @@ call boundary converts between these values and boxed CLR enums. Equality
 and pattern checks use the nominal type and bits, so aliases compare equal.
 Match coverage treats enums as open sets.
 
-After ordinary extension lookup, a saturated flag extension lowers to a
-binary primitive. A partial application captures the receiver once. LIR
-folds literal operands and preserves dynamic operations for the interpreter
-or native emitter. C# and IL use native enum constants and bitwise operations.
-The all-bits test evaluates each operand once. These operations are pure,
+After ordinary extension lookup, flag extensions lower to the same bitwise
+expressions that scripts can write. The all-bits check binds the receiver
+and mask before comparing the intersection with the mask. A partial
+application captures the receiver once. Inference tracks a shared bitwise
+constraint until specialization. HIR and LIR represent binary operations
+and unary complement independently. LIR folds literal operands and carries
+enum width and signedness so complement preserves narrow unsigned values.
+The reader still accepts earlier flag operations in serialized artifacts.
+C# and IL use native enum constants and bitwise operations. These are pure,
 while a property read or method call used as an operand retains its effects.
 
 The interpreter carries objects in opaque payloads with no field snapshots.

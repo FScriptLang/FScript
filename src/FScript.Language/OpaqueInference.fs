@@ -68,7 +68,7 @@ module internal OpaqueInference =
     let needsSubstitution (Forall(bound, body)) =
         let free id = not (List.contains id bound)
         let rec visit = function
-            | TVar id | TNumeric id -> free id
+            | TVar id | TNumeric id | TBitwise id -> free id
             | TRecordShape(id, fields, _) -> free id || Map.exists (fun _ -> visit) fields
             | TRecord fields -> Map.exists (fun _ -> visit) fields
             | TUnion(_, cases) -> Map.exists (fun _ -> Option.exists visit) cases

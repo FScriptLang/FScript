@@ -332,6 +332,12 @@ let matched = Rx.Regex.IsMatch "Hello" "^hello$" both
             let script = DotNetImports.decode (TNamed(Types.enumPrefix + typ.FullName)) value
             Assert.That(Pretty.valueToString script, Is.EqualTo(string value))
             Assert.That(DotNetImports.argument typ script, Is.EqualTo(value))
+            match script with
+            | VHostManaged host ->
+                let e = unbox<EnumValue> host.Payload
+                Assert.That(e.Complement().Bits, Is.EqualTo(0L))
+                Assert.That(e.Complement().Complement(), Is.EqualTo(e))
+            | _ -> Assert.Fail("Expected an enum payload")
 
     [<Test>]
     member _.``Explicit script extensions take precedence over flag extensions`` () =
@@ -339,3 +345,33 @@ let matched = Rx.Regex.IsMatch "Hello" "^hello$" both
 let flags = Bcl.StringSplitOptions.TrimEntries
 flags.has flags"""
         Assert.That(run source, Is.EqualTo("false"))
+
+    [<Test>]
+    member _.``Bitwise functions accept int and matching flags and preserve extension semantics`` () =
+        let source = prelude + """let combine a b = a ||| b
+let invert (x: bitwise) = ~x
+let a = Bcl.StringSplitOptions.TrimEntries
+let b = Bcl.StringSplitOptions.RemoveEmptyEntries
+let both = combine a b
+(combine 1 4, invert 0, both = a.combine b, both &&& ~a = both.remove a, both ^^^ a = both.toggle a, both.has a, invert (invert both) = both)"""
+        Assert.That(run source, Is.EqualTo("(5, -1, true, true, true, true, true)"))
+
+    [<TestCase("~Bcl.DayOfWeek.Monday")>]
+    [<TestCase("Bcl.DayOfWeek.Monday ||| Bcl.DayOfWeek.Friday")>]
+    [<TestCase("Bcl.StringSplitOptions.None &&& 0")>]
+    [<TestCase("Bcl.StringSplitOptions.None ^^^ Bcl.Base64FormattingOptions.None")>]
+    [<TestCase("let f a b = a ||| b\nf Bcl.StringSplitOptions.None 1")>]
+    member _.``Bitwise operators require the same flag type`` (body: string) =
+        Assert.Throws<TypeException>(Action(fun () -> run (prelude + body) |> ignore)) |> ignore
+
+    [<Test>]
+    member _.``Flag tests evaluate receiver and mask once in source order`` () =
+        let source = """import dotnet::System as Bcl
+let builder = Bcl.UriBuilder "https://example.com:1"
+let next digit =
+    let changed = { builder with Port = builder.Port * 10 + digit }
+    Bcl.StringSplitOptions.TrimEntries
+let direct = (next 2).has (next 3)
+let check = (next 4).has
+(direct, check (next 5), builder.Port)"""
+        Assert.That(run source, Is.EqualTo("(true, true, 12345)"))

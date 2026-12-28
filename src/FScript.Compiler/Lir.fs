@@ -18,6 +18,9 @@ module Lir =
         | NumericAdd | NumericSubtract | NumericMultiply | NumericDivide
         | IntAdd | FloatAdd | IntSubtract | FloatSubtract
         | IntMultiply | FloatMultiply | IntDivide | FloatDivide | IntRemainder
+        | Bitwise of BitwiseOperator
+        | Complement
+        // Kept for previously serialized enum extension calls.
         | Flags of FlagOperation
         | StructuralEqual
         | NumericLessThan | NumericGreaterThan | NumericLessThanOrEqual | NumericGreaterThanOrEqual
@@ -262,7 +265,8 @@ module LirLowering =
         | Hir.IntSubtract -> Lir.IntSubtract | Hir.FloatSubtract -> Lir.FloatSubtract
         | Hir.IntMultiply -> Lir.IntMultiply | Hir.FloatMultiply -> Lir.FloatMultiply
         | Hir.IntDivide -> Lir.IntDivide | Hir.FloatDivide -> Lir.FloatDivide
-        | Hir.Flags op -> Lir.Flags op
+        | Hir.Bitwise op -> Lir.Bitwise op
+        | Hir.Complement -> Lir.Complement
         | Hir.IntRemainder -> Lir.IntRemainder | Hir.StructuralEqual -> Lir.StructuralEqual
         | Hir.NumericLessThan -> Lir.NumericLessThan | Hir.NumericGreaterThan -> Lir.NumericGreaterThan
         | Hir.NumericLessThanOrEqual -> Lir.NumericLessThanOrEqual
@@ -661,6 +665,12 @@ module LirValidation =
                         | Lir.IntAdd | Lir.IntSubtract | Lir.IntMultiply | Lir.IntDivide | Lir.IntRemainder -> Some(TInt, TInt)
                         | Lir.FloatAdd | Lir.FloatSubtract | Lir.FloatMultiply | Lir.FloatDivide -> Some(TFloat, TFloat)
                         | Lir.BooleanAnd | Lir.BooleanOr -> Some(TBool, TBool)
+                        | Lir.Bitwise _ | Lir.Complement ->
+                            match expression.Type with
+                            | TInt | TVar _ | TBitwise _ -> ()
+                            | TNamed n when Types.isFlagsName n -> ()
+                            | _ -> report "FSL2008" "Bitwise operations require int or a flag enum." expression.Span
+                            Some(expression.Type,expression.Type)
                         | Lir.Flags op ->
                             match arguments with
                             | { Type = TNamed n } :: _ when Types.isFlagsName n ->
@@ -670,7 +680,8 @@ module LirValidation =
                                 None
                         | Lir.StructuralEqual -> None
                         | _ -> Some((arguments |> List.tryHead |> Option.map _.Type |> Option.defaultValue TInt), TBool)
-                    if arguments.Length <> 2 then report "FSL2008" "LIR primitive operation requires two operands." expression.Span
+                    let arity = if operation = Lir.Complement then 1 else 2
+                    if arguments.Length <> arity then report "FSL2008" $"LIR primitive operation requires {arity} operand(s)." expression.Span
                     match expected with Some(operand, result) when not (arguments |> List.forall (fun item -> compatible operand item.Type) && compatible result expression.Type) -> report "FSL2008" "LIR primitive operand or result type is inconsistent." expression.Span | _ -> ()
                 | Lir.Tuple items -> items |> List.iter check; match expression.Type with TTuple types when types.Length = items.Length && List.forall2 (fun expected (item: Lir.Expression) -> compatible expected item.Type) types items -> () | _ -> report "FSL2004" "LIR tuple representation is inconsistent." expression.Span
                 | Lir.List items -> items |> List.iter check; match expression.Type with TList itemType when items |> List.forall (fun item -> compatible itemType item.Type) -> () | _ -> report "FSL2004" "LIR list representation is inconsistent." expression.Span
@@ -825,8 +836,15 @@ module LirOptimization =
         | Lir.Constant _ | Lir.NoneValue | Lir.Intrinsic _ | Lir.HostExternal _
         | Lir.RuntimeContext | Lir.TargetImport _ | Lir.TypeToken _ -> Set.empty
 
+    let internal foldComplement = function
+        | Lir.Int n -> Some(Lir.Int(~~~n))
+        | Lir.Enum e when Types.isFlagsName e.TypeName -> Some(Lir.Enum(e.Complement()))
+        | _ -> None
+
     let internal foldEnum operation (a: EnumValue) (b: EnumValue) =
         match operation with
+        | Lir.Bitwise op when a.TypeName = b.TypeName && Types.isFlagsName a.TypeName ->
+            Some(Lir.Enum { a with Bits = op.Apply(a.Bits,b.Bits) })
         | Lir.Flags op when a.TypeName = b.TypeName && Types.isFlagsName a.TypeName ->
             match op.Apply(a,b) with
             | Choice1Of2 value -> Some(Lir.Enum value)
@@ -876,6 +894,14 @@ module LirOptimization =
         | Lir.Operation(operation, arguments) ->
             let args = List.map recurse arguments
             match args with
+            | [{ Node = Lir.Constant c }] when operation = Lir.Complement ->
+                match foldComplement c with
+                | Some result -> withNode (Lir.Constant result)
+                | None -> withNode (Lir.Operation(operation,args))
+            | [{ Node = Lir.Constant(Lir.Int a) }; { Node = Lir.Constant(Lir.Int b) }] ->
+                match operation with
+                | Lir.Bitwise op -> withNode (Lir.Constant(Lir.Int(op.Apply(a,b))))
+                | _ -> withNode (Lir.Operation(operation,args))
             | [{ Node = Lir.Constant(Lir.Enum a) }; { Node = Lir.Constant(Lir.Enum b) }] ->
                 match foldEnum operation a b with
                 | Some c -> withNode (Lir.Constant c)

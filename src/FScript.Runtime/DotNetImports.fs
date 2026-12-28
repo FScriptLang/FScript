@@ -108,7 +108,9 @@ module DotNetImports =
                 match Enum.GetName(t,value) |> Option.ofObj with
                 | Some label -> [bits value,label]
                 | None -> []
-        { TypeName = name; Bits = bits value; Unsigned = underlying = typeof<uint64>; Members = members }
+        let width = Runtime.InteropServices.Marshal.SizeOf underlying
+        let unsigned = List.contains underlying [typeof<byte>;typeof<uint16>;typeof<uint32>;typeof<uint64>]
+        { TypeName = name; Bits = bits value; Width = 8 * width; Unsigned = unsigned; Members = members }
 
     let private descriptor name : HostTypeDescriptor =
         { Name = name; Fields = Map.empty; HostManaged = true; TypeParameters = [] }
@@ -375,6 +377,8 @@ module DotNetImports =
     let rec private matches inferred concrete =
         match inferred, concrete with
         | TVar _, _ -> true
+        | TBitwise _, TInt -> true
+        | TBitwise _, TNamed n -> Types.isFlagsName n
         | TNumeric _, (TInt | TFloat) -> true
         | TIntegerLiteral _, TInt -> true
         | TFun(a,b), TFun(x,y) -> matches a x && matches b y
@@ -450,11 +454,12 @@ module DotNetImports =
                 let declaring = types[name]
                 match expr with
                 | EFieldGet(target,field,span) when declaring.IsEnum ->
-                    if not (Types.isFlagsName name) || (FlagOperation.TryParse("#" + field)).IsNone then
-                        fail span $"Unknown enum member '{field}'. Only [Flags] enums support combine, remove, toggle and has."
-                    let fn = TypeInfer.FlagExtension(target,name,"#" + field)
-                    let result = if field = "has" then TBool else TNamed name
-                    Some(fn,Forall([],TFun(TNamed name,result)))
+                    match FlagOperation.TryParse field with
+                    | Some op when Types.isFlagsName name ->
+                        let fn = TypeInfer.FlagExtension(target,name,op)
+                        let result = if op = Has then TBool else TNamed name
+                        Some(fn,Forall([],TFun(TNamed name,result)))
+                    | _ -> fail span $"Unknown enum member '{field}'. Only [Flags] enums support combine, remove, toggle and has."
                 | ERecordUpdate(_,_,span) when declaring.IsEnum -> fail span "Enums have no writable properties."
                 | EFieldGet(target,field,span) ->
                     let fn, choices = add declaring true field false supplied span

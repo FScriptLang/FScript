@@ -43,7 +43,7 @@ module LirEffects =
             | TTuple values -> List.forall (stable seen) values
             | TList value | TOption value -> stable seen value
             | TMap(key,value) -> stable seen key && stable seen value
-            | TVar _ | TNumeric _ | TRecordShape _ | TTask _ -> false
+            | TVar _ | TBitwise _ | TNumeric _ | TRecordShape _ | TTask _ -> false
             | _ -> true
         let externalConstruction = function
             | TNamed name | THostManaged(name,_) -> Map.tryFind name types |> Option.exists (fun value -> value.Import.IsSome)
@@ -112,7 +112,7 @@ module LirEffects =
                 let root,args=spine value []
                 combine (child root :: (args |> List.map child) @ [apply environment Set.empty root args])
             | Lir.Fail _ | Lir.ForEach _ -> Observable
-            | Lir.Operation _ when (match value.Type with TBounded _ | TVar _ | TNumeric _ -> true | _ -> false) -> Observable
+            | Lir.Operation _ when (match value.Type with TBounded _ | TVar _ | TBitwise _ | TNumeric _ -> true | _ -> false) -> Observable
             | Lir.Operation((Lir.IntDivide | Lir.IntRemainder | Lir.NumericDivide) as operation,values) ->
                 if nonzeroDivision operation values then combine (List.map child values) else Observable
             | Lir.Operation(Lir.StructuralEqual,values) -> if List.forall (fun (value: Lir.Expression) -> stable Set.empty value.Type) values then combine (List.map child values) else Observable

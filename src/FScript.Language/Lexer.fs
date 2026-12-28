@@ -362,6 +362,15 @@ module Lexer =
                     addToken GreaterEqual (mkSpan sourceName line col 2) tokens
                     i <- i + 2
                     col <- col + 2
+                | ('&' | '|' | '^') as c when i + 2 < src.Length && src.[i+1] = c && src.[i+2] = c ->
+                    let kind = match c with '&' -> BitAnd | '|' -> BitOr | _ -> BitXor
+                    addToken kind (mkSpan sourceName line col 3) tokens
+                    i <- i + 3
+                    col <- col + 3
+                | '~' ->
+                    addToken Tilde (mkSpan sourceName line col 1) tokens
+                    i <- i + 1
+                    col <- col + 1
                 | '&' when i + 1 < src.Length && src.[i + 1] = '&' ->
                     addToken AndAnd (mkSpan sourceName line col 2) tokens
                     i <- i + 2

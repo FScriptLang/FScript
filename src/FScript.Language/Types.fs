@@ -35,6 +35,7 @@ type Type =
     | TTypeToken
     | TVar of int
     | TNumeric of int
+    | TBitwise of int
     | THostManaged of name: string * fields: Map<string, Type>
     // The witness retains the whole argument type through structural readers.
     | TRecordShape of id: int * fields: Map<string, Type> * requiresConstruction: bool
@@ -124,6 +125,11 @@ module Types =
 #endif
         TVar id
 
+    let freshBitwise () =
+        match freshVar () with
+        | TVar id -> TBitwise id
+        | _ -> failwith "Expected fresh type variable"
+
     let freshNumeric () =
         match freshVar () with
         | TVar id -> TNumeric id
@@ -164,7 +170,7 @@ module Types =
 
     let rec substitute (replacements: Map<int, Type>) typ =
         match typ with
-        | TVar id | TNumeric id -> replacements.TryFind id |> Option.defaultValue typ
+        | TVar id | TNumeric id | TBitwise id -> replacements.TryFind id |> Option.defaultValue typ
         | TGenericDefinition (parameters, body) ->
             let scope = List.fold (fun state parameter -> Map.remove parameter state) replacements parameters
             TGenericDefinition (parameters, substitute scope body)
@@ -226,7 +232,7 @@ module Types =
         | TApplied (_, arguments) -> arguments |> List.map ftvType |> List.fold Set.union Set.empty
         | TGenericDefinition (parameters, body) -> Set.difference (ftvType body) (Set.ofList parameters)
         | TNamed _ | TUnion _ | TTypeToken -> Set.empty
-        | TVar v | TIntegerLiteral(v, _) | TNumeric v -> Set.singleton v
+        | TVar v | TIntegerLiteral(v, _) | TNumeric v | TBitwise v -> Set.singleton v
 
     let ftvScheme (Forall (vars, t)) =
         Set.difference (ftvType t) (Set.ofList vars)
@@ -275,6 +281,7 @@ module Types =
             | TUnion (name, _) -> name
             | TTypeToken -> "type"
             | TNumeric _ -> "numeric"
+            | TBitwise _ -> "bitwise"
             | TVar v ->
                 let letter = char (int 'a' + (v % 26))
                 let suffix = v / 26
