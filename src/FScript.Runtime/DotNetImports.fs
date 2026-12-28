@@ -201,28 +201,43 @@ module DotNetImports =
             // An unconstrained T inherits the caller's nullability. Reflection
             // reports it as nullable even for an ordinary IEnumerable<T>.
             if t.IsGenericParameter then projections else optional info t projections
-        if dictionaryShape input native then
-            let args = native.GenericTypeArguments
-            [ for key in scalar None args[0] do
-                match key.Script with
-                | TString | TInt | TBool | TVar _ ->
-                    for value in scalar (Nullability.generic 1 info) args[1] do
-                        yield { value with Script = TMap(key.Script,value.Script)
-                                           Numeric = key.Numeric + value.Numeric; CollectionCost = 1 }
-                | _ -> () ]
-        else
-            let element =
+        // A concrete enumerable can expose itself (even via an expanding
+        // generic definition). Only declared arrays and interfaces necessarily
+        // shrink as we descend into their element types.
+        let rec visit seen info (native: System.Type) =
+            if dictionaryShape input native then
+                let args = native.GenericTypeArguments
+                [ for key in scalar None args[0] do
+                    match key.Script with
+                    | TString | TInt | TBool | TVar _ ->
+                        for value in visit seen (Nullability.generic 1 info) args[1] do
+                            yield { value with Script = TMap(key.Script,value.Script)
+                                               Numeric = key.Numeric + value.Numeric
+                                               CollectionCost = value.CollectionCost + 1 }
+                    | _ -> () ]
+                |> optional info native
+            else
+                let elements seen item =
+                    visit seen (Nullability.element native.IsArray info) item
+                    |> List.map (fun p ->
+                        { p with Script = TList p.Script
+                                 CollectionCost = p.CollectionCost + (if native.IsArray then 0 else 1) })
+                    |> optional info native
                 match elementType native with
-                | Some item -> Some item
-                | None when input -> None
+                | Some item -> elements seen item
+                | None when input -> scalar info native
                 | None when native.IsGenericType && native.GetGenericTypeDefinition() = typedefof<Linq.IOrderedEnumerable<_>> ->
-                    Some native.GenericTypeArguments[0]
-                | None -> concreteElement available native
-            match element with
-            | None -> scalar info native
-            | Some t ->
-                scalar (Nullability.element native.IsArray info) t
-                |> List.map (fun p -> { p with Script = TList p.Script; CollectionCost = if native.IsArray then 0 else 1 })
+                    elements seen native.GenericTypeArguments[0]
+                | None ->
+                    match concreteElement available native with
+                    | None -> scalar info native
+                    | Some item when Array.contains item native.GenericTypeArguments ->
+                        // Queue<Queue<int>> has a finite, strictly smaller element.
+                        elements seen item
+                    | Some item ->
+                        let definition = if native.IsGenericType then native.GetGenericTypeDefinition() else native
+                        if List.contains definition seen then [] else elements (definition::seen) item
+        visit [] info native
 
     // Only the outer return may be a task. Reuse ordinary projections for T.
     let private projectReturn available register info (native: System.Type) =
@@ -260,13 +275,21 @@ module DotNetImports =
 
     let private isDelegate (t: System.Type) = t.BaseType = typeof<MulticastDelegate>
 
-    let private callbackProjection available register read (native: System.Type) =
+    let private callbackProjection available register read (parameter: ParameterInfo) =
+        let native = parameter.ParameterType
+        // Func.Invoke describes an unconstrained TResult. Read the actual
+        // collection nullability from the delegate at the call site.
+        let info = read parameter
+        let metadata index p =
+            if native.IsGenericType && native.Namespace = "System" && native.Name.StartsWith("Func`",StringComparison.Ordinal) then
+                Nullability.generic index info
+            else read p
         let invoke = native.GetMethod("Invoke") |> nonNull
         let parameters = invoke.GetParameters() |> Array.toList
-        let inputs = parameters |> List.map (fun p -> project available register false (read p) p.ParameterType)
+        let inputs = parameters |> List.mapi (fun i p -> project available register false (metadata i p) p.ParameterType)
         let output =
             if invoke.ReturnType = typeof<Void> then [plain TUnit]
-            else project available register false (read invoke.ReturnParameter) invoke.ReturnType
+            else project available register false (metadata parameters.Length invoke.ReturnParameter) invoke.ReturnType
         match output with
         | [result] when inputs |> List.forall (fun ps -> ps.Length = 1) ->
             let args = if inputs.IsEmpty then [TUnit] else inputs |> List.map (fun ps -> ps.Head.Script)
@@ -332,7 +355,7 @@ module DotNetImports =
                     | _ -> None)
             let inputs = parameters |> List.map (fun p ->
                 if isDelegate p.ParameterType && synchronous declaring method.Name then
-                    callbackProjection available register read p.ParameterType
+                    callbackProjection available register read p
                 else project available register true (read p) p.ParameterType)
             let result, attributes =
                 match method with
@@ -820,6 +843,24 @@ module DotNetImports =
 
     // Generic inference is local to one imported occurrence. Concrete numeric
     // arguments use FScript's native widths, never an arbitrary narrow overload.
+    // When T itself is a collection, choose one concrete representation
+    // consistently for every occurrence, including delegates and out values.
+    let rec private nativeArgument (types: Collections.Generic.Dictionary<string,System.Type>) = function
+        | TInt -> Some typeof<int64>
+        | TFloat -> Some typeof<double>
+        | TBool -> Some typeof<bool>
+        | TString -> Some typeof<string>
+        | TNamed name when types.ContainsKey name -> Some types[name]
+        | TList t -> nativeArgument types t |> Option.map (fun t -> t.MakeArrayType())
+        | TMap((TInt | TBool | TString) as k,v) ->
+            match nativeArgument types k, nativeArgument types v with
+            | Some key, Some value -> Some(dictionary.MakeGenericType(key,value))
+            | _ -> None
+        | TOption(TOption _) -> None
+        | TOption t -> nativeArgument types t |> Option.map (fun t ->
+            if t.IsValueType then typedefof<Nullable<_>>.MakeGenericType(t) else t)
+        | _ -> None
+
     let private closeGeneric (types: Collections.Generic.Dictionary<string,System.Type>) inferred (choice: Candidate) =
         let definition = choice.Method :?> MethodInfo
         let parameters = definition.GetGenericArguments()
@@ -841,17 +882,6 @@ module DotNetImports =
             | TTask t,TTask v | TOption t,TOption v | TList t,TList v -> collect t v
             | TTuple ts,TTuple vs when ts.Length = vs.Length -> List.iter2 collect ts vs
             | _ -> ()
-        let scalar = function
-            | TInt -> Some typeof<int64>
-            | TFloat -> Some typeof<double>
-            | TBool -> Some typeof<bool>
-            | TString -> Some typeof<string>
-            | TNamed name when types.ContainsKey name -> Some types[name]
-            | _ -> None
-        let native = function
-            | TOption t -> scalar t |> Option.map (fun t ->
-                if t.IsValueType then typedefof<Nullable<_>>.MakeGenericType(t) else t)
-            | t -> scalar t
         let rec gather signature evidence =
             match signature,evidence with
             | TFun(a,b),TFun(x,y) -> collect a x; gather b y
@@ -863,8 +893,8 @@ module DotNetImports =
         if conflict then Error "Conflicting types for a repeated generic parameter."
         elif substitutions.Count < parameters.Length then Ok choice
         else
-            let nativeArgs = parameters |> Array.choose (fun p -> native substitutions[p.GenericParameterPosition+1])
-            if nativeArgs.Length <> parameters.Length then Error "Generic arguments must be supported scalar or nominal .NET types."
+            let nativeArgs = parameters |> Array.choose (fun p -> nativeArgument types substitutions[p.GenericParameterPosition+1])
+            if nativeArgs.Length <> parameters.Length then Error "Generic arguments must be supported scalar or nominal .NET types, lists or maps."
             elif definition.DeclaringType = typeof<Enum> && not nativeArgs[0].IsEnum then
                 Error "System.Enum requires an enum type argument."
             else
@@ -1097,19 +1127,21 @@ module DotNetImports =
                 | _ -> None
               GenericConstructor = fun ns typ arguments supplied span ->
                 let name = ns + "." + typ
-                let scalar = function
-                    | TRName "string" -> typeof<string>
-                    | TRName "bool" -> typeof<bool>
-                    | TRName "int" -> typeof<int64>
-                    | TRName "float" -> typeof<double>
-                    | TRName n when types.ContainsKey n -> types[n]
-                    | _ -> fail span "Dictionary arguments must be supported scalar or imported types."
+                let rec annotation = function
+                    | TRName "string" -> TString
+                    | TRName "bool" -> TBool
+                    | TRName "int" -> TInt
+                    | TRName "float" -> TFloat
+                    | TRName n when types.ContainsKey n -> TNamed n
+                    | TRPostfix(t,"list") -> TList(annotation t)
+                    | TRPostfix(t,"map") -> TMap(TString,annotation t)
+                    | TRMap(k,v) -> TMap(annotation k,annotation v)
+                    | _ -> fail span "Unsupported Dictionary type argument."
                 match name,arguments with
                 | "System.Collections.Generic.Dictionary",[key;value] when not library ->
-                    let k = scalar key
-                    if k <> typeof<string> && k <> typeof<int64> && k <> typeof<bool> then
-                        fail span "Dictionary keys must be string, int or bool."
-                    let declaring = dictionary.MakeGenericType(k,scalar value)
+                    let declaring =
+                        nativeArgument types (TMap(annotation key,annotation value))
+                        |> Option.defaultWith (fun () -> fail span "Dictionary keys must be string, int or bool.")
                     add declaring false ".ctor" false supplied span |> fst
                 | "System.Collections.Generic.Dictionary",_ when not library -> fail span "Dictionary requires a key type and a value type."
                 | _ -> report span name (UnsupportedType "Only Dictionary supports explicit generic construction.") [] []

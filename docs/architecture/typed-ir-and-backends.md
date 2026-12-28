@@ -61,12 +61,21 @@ types. Only a closed `Dictionary<K,V>` constructor can use the explicit
 generic constructor hook. The resolver specializes both map positions and
 checks conditional nullability on generic outputs after closing the method.
 
+Projection descends through element types and dictionary values, carrying
+nullability metadata and summing conversion costs. A concrete enumerable
+that repeats its own definition without consuming a type argument is rejected.
+Generic inference uses arrays and dictionaries when the collection itself
+fills a type variable. A closed method retains its actual parameter types
+through serialization. For `Func` callbacks the resolver reads the delegate's
+type argument metadata at the call site so collection results such as
+`SelectMany` selectors keep their declared nullability.
+
 The interpreter builds a new CLR dictionary for every map argument and
 checks decoded entries for key collisions. Executable LIR reuses the map
 adapters from library calls. Generated C# and assembly output use typed
 dictionary copies and an `OrderedMap` snapshot with duplicate checks.
 Only direct BCL `CollectionExtensions.GetValueOrDefault` calls with compatible
-non-option values bypass the copy. A read-only interface alone cannot prevent
+scalar or nominal values bypass the copy. A read-only interface alone cannot prevent
 a callee from retaining or casting the dictionary.
 
 Each compiled map owns a private `Dictionary<K,V>`. Bulk builders transfer

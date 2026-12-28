@@ -343,3 +343,22 @@ invalid()`);
   await client.request('continue',{threadId});
   await client.wait(m=>m.event==='terminated');
 });
+
+test('nested CLR snapshots expand one list or map at a time', async t => {
+  const {client,program} = await clrFixture(t,`import dotnet::System.Linq as Linq
+let tables = Linq.Enumerable.Repeat { ["b"] = [3]; ["a"] = [1;2] } 2
+List.length tables`);
+  await client.request('setBreakpoints',{source:{path:program},breakpoints:[{line:3}]});
+  await client.request('configurationDone');
+  const {threadId} = (await client.wait(m=>m.event==='stopped')).body;
+  const frameId = (await client.request('stackTrace',{threadId})).body.stackFrames[0].id;
+  const tables = (await client.request('evaluate',{frameId,expression:'tables'})).body;
+  const expand = async ({variablesReference}) => (await client.request('variables',{variablesReference})).body.variables;
+  const items = await expand(tables);
+  assert.equal(items.length,2);
+  const fields = await expand(items[0]);
+  assert.equal(fields.length,2);
+  assert.deepEqual((await expand(fields[0])).map(v=>v.value),['1','2']);
+  await client.request('continue',{threadId});
+  await client.wait(m=>m.event==='terminated');
+});

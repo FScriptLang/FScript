@@ -4,6 +4,7 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Pass nested lists and maps to .NET and NuGet APIs and receive immutable snapshots, including through generic methods and callbacks.
 - Copy nested records with dotted updates such as `{ person with Address.City = "Paris" }`.
 - Use .NET and NuGet imports in the REPL and retain live objects across submissions.
 - Debug .NET and NuGet calls, inspect stored properties safely and step into FScript callbacks.

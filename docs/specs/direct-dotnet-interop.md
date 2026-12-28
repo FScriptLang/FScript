@@ -490,9 +490,44 @@ Each collection argument gets a fresh copy. Mutations remain local to .NET.
 Results are eagerly copied into immutable lists. A lazy sequence runs once,
 including its effects, and its enumerator is disposed even if conversion fails.
 Only use finite results that fit in memory. An unbounded enumerable can exhaust
-memory. Collections can contain supported scalars, objects or their nullable forms.
+memory. Elements can be supported scalars, objects, lists, maps or their nullable forms.
 Snapshots copy the container and preserve the identity of class elements. Arrays
 must be one-dimensional and zero-based.
+
+### Nested collections
+
+The same projection applies at each level, for both framework and NuGet
+imports. For example, `int[][]` and `List<List<int>>` both become
+`int list list`. A `Dictionary<string,byte[]>` becomes `int list map`.
+An `IEnumerable<Dictionary<string,int>>` becomes `int map list`.
+
+```fsharp
+import dotnet::System.Linq as Linq
+import dotnet::System.Collections.Generic as Generic
+
+let rows = Linq.Enumerable.Chunk [3;1;2] 2
+let flat = Linq.Enumerable.SelectMany rows (fun row -> row)
+let table = Generic.Dictionary<string,int list> { ["z"] = [3]; ["a"] = [1;2] }
+let selected = Generic.CollectionExtensions.GetValueOrDefault table "a" []
+(rows, flat, selected)  // ([[3;1];[2]], [3;1;2], [1;2])
+```
+
+[Run the complete example](../../samples/dotnet/nested-collections.fss) with
+`fscript --permissions Native samples/dotnet/nested-collections.fss`.
+The [NodaTime example](../../samples/nuget/nested-collections.fss) also shows
+how a NuGet value keeps its imported type through chunking, reversing and
+flattening. Run `fscript --permissions Native samples/nuget/nested-collections.fss`
+to see `[26;25]`.
+
+Each occurrence gets its own container, even if the script passes the same
+row twice. Changing an inner array in a library cannot change the script's
+row. Imported class instances inside a row retain their identity. Each
+map keeps FScript key ordering. Numeric range checks and nullability apply
+at the corresponding depth. For instance, an array with nullable inner
+string arrays projects to `string list option list`.
+
+Use finite collections. Rectangular CLR arrays such as `int[,]` and
+self-referential enumerable types have no nested list projection.
 
 ### Concrete collection results
 
@@ -536,7 +571,7 @@ let added = Generic.CollectionExtensions.TryAdd byLength 5 "green"
 
 Map arguments are passed as fresh CLR dictionaries. Compiled code can
 serve `CollectionExtensions.GetValueOrDefault` directly from the map
-when values need no option conversion. This optimization does not expose
+when values need neither option nor nested collection conversion. This optimization does not expose
 the backing dictionary to user code. Here `TryAdd` succeeds
 on that copy and the original map still has two entries. Use `Map.add` to
 keep an updated map. A missing reference value from
@@ -546,7 +581,9 @@ value the CLR default produces `(false, 0)`.
 Use `Map.empty` for an empty FScript map. The direct constructor
 `Generic.Dictionary<string,int>()` also returns a map snapshot. Its type
 arguments name the key and value types explicitly. The value type may be
-`string`, `int`, `bool`, `float` or a supported nominal import. A copy
+`string`, `int`, `bool`, `float`, a supported nominal import or a list or map
+of these types. Use `int list map` for string keys or `int list map[bool]`
+for Boolean keys. A copy
 constructor such as `Generic.Dictionary<string,int> scores` takes an existing map.
 
 `Environment.GetEnvironmentVariables()` has a legacy `IDictionary` signature.
@@ -653,8 +690,8 @@ Parameter arrays require an explicit list. Object projection covers public, non-
 classes, interfaces and structs from the framework set and the library graph. The scalar and collection rules
 above take precedence. Async-only disposable objects, standalone delegate values,
 enumerables outside the supported shapes, byref-like types and additional numeric
-types are excluded. Fields other than enum constants, indexers, nested
-collections and task arguments remain unsupported.
+types are excluded. Fields other than enum constants, indexers and task
+arguments remain unsupported.
 
 ### Generic methods
 
@@ -691,9 +728,12 @@ output parameter.
   to call the same method at different types. An annotation such as
   `let reverse: int list -> int list = Linq.Enumerable.Reverse` fixes the type
   before passing the function elsewhere.
-- Collections follow the existing snapshot rules. A generic parameter can
-  describe an element, but a list cannot itself fill a scalar type parameter.
-  Nested collection projections remain unsupported. The
+- When a method takes an unconstrained `T`, an FScript list selects a CLR
+  array and a map selects `Dictionary<K,V>`, recursively. An explicit CLR
+  parameter such as `List<List<T>>` still receives that exact shape. Inside
+  a CLR call, equality follows the CLR type. For example, LINQ `Distinct`
+  keeps both rows of `[[1];[1]]` because each row is a separate array.
+  Use FScript equality for structural comparisons. The
   [dictionary constructor](#dictionaries-and-maps) is the only supported
   generic class constructor.
 - A plain `T` preserves the chosen type. A nullable generic return can add

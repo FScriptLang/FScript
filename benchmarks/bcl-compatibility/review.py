@@ -199,6 +199,11 @@ def main():
     print(dict(counts), flush=True)
     # Alternative BCL calls are useful workarounds, outside the primary score.
     alternatives = [
+        ("Chunk", 'Linq.Enumerable.Chunk [3;1;2] 2 = [[3;1];[2]]'),
+        ("SelectMany nested lists", 'Linq.Enumerable.SelectMany [[3;1];[];[2]] (fun row -> row) = [3;1;2]'),
+        ("List of maps", 'let copies = Linq.Enumerable.Repeat { ["b"] = 2; ["a"] = 1 } 2\nList.map Map.keys copies = [["a";"b"];["a";"b"]]'),
+        ("Map of lists", 'let rows = Generic.Dictionary<string,int list> { ["a"] = [1;2] }\nGeneric.CollectionExtensions.GetValueOrDefault rows "a" [] = [1;2]'),
+        ("Map of maps", 'let table = Generic.Dictionary<string,int map> { ["a"] = { ["z"] = 2 } }\nMap.values table = [{ ["z"] = 2 }]'),
         ("Async file round trip", 'let written = IO.File.WriteAllTextAsync "async.txt" "hello" |> Task.await\n(IO.File.ReadAllLinesAsync "async.txt" |> Task.await) = ["hello"]'),
         ("Async content", 'use content = Http.StringContent "hello"\nlet text = content.ReadAsStringAsync() |> Task.continueWith String.length\nTask.awaitAll [text; Task.fromResult 2] = [5;2]'),
         ("Async nullable result", 'use reader = IO.StringReader ""\n(reader.ReadLineAsync() |> Task.await) = None'),

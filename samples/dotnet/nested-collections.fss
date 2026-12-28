@@ -1,0 +1,12 @@
+import dotnet::System.Linq as Linq
+import dotnet::System.Collections.Generic as Generic
+
+// Chunk returns IEnumerable<T[]> and SelectMany flattens the rows.
+let rows = Linq.Enumerable.Chunk [3; 1; 2] 2
+let flat = Linq.Enumerable.SelectMany rows (fun row -> row)
+
+// Both containers are snapshots. The keys follow FScript map ordering.
+let table = Generic.Dictionary<string,int list> { ["z"] = [3]; ["a"] = [1;2] }
+let selected = Generic.CollectionExtensions.GetValueOrDefault table "a" []
+let copies = Linq.Enumerable.Repeat table 2
+(rows, flat, selected, List.map Map.keys copies)

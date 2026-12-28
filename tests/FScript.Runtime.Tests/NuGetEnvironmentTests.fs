@@ -284,3 +284,28 @@ let item = Api.LibraryFactory.Create 42
         session.Resume(stop.TaskId,"continue",true)
         Assert.That(run.Wait(5000),Is.True)
         Assert.That(session.ResultSummary,Is.EqualTo "42")
+
+    [<Test>]
+    member _.``NuGet nested collections snapshot each level and preserve nullability and checked widths``() =
+        use fixture = new NuGetFixture()
+        fixture.AddProvider("1.0.0")
+        File.WriteAllText(fixture.ConfigPath,libraryManifest fixture.Name)
+        let loaded = EnvironmentLoader.loadWithInfoAndPermissions HostPermissions.Native (settings fixture) |> get
+        let submit (prior:ClrInteractive.Submission) text = ClrInteractive.submit prior.Session (FScript.parse text)
+        let first = ClrInteractive.create loaded []
+        let state = submit first "import nuget::FScript.Cli.Tests.Fixtures.Valid as Api"
+        let result = submit state """let row = [1]
+let rows = [row;row]
+let table = { ["z"] = [3]; ["a"] = row }
+let arrays = Api.NestedCollections.Rows rows
+let groups = Api.NestedCollections.Groups rows
+let tables = Api.NestedCollections.Tables table
+let nullable = Api.NestedCollections.NullableRows [None;Some ["hi"]]
+(arrays, groups, rows, List.map Map.values tables, Map.values table, nullable)"""
+        Assert.That(Pretty.valueToString result.State.LastValue,
+                    Is.EqualTo("""([[42];[1]], [[1;42];[1]], [[1];[1]], [[[42];[3]]], [[1];[3]], [None;Some ["hi"]])"""))
+        let queues = submit result "Api.NestedCollections.Queues()"
+        Assert.That(Pretty.valueToString queues.State.LastValue, Is.EqualTo("[[42]]"))
+        Assert.Throws<EvalException>(Action(fun () -> submit result "Api.NestedCollections.Tables { [\"a\"] = [256] }" |> ignore)) |> ignore
+        for expr in ["Api.NestedCollections.Invalid rows"; "Api.NestedCollections.Recursive()"] do
+            Assert.Throws<TypeException>(Action(fun () -> submit result expr |> ignore)) |> ignore

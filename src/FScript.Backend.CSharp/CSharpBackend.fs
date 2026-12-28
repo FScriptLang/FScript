@@ -603,7 +603,11 @@ module CSharpBackend =
                 $"{target}.Snapshot({source}, {entry} => new {target}.Entry({key}, {value}))"
             | TList t ->
                 let item = fresh "element"
-                let converted = directResult message (directElement native) t item
+                let element = directElement native
+                let converted =
+                    match t with
+                    | TOption value -> directOptional message element value item
+                    | _ -> directResult message element t item
                 $"{guarded}.Select({item} => {converted}).ToArray()"
             | TNamed _ when not native.IsValueType -> guarded
             | TString -> guarded
@@ -840,11 +844,11 @@ module CSharpBackend =
                     let isCallback (t: System.Type) = link.DirectImport && t.BaseType = typeof<MulticastDelegate>
                     let thread = if Array.exists isCallback parameterTypes then fresh "callbackThread" else ""
                     // Only these two synchronous BCL lookups can use the map
-                    // directly. Optional values need the regular null conversion.
+                    // directly. Optional and nested values need the regular conversion.
                     let directLookup =
                         link.DirectImport && declaring = typeof<Collections.Generic.CollectionExtensions> &&
                         memberName = "GetValueOrDefault" &&
-                        (match semanticInputs with TMap(_,TOption _)::_ -> false | TMap _::_ -> true | _ -> false)
+                        (match semanticInputs with TMap(_,(TOption _ | TMap _ | TList _))::_ -> false | TMap _::_ -> true | _ -> false)
                     let convert t (native: System.Type) value =
                         if isCallback native then directCallback thread t native value
                         elif link.DirectImport then directArgument t native value

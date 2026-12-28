@@ -1,0 +1,8 @@
+import nuget::NodaTime as Time
+import dotnet::System.Linq as Linq
+let christmas = Time.LocalDate 2026 12 25
+let dates = [christmas; christmas.PlusDays 1]
+let rows = Linq.Enumerable.Chunk dates 1
+let flipped = Linq.Enumerable.Reverse rows
+let flat = Linq.Enumerable.SelectMany flipped (fun row -> row)
+List.map (fun d -> d.Day) flat

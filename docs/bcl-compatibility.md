@@ -6,7 +6,7 @@ the returned collection. That brings the total to **95 of 99 (96.0%)**.
 One remaining task had indistinguishable overloads and three needed unsupported
 signatures.
 
-All 95 successes and five supplementary checks returned the expected
+All 95 successes and ten supplementary checks returned the expected
 results in the AST interpreter, executable serialized LIR, generated C#,
 .NET IL and Native AOT. The largest observed gap was in resolving usable
 signatures. We saw no target-specific failures in this set.
@@ -114,6 +114,48 @@ import dotnet::System.Text.RegularExpressions as Rx
 
 let bytes = (Text.UTF8Encoding()).GetBytes "A" // [65]
 let count = Rx.Regex.Count "ab" "."           // 2
+```
+
+## Nested collection checks
+
+The original 99 cases kept their scores. Five supplementary cases cover
+`Enumerable.Chunk`, flattening via `SelectMany`, lists of maps, maps of lists
+and maps of maps. All five passed on each target. The separate offline NuGet
+fixture exercises jagged arrays, concrete nested lists, nullable rows and
+an enumerable of dictionaries with byte-array values. The package mutates
+inner containers so the tests can check isolation and key ordering.
+The [NodaTime 3.2.0 sample](../samples/nuget/nested-collections.fss) passed
+in the interpreter, generated C# and .NET IL. LINQ grouped `LocalDate` values
+into rows, reversed them and flattened them before the script read `Day`.
+
+### Snapshot costs
+
+The [benchmark](../benchmarks/bcl-compatibility/nested-collections.fsx)
+calls `Enumerable.Reverse` with 1,024 integers through an already resolved
+interpreter binding and through [compiled exports](../benchmarks/bcl-compatibility/rows.fss).
+Both measurements include argument conversion, the call and eager result
+conversion. They exclude parsing, compilation and input construction. Two
+runs on macOS arm64 with SDK 11.0.101 and tiered compilation disabled gave
+these medians over 11 batches of 100 calls per case.
+
+| Input | Interpreter µs | Interpreter KiB | Compiled µs | Compiled KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Flat list | 66.1–68.2 | 152.2 | 4.8–5.1 | 24.2 |
+| 16 lists of 64 | 69.8–70.1 | 147.9 | 4.4–5.3 | 18.8 |
+| 64 lists of 16 | 80.6–82.1 | 158.8 | 8.3–9.6 | 26.7 |
+| 256 lists of 4 | 119.4–123.2 | 202.2 | 22.4–23.3 | 58.2 |
+| 64 maps of 16 | 502.6–514.6 | 678.8 | 20.1–20.3 | 83.2 |
+
+At a fixed element count, many short rows allocate more than a few long
+rows. Maps require rebuilding dictionaries and ordered maps at the boundary.
+These figures describe a single machine and workload.
+
+```sh
+cli=src/FScript/bin/Release/net11.0
+bench=benchmarks/bcl-compatibility
+dotnet "$cli/fscript.dll" compile "$bench/rows.fss" --target dotnet --output out/rows
+DOTNET_TieredCompilation=0 dotnet fsi --lib:"$cli" "$bench/nested-collections.fsx"
+DOTNET_TieredCompilation=0 dotnet fsi --define:COMPILED --lib:out/rows "$bench/nested-collections.fsx"
 ```
 
 ## Why 4 tasks were blocked

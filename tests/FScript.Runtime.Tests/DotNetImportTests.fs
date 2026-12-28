@@ -102,6 +102,23 @@ let items = Generic.CollectionExtensions.AsReadOnly [3;2;1]
         Assert.That(result, Is.EqualTo("""(["1";"2"], [3;2;1])"""))
 
     [<Test>]
+    member _.``Nested generic collection arguments and results keep options and order``() =
+        let result = run (collectionImports + """let rows = Linq.Enumerable.Chunk [3;1;2] 2
+let empty: int list list = Linq.Enumerable.Empty()
+let selected = Linq.Enumerable.SelectMany rows (fun row -> row)
+let grouped = Linq.Enumerable.ToDictionary [3;1] (fun n -> n) (fun n -> [n;n])
+let copies = Linq.Enumerable.Repeat grouped 2
+let (ok,missing) = Generic.CollectionExtensions.Remove grouped 5
+let nullable = Linq.Enumerable.Reverse [[Some 1;None];[]]
+(empty, selected, List.map Map.values copies, ok, missing, nullable)""")
+        Assert.That(result,Is.EqualTo("([], [3;1;2], [[[1;1];[3;3]];[[1;1];[3;3]]], false, None, [[];[Some 1;None]])"))
+
+    [<Test>]
+    member _.``CLR generic equality compares the fresh inner arrays by identity``() =
+        let result = run (collectionImports + "let row = [1]\nLinq.Enumerable.Distinct [row;row]")
+        Assert.That(result,Is.EqualTo("[[1];[1]]"))
+
+    [<Test>]
     member _.``Dictionary construction and mutation use independent ordered snapshots`` () =
         let result = run (collectionImports + """let empty = Generic.Dictionary<string,int>()
 let original = { ["z"] = 1; ["A"] = 2 }
@@ -137,6 +154,8 @@ let (present,found) = Generic.CollectionExtensions.Remove { [1] = "one" } 1
         Assert.Throws<EvalException>(Action(fun () ->
             run (collectionImports + "Linq.Enumerable.ToDictionary [1;2] (fun n -> 1)") |> ignore)) |> ignore
 
+    [<TestCase("Generic.Dictionary<string,int map[float]>()")>]
+    [<TestCase("Generic.Dictionary<int list,string>()")>]
     [<TestCase("Generic.Dictionary<float,int>()")>]
     [<TestCase("Generic.List<int>()")>]
     [<TestCase("Linq.Enumerable.ToDictionary [1;2] (fun n -> 1.0)")>]
@@ -387,7 +406,7 @@ let random = Bcl.Random 42
     [<TestCase("Linq.Enumerable.Empty()", "annotation")>]
     [<TestCase("Linq.Enumerable.Distinct []", "annotation")>]
     [<TestCase("Linq.Enumerable.Concat [1] [\"a\"]", "Argument 2")>]
-    [<TestCase("Linq.Enumerable.Distinct [[1]]", "scalar or nominal")>]
+    [<TestCase("Linq.Enumerable.Distinct [(1,2)]", "scalar or nominal")>]
     [<TestCase("let day: string = Bcl.Enum.Parse \"Friday\"\nday", "enum type")>]
     [<TestCase("Bcl.ArgumentOutOfRangeException.ThrowIfNegative \"abc\"", "constraints")>]
     [<TestCase("Linq.Enumerable.Where [1] (fun n -> n)", "Argument 2")>]

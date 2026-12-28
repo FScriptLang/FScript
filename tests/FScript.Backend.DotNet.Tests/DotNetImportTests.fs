@@ -25,6 +25,31 @@ type DotNetImportTests() =
         LirInterpreter.executeWithDotNetImports { ScriptName = None; Arguments = [] } grants bindings program
 
     [<Test>]
+    member _.``Nested snapshots survive serialization callbacks and compiled dictionary lookups``() =
+        let prepared,program = prepare """import dotnet::System.Linq as Linq
+import dotnet::System.Collections.Generic as Generic
+let chunks = Linq.Enumerable.Chunk [3; 1; 2] 2
+let rows = Linq.Enumerable.Reverse chunks
+let table = Generic.Dictionary<string,int list> { ["z"] = [3]; ["a"] = [1;2] }
+let selected = Generic.CollectionExtensions.GetValueOrDefault table "a" []
+let tables = Linq.Enumerable.Repeat table 2
+let deep = Linq.Enumerable.Select rows (fun row -> List.length row)
+let flat = Linq.Enumerable.SelectMany rows (fun row -> row)
+let nested = Generic.Dictionary<string,int list map> { ["outer"] = table }
+let picked = Generic.CollectionExtensions.GetValueOrDefault nested "outer" table
+let nullable = Linq.Enumerable.Reverse [[Some 1; None];[]]
+let found = Linq.Enumerable.FirstOrDefault rows
+[chunks = [[3;1];[2]]; rows = [[2];[3;1]]; selected = [1;2]; List.length tables = 2;
+ deep = [1;2]; flat = [2;3;1]; Map.keys picked = ["a";"z"]; nullable = [[];[Some 1;None]]; found = Some [2]]"""
+        let expected = "[" + String.concat ";" (List.replicate 9 "true") + "]"
+        let result = executeLir HostPermissions.Native prepared program |> unwrap
+        Assert.That(result.Value, Is.EqualTo(VList(List.replicate 9 (VBool true))))
+        Assert.That(Harness.execute program,Is.EqualTo(expected))
+        let target = (Harness.csharpAssembly [] program).GetType("Generated.Program") |> nonNull
+        let value = (target.GetMethod("Run") |> nonNull).Invoke(null,[||])
+        Assert.That((target.GetMethod("FormatResult") |> nonNull).Invoke(null,[|value|]),Is.EqualTo(expected))
+
+    [<Test>]
     member _.``Nested updates copy CLR structs stored in FScript records``() =
         let prepared,program = prepare """import dotnet::System.Drawing as Drawing
 type Shape = { Location: Drawing.Point; Label: string }

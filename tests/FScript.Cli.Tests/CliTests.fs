@@ -71,6 +71,20 @@ type CliTests() =
             | _ -> "--permissions" :: "All" :: args
         runCliRaw repo workingDir granted stdin
 
+    let compiledOutput (dir:string) script target output =
+        let code,_,error = runCli (findRepoRoot()) dir ["compile";script;"--target";target;"--output";output] None
+        Assert.That(code,Is.Zero,error)
+        let start = ProcessStartInfo("dotnet",WorkingDirectory=dir,RedirectStandardOutput=true,RedirectStandardError=true)
+        let args = if target = "dotnet" then [Path.Combine(output,"main.dll")] else ["run";"--project";output;"-c";"Release"]
+        for arg in args do start.ArgumentList.Add(arg)
+        use proc = new Process(StartInfo=start)
+        proc.Start() |> ignore
+        let stdout = proc.StandardOutput.ReadToEnd()
+        let stderr = proc.StandardError.ReadToEnd()
+        proc.WaitForExit()
+        Assert.That(proc.ExitCode,Is.Zero,stdout+stderr)
+        stdout
+
     let validProviderAssemblyPath () =
         typeof<ValidExternProvider>.Assembly.Location
 
@@ -1191,6 +1205,28 @@ let upper = String.toUpper snapshot
 
     [<TestCase("dotnet")>]
     [<TestCase("csharp")>]
+    member _.``NuGet nested arrays concrete lists and dictionaries are isolated in compiled scripts`` (target:string) =
+        use fixture = new NuGetFixture()
+        fixture.AddProvider "1.0.0"
+        fixture.WriteManifest "1.0.0"
+        File.AppendAllText(fixture.ConfigPath,"mode = 'library'\n")
+        let dir = fixture.Directory
+        let script = Path.Combine(dir,"main.fss")
+        let output = Path.Combine(dir,"output")
+        let source = """import nuget::FScript.Cli.Tests.Fixtures.Valid as Api
+let row = [1]
+let rows = [row;row]
+let arrays = Api.NestedCollections.Rows rows
+let groups = Api.NestedCollections.Groups rows
+let tables = Api.NestedCollections.Tables { ["z"] = [3]; ["a"] = row }
+let nullable = Api.NestedCollections.NullableRows [None;Some ["hi"]]
+[arrays = [[42];[1]]; groups = [[1;42];[1]]; rows = [[1];[1]]; List.map Map.values tables = [[[42];[3]]]; nullable = [None;Some ["hi"]]]"""
+        File.WriteAllText(script,source)
+        let stdout = compiledOutput dir script target output
+        Assert.That(stdout.Trim(),Is.EqualTo("[true;true;true;true;true]"))
+
+    [<TestCase("dotnet")>]
+    [<TestCase("csharp")>]
     member _.``NuGet library compilation uses the pinned assembly even when the CLI has another version`` (target:string) =
         use fixture = new NuGetFixture()
         // The CLI uses Newtonsoft.Json internally. Give the fixture a different
@@ -1215,17 +1251,7 @@ let upper = String.toUpper snapshot
         let script = Path.Combine(dir,"main.fss")
         let output = Path.Combine(dir,"output")
         File.WriteAllText(script,"import nuget::Newtonsoft.Json as Api\nApi.JsonConvert.TestVersion()")
-        let code,_,error = runCli (findRepoRoot()) dir ["compile";script;"--target";target;"--output";output] None
-        Assert.That(code,Is.Zero,error)
-        let start = ProcessStartInfo("dotnet",WorkingDirectory=dir,RedirectStandardOutput=true,RedirectStandardError=true)
-        let args = if target = "dotnet" then [Path.Combine(output,"main.dll")] else ["run";"--project";output;"-c";"Release"]
-        for arg in args do start.ArgumentList.Add(arg)
-        use proc = new Process(StartInfo=start)
-        proc.Start() |> ignore
-        let stdout = proc.StandardOutput.ReadToEnd()
-        let stderr = proc.StandardError.ReadToEnd()
-        proc.WaitForExit()
-        Assert.That(proc.ExitCode,Is.Zero,stdout+stderr)
+        let stdout = compiledOutput dir script target output
         Assert.That(stdout.Trim(),Is.EqualTo("42"))
 
     [<Test>]

@@ -81,3 +81,29 @@ type CompiledProvider =
 type LibraryItem(value: int64) =
     member _.Value = value
     member _.ReadAsync() = System.Threading.Tasks.Task.FromResult(value)
+
+type RecursiveRows() =
+    inherit System.Collections.Generic.List<RecursiveRows>()
+
+/// Ordinary package APIs that mutate their copies and return nested containers.
+type NestedCollections =
+    static member Rows(rows: int array array) =
+        rows[0][0] <- 42
+        rows
+
+    static member Groups(rows: System.Collections.Generic.List<System.Collections.Generic.List<int64>>) =
+        rows[0].Add(42L)
+        rows
+
+    static member Tables(table: System.Collections.Generic.Dictionary<string,byte array>) =
+        table["a"][0] <- 42uy
+        [|table|] :> seq<_>
+
+    static member NullableRows(rows: (string array | null) array) = rows
+    static member Queues() =
+        let queue = System.Collections.Generic.Queue<int>()
+        queue.Enqueue 42
+        System.Collections.Generic.Queue<_>([|queue|])
+
+    static member Invalid(rows: int[,]) = rows
+    static member Recursive() = RecursiveRows()
