@@ -999,6 +999,21 @@ module LirInterpreter =
             | Value.VOption v -> VOption(Option.map fromScript v)
             | Value.VList values -> VList(List.map fromScript values)
             | _ -> invalidArg "value" "Unsupported .NET result."
+        // Preserve the actual signature so host validation also applies to
+        // callbacks. Each curried application still runs in the LIR evaluator.
+        let adapt span signature value =
+            match signature with
+            | TFun _ ->
+                let invoke _ args =
+                    let apply fn arg =
+                        match applyValue span fn (fromScript arg) with
+                        | Ok result -> result
+                        | Error error -> raise (EvalException { Span = defaultArg error.Span span; Message = error.Message })
+                    List.fold apply value args |> toScript
+                Value.VExternal({ Name = "<.NET callback>"; RequiredPermissions = HostPermissions.None
+                                  Arity = arityFromType signature; Scheme = Forall([],signature); Impl = invoke },[])
+            | _ -> toScript value
+        let rec inputs = function TFun(t,rest) -> t :: inputs rest | _ -> []
         let definitions = program.Types |> List.map (fun t -> t.Name,t.Definition) |> Map.ofList
         let supplied = bindings |> List.map (fun (fn, method) -> fn.Name, (fn, method)) |> Map.ofList
         let externals = ResizeArray<HostExternal>()
@@ -1007,11 +1022,12 @@ module LirInterpreter =
             | Lir.TargetImport(path, memberName), Some(fn, method)
                 when method.Name = memberName && ClrBindings.directMethodLink method = path
                      && fn.Scheme = Forall([], declaration.Value.Type) ->
+                let types = inputs declaration.Value.Type
                 let invoke arguments =
                     if permissions &&& HostPermissions.Native <> HostPermissions.Native then Error "Direct .NET imports require Native permission."
                     else
                         try
-                            let result = Eval.invokeValueWithPermissionsAndExitCode permissions definitions (Value.VExternal(fn, [])) (List.map toScript arguments)
+                            let result = Eval.invokeValueWithPermissionsAndExitCode permissions definitions (Value.VExternal(fn, [])) (List.map2 (adapt declaration.Span) types arguments)
                             Ok(fromScript result.Value)
                         with
                         | EvalException error -> Error error.Message

@@ -75,6 +75,13 @@ GROUPS = {
         ("Skip", 'Linq.Enumerable.Skip [1;2;3] 1 = [2;3]'),
         ("SequenceEqual", 'Linq.Enumerable.SequenceEqual [1;2] [1;2]'),
         ("Select", 'Linq.Enumerable.Select [1;2] (fun n -> n + 1) = [2;3]'),
+        ("Where", 'Linq.Enumerable.Where [1;2;3] (fun n -> n > 1) = [2;3]'),
+        ("Any", 'Linq.Enumerable.Any [1;2] (fun n -> n = 2)'),
+        ("All", 'Linq.Enumerable.All [1;2] (fun n -> n > 0)'),
+        ("Count", 'Linq.Enumerable.Count [1;2] (fun n -> n = 2) = 1'),
+        ("Aggregate", 'Linq.Enumerable.Aggregate [1;2] 10 (fun a b -> a + b) = 13'),
+        ("OrderBy", 'Linq.Enumerable.OrderBy ["aa";"b"] String.length = ["b";"aa"]'),
+        ("Array.Exists", 'Bcl.Array.Exists [1;2] (fun n -> n = 1)'),
         ("Dictionary", 'let dict = Generic.Dictionary<string,int>()\ndict.Count = 0'),
     ],
     "Regex": [

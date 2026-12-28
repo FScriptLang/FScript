@@ -581,6 +581,29 @@ module CSharpBackend =
                 | None -> native, local
             let converted = directResult message core t value
             $"({local} is null ? default : {csType (TOption t)}.Some({converted}))"
+        // Capture the FScript function once, at its original argument position.
+        // CLR arguments flow in through the result conversions and the return
+        // value flows out through the checked argument conversion.
+        let directCallback thread signature (native: System.Type) code =
+            let invoke = native.GetMethod("Invoke") |> nonNull
+            let original = fresh "callback"
+            let parameters = invoke.GetParameters() |> Array.map (fun p -> fresh "item", p.ParameterType)
+            let message = quote "Unexpected null argument to a .NET callback."
+            let rec apply index typ call =
+                match typ with
+                | TFun(input,rest) when index < parameters.Length ->
+                    let name,t = parameters[index]
+                    let value = directResult message t input name
+                    apply (index+1) rest $"{call}({value})"
+                | TFun(TUnit,rest) when parameters.Length = 0 -> rest,$"{call}(default)"
+                | _ -> typ,call
+            let result,call = apply 0 signature original
+            let body =
+                if invoke.ReturnType = typeof<Void> then $"{call};"
+                else $"return {directArgument result invoke.ReturnType call};"
+            let args = parameters |> Array.map fst |> String.concat comma
+            let check = $"if ({thread} != global::System.Environment.CurrentManagedThreadId) throw new global::System.InvalidOperationException(\"A .NET callback must run synchronously on the calling thread.\");"
+            wrap (typeName native) $"{csType signature} {original} = {code}; return new {typeName native}(({args}) => {{ {check} {body} }});"
         let rec toClr semantic (native: System.Type) code =
             if native.FullName = "FScript.Extensibility.ScriptValue" then $"{encName semantic}({code})"
             elif native = typeof<Void> then code
@@ -776,8 +799,11 @@ module CSharpBackend =
                         else
                             let generic = genericArguments span method (List.zip semanticInputs (Array.toList parameterTypes)) result returnType
                             "<" + generic + ">"
+                    let isCallback (t: System.Type) = link.DirectImport && t.BaseType = typeof<MulticastDelegate>
+                    let thread = if Array.exists isCallback parameterTypes then fresh "callbackThread" else ""
                     let converted = List.map3 (fun t (native: System.Type) value ->
-                        if link.DirectImport then directArgument t native value
+                        if isCallback native then directCallback thread t native value
+                        elif link.DirectImport then directArgument t native value
                         elif native.ContainsGenericParameters then value else toClr t native value) semanticInputs (Array.toList parameterTypes) inputs
                     let converted =
                         if outputs.Length > 0 then
@@ -822,27 +848,32 @@ module CSharpBackend =
                     elif setter then call
                     elif link.DirectImport then
                         let message = quote $".NET method '{declaring.FullName}.{memberName}' returned an unexpected null."
-                        if outputs.Length = 0 then directResult message returnType result call
+                        let projected =
+                            if outputs.Length = 0 then directResult message returnType result call
+                            else
+                                let returned = fresh "returned"
+                                let slots = outputs |> Array.toList |> List.map (fun (_,t,name) -> t,name)
+                                let statement, values =
+                                    if returnType = typeof<Void> then $"{call};", slots
+                                    else $"var {returned} = {call};", (returnType,returned)::slots
+                                let project t (native,value) =
+                                    match t with
+                                    | TOption item -> directOptional message native item value
+                                    | _ -> directResult message native t value
+                                let projection =
+                                    match result, values with
+                                    | TTuple items, _ when items.Length = values.Length ->
+                                        let fields =
+                                            List.map2 project items values
+                                            |> String.concat comma
+                                        $"new {csType result}({fields})"
+                                    | _, [slot] -> project result slot
+                                    | _ -> fail "FSC6006" "Incorrect .NET output tuple shape." (Some span)
+                                wrap (csType result) $"{statement} return {projection};"
+                        if thread = "" then projected
                         else
-                            let returned = fresh "returned"
-                            let slots = outputs |> Array.toList |> List.map (fun (_,t,name) -> t,name)
-                            let statement, values =
-                                if returnType = typeof<Void> then $"{call};", slots
-                                else $"var {returned} = {call};", (returnType,returned)::slots
-                            let project t (native,value) =
-                                match t with
-                                | TOption item -> directOptional message native item value
-                                | _ -> directResult message native t value
-                            let projection =
-                                match result, values with
-                                | TTuple items, _ when items.Length = values.Length ->
-                                    let fields =
-                                        List.map2 project items values
-                                        |> String.concat comma
-                                    $"new {csType result}({fields})"
-                                | _, [slot] -> project result slot
-                                | _ -> fail "FSC6006" "Incorrect .NET output tuple shape." (Some span)
-                            wrap (csType result) $"{statement} return {projection};"
+                            // Materialize deferred sequences inside the guard.
+                            wrap (csType result) $"int {thread} = global::System.Environment.CurrentManagedThreadId; try {{ return {projected}; }} finally {{ {thread} = 0; }}"
                     elif returnType.ContainsGenericParameters then call else fromClr returnType result call)
         for declaration in program.Declarations do knownBindings.[declaration.Id] <- declaration.Value
         let mutable recursiveClosureEnvironment: Map<Lir.SymbolId,string> option=None

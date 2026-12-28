@@ -25,6 +25,69 @@ type DotNetImportTests() =
     let genericImports = prelude + "import dotnet::System.Linq as Linq\n"
 
     [<Test>]
+    member _.``Indexed and nested callbacks infer their argument and result types`` () =
+        let result = run (genericImports + """let factor = 2
+let multiply n = n * factor
+let ys = Linq.Enumerable.Select [1;2] multiply
+let names = Linq.Enumerable.Select ["a";"b"] (fun s i -> $"{s}{i}")
+let counts = Linq.Enumerable.Select ys (fun n -> Linq.Enumerable.Count [1;2;3] (fun m -> m >= n))
+let years = Linq.Enumerable.Select [Bcl.DateTime 2026 1 1] (fun d -> d.Year)
+let lifted = Linq.Enumerable.Select (selector => (fun n -> Some n), source => ys)
+let values = Linq.Enumerable.Select [Some 1; None] (fun n -> Option.defaultValue 0 n)
+(names, counts, years, lifted, values)""")
+        Assert.That(result, Is.EqualTo("""(["a0";"b1"], [2;0], [2026], [Some 2;Some 4], [1;0])"""))
+
+    [<Test>]
+    member _.``Custom delegates support member access while plain string replacements still work`` () =
+        let result = run """import dotnet::System.Text.RegularExpressions as Rx
+let pattern = Rx.Regex "."
+let prefix = ">"
+let text = pattern.Replace "ab" (fun m -> $"{prefix}{m.Value}")
+(text, Rx.Regex.Replace "ab" "." "x")"""
+        Assert.That(result, Is.EqualTo("""(">a>b", "xx")"""))
+
+    [<Test>]
+    member _.``Actions comparisons predicates converters and zero argument callbacks use ordinary functions`` () =
+        let result = run (prelude + """import dotnet::System.Threading as Threading
+let values = [2;1]
+let sorted = Bcl.Array.Sort values (fun a b -> a - b)
+let visited = Bcl.Array.ForEach values (fun n -> ())
+let found = Bcl.Array.Exists values (fun n -> n = 1)
+let converted = Bcl.Array.ConvertAll values (fun n -> $"item {n}")
+let ready = Threading.SpinWait.SpinUntil (fun () -> true) 100
+(values, sorted, visited, found, converted, ready)""")
+        Assert.That(result, Is.EqualTo("""([2;1], (), (), true, ["item 2";"item 1"], true)"""))
+
+    [<Test>]
+    member _.``Lazy LINQ failures propagate while the imported result is being copied`` () =
+        let error = Assert.Throws<EvalException>(Action(fun () ->
+            run (genericImports + "Linq.Enumerable.Select [1;2] (fun n -> 10 / (2 - n))") |> ignore)) |> nonNull
+        Assert.That(error.Message, Does.Contain("zero"))
+
+    [<Test>]
+    member _.``Callbacks reject cross thread and late invocation before touching the script`` () =
+        let mutable calls = 0
+        let context : ExternalCallContext =
+            { Session = obj(); IsActive = fun () -> true
+              CheckPermissions = ignore; CheckRuntime = fun () -> calls <- calls + 1
+              SetExitCode = ignore; SpawnTask = id; AwaitTask = id
+              Apply = fun _ value -> value }
+        let factory = DotNetImports.callbackFactory typeof<Func<int64,int64>> (TFun(TInt,TInt))
+        let scope = new DotNetImports.CallbackScope()
+        let callback = factory scope context VUnit :?> Func<int64,int64>
+        let invoke () = callback.Invoke(42L) |> ignore
+        let mutable rejected = false
+        let worker = Threading.Thread(Threading.ThreadStart(fun () ->
+            try invoke () with :? InvalidOperationException -> rejected <- true))
+        worker.Start()
+        worker.Join()
+        Assert.That(rejected, Is.True)
+        Assert.That(callback.Invoke(42L), Is.EqualTo(42L))
+        (scope :> IDisposable).Dispose()
+        Assert.Throws<InvalidOperationException>(Action invoke) |> ignore
+        Assert.That(calls, Is.EqualTo(1))
+
+    [<Test>]
     member _.``Generic calls infer canonical types independently and prefer an exact non generic overload`` () =
         let prepared = DotNetImports.prepareSource trusted [] (genericImports + """let a = Linq.Enumerable.Distinct [1;1;2]
 let b = Linq.Enumerable.Distinct ["a";"b"]
@@ -73,7 +136,8 @@ let random = Bcl.Random 42
     [<TestCase("Linq.Enumerable.Distinct [[1]]", "scalar or nominal")>]
     [<TestCase("let day: string = Bcl.Enum.Parse \"Friday\"\nday", "enum type")>]
     [<TestCase("Bcl.ArgumentOutOfRangeException.ThrowIfNegative \"abc\"", "constraints")>]
-    [<TestCase("Linq.Enumerable.Select [1] (fun n -> n + 1)", "delegate")>]
+    [<TestCase("Linq.Enumerable.Where [1] (fun n -> n)", "Argument 2")>]
+    [<TestCase("Bcl.GC.RegisterNoGCRegionCallback 1 (fun () -> ())", "synchronous")>]
     [<TestCase("import dotnet::System.Text.Json as Json\nJson.JsonSerializer.Serialize 42", "dynamic code")>]
     member _.``Invalid generic calls fail during preparation`` (body: string, reason: string) =
         let error = Assert.Throws<TypeException>(Action(fun () -> DotNetImports.prepareSource trusted [] (genericImports + body) |> ignore))
@@ -590,11 +654,13 @@ type DotNetDiagnosticTests() =
         | other -> Assert.Fail(string other)
 
     [<Test>]
-    member _.``Rejected callback survives a mismatch with the supported string overload`` () =
-        let detail = diagnostic "import dotnet::System.Text.RegularExpressions as Rx\nRx.Regex.Replace \"ab\" \".\" (fun m -> \"x\")"
+    member _.``Incorrect callback results point to the delegate argument`` () =
+        let detail = diagnostic "import dotnet::System.Text.RegularExpressions as Rx\nRx.Regex.Replace \"ab\" \".\" (fun m -> 42)"
         Assert.That(detail.Span.Start.Column, Is.EqualTo(27))
-        Assert.That(detail.Rejected.Head.Reason, Does.Contain("MatchEvaluator").And.Contain("delegate"))
-        Assert.That(detail.Rejected.Head.InputCount, Is.EqualTo(3))
+        match detail.Issue with
+        | DotNetDiagnostics.ArgumentMismatch(3,_,[TFun(TNamed name,TString)]) ->
+            Assert.That(name, Does.EndWith("System.Text.RegularExpressions.Match"))
+        | other -> Assert.Fail(string other)
 
     [<Test>]
     member _.``Partial application is legal until the result is used as an object`` () =

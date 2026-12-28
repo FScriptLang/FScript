@@ -44,6 +44,27 @@ binding. Nullable generic returns are resolved after the type arguments are
 known so a nullable reference can introduce an option without changing
 ordinary value types.
 
+For synchronous delegate parameters, Runtime reads the delegate's `Invoke`
+signature and projects it as a curried function. A literal lambda's arity
+helps distinguish indexed overloads and string replacements before member
+discovery. Method type parameters remain shared across the collection,
+callback inputs, callback result and method result. The eligible APIs are
+listed in the [callback contract](../specs/direct-dotnet-interop.md#synchronous-callbacks).
+The delegate type alone cannot establish a callback's lifetime.
+
+The interpreter builds a typed delegate factory lazily per selected parameter
+using interpreted expression trees. Each call supplies a fresh scope and
+the current `ExternalCallContext`. The bridge checks the thread and runtime,
+decodes CLR arguments, applies the script function and converts its result.
+Executable LIR forwards closures through a typed external carrying the actual
+function signature. The LIR evaluator retains responsibility for each curried
+application and the host still validates the arguments and result.
+
+The shared C# emitter constructs strongly typed delegates directly. Both
+execution paths keep the guard active through enumeration of a deferred
+result and invalidate it on exit, including failure. The generated program
+needs neither expression trees nor runtime delegate discovery.
+
 For imported calls with non-sealed reference parameters, provisional input
 variables let inference observe the source type before checking CLR
 assignability. Only supplied arguments can specialize an external signature.

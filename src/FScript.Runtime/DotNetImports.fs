@@ -2,6 +2,7 @@ namespace FScript.Runtime
 
 open System
 open System.Reflection
+open System.Linq.Expressions
 open FScript.Language
 
 /// Explicit opt-in for trusted scripts. Ordinary host registration never discovers CLR members.
@@ -157,7 +158,13 @@ module DotNetImports =
             // An unconstrained T inherits the caller's nullability. Reflection
             // reports it as nullable even for an ordinary IEnumerable<T>.
             if t.IsGenericParameter then projections else optional info t projections
-        match elementType native with
+        // OrderBy results are snapshotted. An ordinary list cannot supply the
+        // ordering contract required by ThenBy.
+        let element =
+            if not input && native.IsGenericType && native.GetGenericTypeDefinition() = typedefof<Linq.IOrderedEnumerable<_>> then
+                Some native.GenericTypeArguments[0]
+            else elementType native
+        match element with
         | None -> scalar info native
         | Some t ->
             scalar (Nullability.element native.IsArray info) t
@@ -181,6 +188,30 @@ module DotNetImports =
             elif not (List.contains t.Assembly framework.Value) then "unavailable assembly"
             else "no supported projection"
         $"{t} ({reason})"
+
+    // Delegate signatures do not say whether the callee retains the callback
+    // or dispatches it to a worker. Admit only synchronous framework families.
+    let private synchronous (declaring: System.Type) name =
+        declaring = typeof<Linq.Enumerable> || declaring = typeof<Array> ||
+        (declaring = typeof<Text.RegularExpressions.Regex> && name = "Replace") ||
+        (declaring = typeof<AggregateException> && name = "Handle") ||
+        (declaring = typeof<Threading.SpinWait> && name = "SpinUntil")
+
+    let private isDelegate (t: System.Type) = t.BaseType = typeof<MulticastDelegate>
+
+    let private callbackProjection register read (native: System.Type) =
+        let invoke = native.GetMethod("Invoke") |> nonNull
+        let parameters = invoke.GetParameters() |> Array.toList
+        let inputs = parameters |> List.map (fun p -> project register false (read p) p.ParameterType)
+        let output =
+            if invoke.ReturnType = typeof<Void> then [plain TUnit]
+            else project register false (read invoke.ReturnParameter) invoke.ReturnType
+        match output with
+        | [result] when inputs |> List.forall (fun ps -> ps.Length = 1) ->
+            let args = if inputs.IsEmpty then [TUnit] else inputs |> List.map (fun ps -> ps.Head.Script)
+            let signature = List.foldBack (fun t rest -> TFun(t,rest)) args result.Script
+            [ { plain signature with Numeric = result.Numeric + (inputs |> List.sumBy (fun ps -> ps.Head.Numeric)) } ]
+        | _ -> []
 
     let private candidate register read (rejections: ResizeArray<Rejection>) (declaring: System.Type) (method: MethodBase) =
         let setter = accessor method "set_"
@@ -217,7 +248,10 @@ module DotNetImports =
                     match project register false (read p) (p.ParameterType.GetElementType() |> nonNull) with
                     | [value] -> Some(p.Position, value.Script)
                     | _ -> None)
-            let inputs = parameters |> List.map (fun p -> project register true (read p) p.ParameterType)
+            let inputs = parameters |> List.map (fun p ->
+                if isDelegate p.ParameterType && synchronous declaring method.Name then
+                    callbackProjection register read p.ParameterType
+                else project register true (read p) p.ParameterType)
             let result, attributes =
                 match method with
                 | :? MethodInfo as m when not setter ->
@@ -251,7 +285,10 @@ module DotNetImports =
                             Signature = List.foldBack (fun arg rest -> TFun(arg, rest)) types resultType } ]
             | _ ->
                 [ for p,projections in List.zip parameters inputs do
-                    if projections.IsEmpty then yield $"Parameter '{p.Name}' uses {unsupported p.ParameterType}"
+                    if projections.IsEmpty then
+                        if isDelegate p.ParameterType && not (synchronous declaring method.Name) then
+                            yield $"Parameter '{p.Name}' requires a delegate outside the supported synchronous APIs"
+                        else yield $"Parameter '{p.Name}' uses {unsupported p.ParameterType}"
                   for p in outputs do
                     if not (projectedOutputs |> List.exists (fun (i,_) -> i = p.Position)) then
                         yield $"Output '{p.Name}' uses {unsupported (p.ParameterType.GetElementType() |> nonNull)}"
@@ -469,11 +506,52 @@ module DotNetImports =
         | TString, (:? string as s) -> VString s
         | _ -> invalidOp "Unsupported .NET result."
 
+    // The delegate may be invoked by a lazy iterator during decode. Keep its
+    // scope open until the entire result has been materialized, even on failure.
+    type internal CallbackScope() =
+        let mutable thread = Environment.CurrentManagedThreadId
+        member _.Check() =
+            if thread <> Environment.CurrentManagedThreadId then
+                invalidOp "A .NET callback must run synchronously on the calling thread."
+        interface IDisposable with member _.Dispose() = thread <- 0
+
+    // Build the typed adapter once per binding. Only the invocation captures
+    // the script function, execution context and lifetime of the current call.
+    let internal callbackFactory (native: System.Type) signature =
+        let invoke = native.GetMethod("Invoke") |> nonNull
+        let parameters = invoke.GetParameters() |> Array.map (fun p -> Expression.Parameter(p.ParameterType,p.Name))
+        let inputs = arguments signature |> List.toArray
+        let boxed = parameters |> Array.map (fun p -> Expression.Convert(p,typeof<obj>) :> Expression)
+        let apply = Expression.Parameter(typeof<Func<obj array,obj>>, "apply")
+        let call = Expression.Invoke(apply,Expression.NewArrayInit(typeof<obj>,boxed))
+        let body : Expression =
+            if invoke.ReturnType = typeof<Void> then Expression.Block(call,Expression.Empty())
+            else Expression.Convert(call,invoke.ReturnType)
+        let adapter = Expression.Lambda(native,body,parameters)
+        let factory = Expression.Lambda<Func<Func<(obj | null) array,obj | null>,Delegate>>(adapter,apply).Compile(true)
+        fun (scope: CallbackScope) (context: ExternalCallContext) fn ->
+            factory.Invoke(fun values ->
+                scope.Check()
+                context.CheckRuntime()
+                let mutable result = fn
+                if values.Length = 0 then result <- context.Apply fn VUnit
+                else
+                    for i in 0 .. values.Length-1 do
+                        result <- context.Apply result (decode inputs[i] values[i])
+                if invoke.ReturnType = typeof<Void> then null else argument invoke.ReturnType result)
+
     let private bind name span (choice: Candidate) =
         let method = choice.Method
         let parameters = method.GetParameters() |> Array.map _.ParameterType
         let display = (method.DeclaringType |> nonNull).FullName + "." + method.Name
         let inputSlots = parameters |> Array.indexed |> Array.filter (fun (_,t) -> not t.IsByRef)
+        let callbacks =
+            if inputSlots |> Array.exists (snd >> isDelegate) then
+                let offset = if method.IsStatic || method.IsConstructor then 0 else 1
+                let types = arguments choice.Signature |> List.toArray
+                inputSlots |> Array.mapi (fun i (_,t) ->
+                    if isDelegate t then Some(lazy (callbackFactory t types[i+offset])) else None)
+            else [||]
         let invoke (context: ExternalCallContext) args =
             context.CheckPermissions HostPermissions.Native
             try
@@ -486,8 +564,17 @@ module DotNetImports =
                             System.Runtime.CompilerServices.RuntimeHelpers.GetObjectValue(host.Payload), rest
                         | _ -> invalidOp "Expected a .NET receiver."
                 let inputs = Array.zeroCreate<obj | null> parameters.Length
+                use scope : CallbackScope | null = if callbacks.Length > 0 then new CallbackScope() else null
                 if inputSlots.Length > 0 then
-                    Array.iter2 (fun (index,t) arg -> inputs[index] <- argument t arg) inputSlots (List.toArray args)
+                    args |> List.iteri (fun i arg ->
+                        let index,t = inputSlots[i]
+                        inputs[index] <-
+                            match scope with
+                            | null -> argument t arg
+                            | active ->
+                                match callbacks[i] with
+                                | Some factory -> factory.Value active context arg
+                                | None -> argument t arg)
                 let value =
                     match method with
                     | :? ConstructorInfo as ctor -> ctor.Invoke(inputs)
@@ -504,8 +591,10 @@ module DotNetImports =
                     | VUnit, items -> VTuple items
                     | _ -> VTuple(returned :: outputs)
             with ex ->
-                let reason = ex.GetBaseException().Message
-                raise (EvalException { Span = span; Message = $"{display}: {reason}" })
+                match ex.GetBaseException() with
+                | EvalException error -> raise (EvalException error)
+                | :? OperationCanceledException as canceled -> raise canceled
+                | error -> raise (EvalException { Span = span; Message = $"{display}: {error.Message}" })
         { Method = method
           Function = { Name = name; RequiredPermissions = HostPermissions.Native
                        Scheme = Forall([], choice.Signature); Arity = choice.Arity; Impl = invoke } }
@@ -785,6 +874,21 @@ module DotNetImports =
             let exact = choices |> List.filter (fun c -> c.Arity = supplied + offset)
             if supplied > 0 && exact.IsEmpty then partial.Add(name) |> ignore
             let selected = if exact.IsEmpty then choices else exact
+            // A literal callback distinguishes string/delegate overloads and
+            // indexed LINQ variants before inferring members in its body.
+            let rec lambdaArity = function
+                | EParen(e,_) | ENamedArgument(_,e,_) -> lambdaArity e
+                | ELambda(_,body,_) -> 1 + lambdaArity body
+                | _ -> 0
+            let selected =
+                args |> List.indexed |> List.fold (fun remaining (i,arg) ->
+                    let count = lambdaArity arg
+                    if count = 0 then remaining
+                    else
+                        let matching = remaining |> List.filter (fun c ->
+                            arguments c.Signature |> List.tryItem (i+offset)
+                            |> Option.exists (fun t -> (arguments t).Length = count))
+                        if matching.IsEmpty then remaining else matching) selected
             sites[name] <- { Display = memberDisplay declaring memberName; Offset = offset; Choices = selected
                              Rejections = rejected; Arguments = Collections.Generic.Dictionary() }
             uses.Add(name, span)

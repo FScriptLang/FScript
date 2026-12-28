@@ -4,6 +4,7 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Pass FScript functions as synchronous .NET callbacks to methods such as `Enumerable.Select`, `Array.Exists` and `Regex.Replace`.
 - Call generic .NET methods such as `Enumerable.Distinct` and `Enumerable.Empty` with type arguments inferred from inputs and result annotations.
 - Use .NET interfaces and abstract classes and pass compatible objects to imported calls such as `DateTime.ParseExact`.
 - Pass named arguments in one final group such as `(factor => 5, offset => 10)` and declare typed optional parameters with constant defaults in FScript.

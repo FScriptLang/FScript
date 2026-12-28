@@ -58,6 +58,13 @@ emits explicit type arguments. This also applies to methods with no input
 parameters. Generated programs do not use reflection to infer or construct
 these calls at runtime.
 
+[Direct import callbacks](direct-dotnet-interop.md#synchronous-callbacks)
+use typed CLR delegates in C#, assembly and Native AOT output. Evaluate
+the function expression once at its argument position. Apply its curried
+parameters in order for each invocation, with the same conversions as the
+interpreter. The calling-thread guard covers both the method and result
+materialization and expires on success or exception.
+
 An opaque generic host type can bind a public CLR reference type definition of the same arity. A provider's public static generic methods are specialized from closed script signatures, including type arguments that are generated records or unions. Open parameter and result shapes must agree with the compiled CLR representation. Generated calls use explicit CLR type arguments. Open generic methods are outside the IL expansion contract.
 
 The optional `FScriptCompiledWorkerFunctions` companion has the same metadata shape as `FScriptCompiledFunctions`. Each method's final CLR parameter is `Action<Action>`, supplied by the compiler and absent from the script signature. The supplied scheduler tracks the worker in the compiled task scope, including its failure. The default Mailbox provider uses this contract.

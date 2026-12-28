@@ -19,6 +19,54 @@ type DotNetImportTests() =
         prepared, IrArtifact.deserialize (IrArtifact.serialize program) |> unwrap
 
     [<Test>]
+    member _.``A failing deferred callback aborts both LIR and compiled execution`` () =
+        let prepared,program = prepare """import dotnet::System.Linq as Linq
+Linq.Enumerable.Select [1;2] (fun n -> 10 / (2 - n))"""
+        let context = { ScriptName = None; Arguments = [] }
+        let bindings = prepared.Bindings |> List.map (fun b -> b.Function, b.Method)
+        match LirInterpreter.executeWithDotNetImports context HostPermissions.Native bindings program with
+        | Error error -> Assert.That(error.Message, Does.Contain("zero").IgnoreCase)
+        | Ok _ -> Assert.Fail("Expected a callback failure")
+        let error = Assert.Throws<Reflection.TargetInvocationException>(fun () -> Harness.execute program |> ignore) |> nonNull
+        Assert.That(error.GetBaseException(), Is.TypeOf<DivideByZeroException>())
+
+    [<Test>]
+    member _.``Synchronous callbacks survive serialization and execute on all managed backends`` () =
+        let prepared,program = prepare """import dotnet::System as Bcl
+import dotnet::System.Linq as Linq
+import dotnet::System.Text.RegularExpressions as Rx
+import dotnet::System.Text as Text
+let factor = 2
+let xs = Linq.Enumerable.Select [1;2] (fun n -> n * factor)
+let ys = Linq.Enumerable.Select ["a";"b"] (fun s i -> $"{s}{i}")
+let zs = Linq.Enumerable.Where [1;2;3] (fun n -> n > 1)
+let sum = Linq.Enumerable.Aggregate xs (fun a b -> a + b)
+let ordered = Linq.Enumerable.OrderBy [2;1;3] (fun n -> 0 - n)
+let matched = Rx.Regex.Replace "abc" "." (fun m -> $"[{m.Value}]")
+let exists = Bcl.Array.Exists xs (fun n -> n = 4)
+let buffer = Text.StringBuilder()
+let append (value: string) =
+    let updated = buffer.Append value
+    ()
+let visits = Bcl.Array.ForEach ["A";"B"] append
+let total = Linq.Enumerable.Aggregate xs 1 (fun a b -> a + b) (fun v -> v * factor)
+let nested = Linq.Enumerable.Select xs (fun n -> Linq.Enumerable.Count xs (fun m -> m >= n))
+[buffer.ToString() = "AB"; total = 14; nested = [2;1]; xs = [2;4]; ys = ["a0";"b1"]; zs = [2;3]; sum = 6; ordered = [3;2;1]; matched = "[a][b][c]"; exists]"""
+        let context = { ScriptName = None; Arguments = [] }
+        let bindings = prepared.Bindings |> List.map (fun b -> b.Function, b.Method)
+        let execute permissions = LirInterpreter.executeWithDotNetImports context permissions bindings program
+        Assert.That((execute HostPermissions.None).IsError, Is.True)
+        match (execute HostPermissions.Native |> unwrap).Value with
+        | VList values -> Assert.That(values, Is.EqualTo(List.replicate 10 (VBool true)))
+        | value -> Assert.Fail(sprintf "Unexpected result %A" value)
+        let expected = "[true;true;true;true;true;true;true;true;true;true]"
+        Assert.That(Harness.execute program, Is.EqualTo(expected))
+        let target = (Harness.csharpAssembly [] program).GetType("Generated.Program") |> nonNull
+        let value = (target.GetMethod("Run") |> nonNull).Invoke(null,[||])
+        let formatted = (target.GetMethod("FormatResult") |> nonNull).Invoke(null,[|value|])
+        Assert.That(formatted, Is.EqualTo(expected))
+
+    [<Test>]
     member _.``Closed generic imports retain type arguments across LIR and compiled targets`` () =
         let prepared,program = prepare """import dotnet::System as Bcl
 import dotnet::System.Linq as Linq

@@ -350,10 +350,10 @@ result to a single `int` leaves the Int32 and UInt32 overloads tied.
 
 Parameter arrays require an explicit list. Object projection covers public, non-nested, non-generic
 classes, interfaces and structs from the framework set. The scalar and collection rules
-above take precedence. Disposable and async-disposable objects, delegates,
+above take precedence. Disposable and async-disposable objects, standalone delegate values,
 arbitrary enumerable types, byref-like types and additional numeric
 types are excluded. Fields other than enum constants, indexers, nested
-collections, dictionaries, callbacks, tasks and NuGet discovery are outside
+collections, dictionaries, tasks and NuGet discovery are outside
 this milestone.
 
 ### Generic methods
@@ -400,9 +400,62 @@ output parameter.
   integers gives the CLR default `0`.
 
 Unsatisfied CLR constraints and unresolved type arguments are type errors.
-There is no explicit type argument syntax. Methods requiring delegates,
-dynamic code generation or unreferenced metadata remain unavailable.
-For example, use `List.map` for the operation performed by LINQ `Select`.
+There is no explicit type argument syntax. Methods requiring dynamic code
+generation or unreferenced metadata remain unavailable.
+
+### Synchronous callbacks
+
+Pass an FScript function directly where a supported .NET method expects a
+delegate. For example, `Select` infers the lambda input from the list and the
+result element type from the lambda body. A second parameter selects the
+indexed overload. Indices start at zero.
+
+```fsharp
+import dotnet::System.Linq as Linq
+import dotnet::System.Text.RegularExpressions as Rx
+
+let factor = 2
+let doubled = Linq.Enumerable.Select [1; 2; 3] (fun n -> n * factor)
+let labels = Linq.Enumerable.Select doubled (fun n i -> $"{i}. {n}")
+let total = Linq.Enumerable.Aggregate doubled (fun a b -> a + b)
+let text = Rx.Regex.Replace "Hello 42" "[0-9]+" (fun m -> $"[{m.Value}]")
+(doubled, labels, total, text)
+```
+
+This returns `([2;4;6], ["0. 2";"1. 4";"2. 6"], 12, "Hello [42]")`.
+The regex callback receives a `Match` object. Passing a string in its place
+still selects the string replacement overload.
+
+| Delegate | FScript function |
+| --- | --- |
+| `Func<T, R>` | `T -> R` |
+| `Func<T, U, R>` | `T -> U -> R` |
+| `Action<T>` | `T -> unit` |
+| `Predicate<T>` | `T -> bool` |
+| `Comparison<T>` | `T -> T -> int` |
+| `MatchEvaluator` | `Rx.Match -> string` |
+
+A parameterless delegate takes `()`. A delegate with multiple parameters
+receives curried arguments in CLR order. The usual projections apply in
+both directions, including checked numeric conversions and options.
+The callback must have a supported signature. Use an annotation on a named
+function if several overloads could accept it.
+
+Callback parameters are enabled for `System.Linq.Enumerable`, `System.Array`,
+`Regex.Replace`, `AggregateException.Handle` and `SpinWait.SpinUntil`.
+Other signature restrictions still apply. The collection passed to an array
+method is a copy. For example, `Array.Sort` with a comparison returns unit
+and leaves the original list unchanged.
+
+A callback runs on the calling thread during the imported call. Collection
+results are fully enumerated before control returns to FScript. This includes
+ordered LINQ results, which become ordinary lists and cannot supply the
+ordering state for `ThenBy`. A callback can read captured bindings or call
+other imports. Exceptions propagate and stop the call. Late and cross-thread
+invocations fail before running script code.
+
+Delegates cannot be returned as values or registered for events, deferred
+work or asynchronous execution. Native permission is still required.
 
 ### Named and optional arguments
 
@@ -447,7 +500,7 @@ Candidate entries pair CLR signatures with their projected FScript types.
 | `Bcl.Math.Abs "42"` | Argument 1 is a string. Pass an `int` or `float`. A pipeline points to the piped argument. |
 | `Bcl.Math.Abs` | Select a signature with a type annotation. An annotation cannot separate CLR signatures that project to the same FScript type, as in the `BigMul` example above. |
 | `Text.Encoding()` | An abstract class cannot be constructed. Use `Text.Encoding.UTF8` or construct `Text.UTF8Encoding()`. |
-| `Rx.Regex.Replace "ab" "." (fun m -> "x")` | The string overload expects a string at argument 3. The delegate overload is listed separately with the reason it was rejected. |
+| `Rx.Regex.Replace "ab" "." (fun m -> 42)` | Argument 3 must return a string for each match. Use `fun m -> m.Value` to keep the matched text. |
 
 A partial application such as `let power = Bcl.Math.Pow 2.0` remains
 a function. Selecting a member on it can identify the missing required

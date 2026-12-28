@@ -19,7 +19,9 @@ let scale = Bcl.Math.Abs (0.0 - 0.5)
 // Distinct infers string from the list. Empty needs a result annotation.
 let empty: string list = Linq.Enumerable.Empty()
 let colors = Linq.Enumerable.Distinct ["red"; "red"; "blue"]
-let summary = Bcl.String.Join ", " (Linq.Enumerable.Concat empty colors)
+// The indexed Select overload passes the element first, then its zero-based index.
+let labels = Linq.Enumerable.Select (Linq.Enumerable.Concat empty colors) (fun color i -> $"{i + 1}. {color}")
+let summary = Bcl.String.Join ", " labels
 
 // Range returns IEnumerable<Int32>. Base64 works with Byte arrays.
 let numbers = Linq.Enumerable.Range 1 4
