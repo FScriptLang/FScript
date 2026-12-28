@@ -85,7 +85,7 @@ value. All three original attempts remain in the runner.
 
 In `text.Split "," Bcl.StringSplitOptions.None`, the second positional
 argument is a count. The retry uses
-`text.Split "," (options => Bcl.StringSplitOptions.None)`.
+`text.Split "," (options: Bcl.StringSplitOptions.None)`.
 For the default behavior, `text.Split ","` is sufficient.
 
 `let abs = Bcl.Math.Abs` is ambiguous between integer and floating-point

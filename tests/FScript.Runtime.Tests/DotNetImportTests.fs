@@ -132,7 +132,7 @@ let get (client: Http.HttpClient) (url: string) = client.GetStringAsync url
             run (io + "IO.File.ReadAllTextAsync \"never-read\"") |> ignore)) |> nonNull
         Assert.That(error.Message, Does.Contain("Threading"))
 
-    [<TestCase("import dotnet::System.Threading as Th\nIO.File.ReadAllTextAsync \"x\" (cancellationToken => Th.CancellationToken.None)")>]
+    [<TestCase("import dotnet::System.Threading as Th\nIO.File.ReadAllTextAsync \"x\" (cancellationToken: Th.CancellationToken.None)")>]
     [<TestCase("import dotnet::System.Threading.Tasks as Tasks\nTasks.Task.Run (fun () -> 1)")>]
     [<TestCase("let stream = IO.MemoryStream()\nstream.DisposeAsync()")>]
     [<TestCase("IO.File.ReadLinesAsync \"x\"")>]
@@ -320,7 +320,7 @@ let text = "  hello ".Trim().ToUpperInvariant()
 let largest = Linq.Enumerable.Max [1;2]
 let text = " a,b "
 let plain = text.Split ","
-let trimmed = text.Split "," (options => Bcl.StringSplitOptions.TrimEntries)
+let trimmed = text.Split "," (options: Bcl.StringSplitOptions.TrimEntries)
 let n = Bcl.Math.Abs (-42)
 let price = 3.5
 (plain, trimmed, n.ToString "X", price.ToString "F2" Culture.CultureInfo.InvariantCulture, largest.ToString "X")""")
@@ -373,7 +373,7 @@ let ys = Linq.Enumerable.Select [1;2] multiply
 let names = Linq.Enumerable.Select ["a";"b"] (fun s i -> $"{s}{i}")
 let counts = Linq.Enumerable.Select ys (fun n -> Linq.Enumerable.Count [1;2;3] (fun m -> m >= n))
 let years = Linq.Enumerable.Select [Bcl.DateTime 2026 1 1] (fun d -> d.Year)
-let lifted = Linq.Enumerable.Select (selector => (fun n -> Some n), source => ys)
+let lifted = Linq.Enumerable.Select (selector: (fun n -> Some n), source: ys)
 let values = Linq.Enumerable.Select [Some 1; None] (fun n -> Option.defaultValue 0 n)
 (names, counts, years, lifted, values)""")
         Assert.That(result, Is.EqualTo("""(["a0";"b1"], [2;0], [2026], [Some 2;Some 4], [1;0])"""))
@@ -464,9 +464,9 @@ let joined = Bcl.String.Join "-" [1;2;3]
     [<Test>]
     member _.``Generic method arguments can be named and optional`` () =
         let result = run (genericImports + """let c = Bcl.HashCode.Combine "a" 123
-let d = Bcl.HashCode.Combine (value2 => 123, value1 => "a")
+let d = Bcl.HashCode.Combine (value2: 123, value1: "a")
 let a: int list = Bcl.GC.AllocateArray 2
-let b: int list = Bcl.GC.AllocateArray 2 (pinned => true)
+let b: int list = Bcl.GC.AllocateArray 2 (pinned: true)
 let random = Bcl.Random 42
 (c = d, a, b, random.GetItems [42] 2)""")
         Assert.That(result, Is.EqualTo("(true, [0;0], [0;0], [42;42])"))
@@ -552,7 +552,7 @@ match Threading.Thread.CurrentPrincipal with
     member _.``CLR instance calls insert and override Boolean defaults`` () =
         let result = run (prelude + """let random = Bcl.Random 42
 let upper = random.GetHexString 24
-let lower = random.GetHexString 24 (lowercase => true)
+let lower = random.GetHexString 24 (lowercase: true)
 (upper = String.toUpper upper, lower = String.toLower lower)""")
         Assert.That(result,Is.EqualTo("(true, true)"))
 
@@ -560,19 +560,18 @@ let lower = random.GetHexString 24 (lowercase => true)
     member _.``CLR optional structs are inserted or overridden by name`` () =
         run """import dotnet::System.Text.Json as Json
 let a = Json.JsonElement.Parse "42"
-let b = Json.JsonElement.Parse (options => Json.JsonDocumentOptions(), json => "7")
+let b = Json.JsonElement.Parse (options: Json.JsonDocumentOptions(), json: "7")
 (a.GetInt32(), b.GetInt32())""" |> fun result -> Assert.That(result,Is.EqualTo("(42, 7)"))
 
     [<Test>]
     member _.``CLR constructors methods and out calls use source parameter names`` () =
-        let result = run (prelude + """let day = Bcl.DateTime (
-    day => 25,
-    year => 2026,
-    month => 12
-)
-let next = day.AddDays (value => 1.0)
-let (ok,n) = Bcl.Int32.TryParse (s => "43")
-(next.Day, ok, n, Bcl.Math.Pow (y => 2.0, x => 3.0))""")
+        let result = run (prelude + """let day =
+    Bcl.DateTime (day: 25
+                  year: 2026
+                  month: 12)
+let next = day.AddDays (value: 1.0)
+let (ok,n) = Bcl.Int32.TryParse (s: "43")
+(next.Day, ok, n, Bcl.Math.Pow (y: 2.0, x: 3.0))""")
         Assert.That(result,Is.EqualTo("(26, true, 43, 9)"))
 
     [<Test>]
@@ -581,16 +580,16 @@ let (ok,n) = Bcl.Int32.TryParse (s => "43")
 day() = Bcl.DayOfWeek.Monday""")
         Assert.That(result,Is.EqualTo("true"))
 
-    [<TestCase("Bcl.Int32.TryParse (s => \"1\", result => 2)")>]
-    [<TestCase("Bcl.Math.Pow 2.0 (x => 3.0)")>]
-    [<TestCase("Bcl.Math.Pow (x => 2.0, x => 3.0)")>]
+    [<TestCase("Bcl.Int32.TryParse (s: \"1\", result: 2)")>]
+    [<TestCase("Bcl.Math.Pow 2.0 (x: 3.0)")>]
+    [<TestCase("Bcl.Math.Pow (x: 2.0, x: 3.0)")>]
     [<TestCase("import dotnet::System.Text.Json as Json\nJson.JsonElement.Parse \"42\" (Json.JsonDocumentOptions())")>]
     member _.``Invalid CLR named calls fail before evaluation`` (body: string) =
         Assert.Throws<TypeException>(Action(fun () -> run (prelude + body) |> ignore)) |> ignore
 
-    [<TestCase("Bcl.Math.Pow (x => 2.0) 3.0")>]
-    [<TestCase("Bcl.Math.Pow (x => 2.0) (y => 3.0)")>]
-    [<TestCase("(Bcl.Math.Pow (x => 2.0)) (y => 3.0)")>]
+    [<TestCase("Bcl.Math.Pow (x: 2.0) 3.0")>]
+    [<TestCase("Bcl.Math.Pow (x: 2.0) (y: 3.0)")>]
+    [<TestCase("(Bcl.Math.Pow (x: 2.0)) (y: 3.0)")>]
     member _.``CLR named groups must be unique and last`` (body: string) =
         Assert.Throws<ParseException>(Action(fun () -> run (prelude + body) |> ignore)) |> ignore
 

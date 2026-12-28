@@ -14,16 +14,16 @@ import dotnet::System.Text.RegularExpressions as Rx
 let processArgs: string list = Bcl.Environment.GetCommandLineArgs()
 let names = ["reports"; "2026"; "sales.csv"]
 let relativePath = IO.Path.Combine names
-// Parse supplies the CLR default for options. Use (options => ...) to override it.
+// Parse supplies the CLR default for options. Use (options: ...) to override it.
 // Read the number before use disposes the document at the end of the block.
 let readNumber (text: string) =
-    use document = Json.JsonDocument.Parse (json => text)
+    use document = Json.JsonDocument.Parse (json: text)
     document.RootElement.GetInt32()
 let magnitude = Bcl.Math.Abs (readNumber "-42")
 let scale = Bcl.Math.Abs (0.0 - 0.5)
 // Importing System enables instance members on strings, integers, floats and booleans.
 let raw = " red,red, blue ".Trim()
-let items = raw.Split "," (options => Bcl.StringSplitOptions.TrimEntries)
+let items = raw.Split "," (options: Bcl.StringSplitOptions.TrimEntries)
 // Distinct infers string from the list. Empty needs a result annotation.
 let empty: string list = Linq.Enumerable.Empty()
 let colors = Linq.Enumerable.Distinct items
@@ -56,7 +56,7 @@ let moved = { point with X = 10 }
 // Encoding is abstract. ParseExact accepts CultureInfo as an IFormatProvider.
 let encoding: Text.Encoding = Text.Encoding.UTF8
 let stamp = encoding.GetBytes "20261225" |> encoding.GetString
-let date = Bcl.DateTime.ParseExact stamp (provider => Culture.CultureInfo.InvariantCulture, format => "yyyyMMdd")
+let date = Bcl.DateTime.ParseExact stamp (provider: Culture.CultureInfo.InvariantCulture, format: "yyyyMMdd")
 let tomorrow = date.AddDays 1.0
 
 // Omit out parameters. The return value comes first, followed by each output.

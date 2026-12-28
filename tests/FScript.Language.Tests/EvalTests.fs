@@ -799,7 +799,7 @@ let ys = List.tail xs
         Helpers.evalToString """let scale x y (factor: int = 2) = x * y * factor
 let times = scale 3
 let answer (value: int = 42) = value
-(times 4, scale 3 4 (factor => 5), answer(), answer (value => 7), List.map times [2;3])"""
+(times 4, scale 3 4 (factor: 5), answer(), answer (value: 7), List.map times [2;3])"""
         |> should equal "(24, 60, 42, 7, [12;18])"
 
     [<Test>]
@@ -807,10 +807,8 @@ let answer (value: int = 42) = value
         Helpers.evalToString """let pair x y = (x,y)
 let make a =
     let local v (suffix: string = "!") = $"{v}{suffix}"
-    pair (
-        y => local a,
-        x => local (suffix => "?", v => a)
-    )
+    pair (y: local a
+          x: local (suffix: "?", v: a))
 make "hi" """ |> should equal "(\"hi?\", \"hi!\")"
 
     [<Test>]
@@ -818,51 +816,60 @@ make "hi" """ |> should equal "(\"hi?\", \"hi!\")"
         Helpers.evalToString """let f pair (factor: int = 2) (offset: int = 0) =
     let (a,b) = pair
     a * b * factor + offset
-(f (3,4), f (3,4) (offset => 10, factor => 5), f (pair => (3,4), offset => 1))"""
+(f (3,4), f (3,4) (offset: 10, factor: 5), f (pair: (3,4), offset: 1))"""
         |> should equal "(24, 70, 25)"
 
     [<Test>]
     member _.``Parentheses allow positional application of a returned function`` () =
-        Helpers.eval "let make x = fun y -> x + y\n(make (x => 2)) 3" |> assertInt 5L
+        Helpers.eval "let make x = fun y -> x + y\n(make (x: 2)) 3" |> assertInt 5L
 
     [<Test>]
     member _.``Named calls evaluate expressions in source order`` () =
         try
             Helpers.eval """let f (x: int) (y: int) = x+y
-f (y => raise "first", x => raise "second")""" |> ignore
+f (y: raise "first", x: raise "second")""" |> ignore
             Assert.Fail("Expected evaluation failure")
         with EvalException e -> Assert.That(e.Message,Does.Contain("first"))
 
     [<Test>]
     member _.``Default values preserve recursive calls and option types`` () =
         Helpers.evalToString """let rec sum n (acc: int = 0) =
-    if n = 0 then acc else sum (n - 1) (acc => acc + n)
+    if n = 0 then acc else sum (n - 1) (acc: acc + n)
 let choose (v: int option = None) = Option.defaultValue 7 v
-(sum 4, choose(), choose (v => Some 9))""" |> should equal "(10, 7, 9)"
+(sum 4, choose(), choose (v: Some 9))""" |> should equal "(10, 7, 9)"
 
     [<TestCase("let f (x: int = true) = x\n1")>]
     [<TestCase("let f (x: int = 1 + 1) = x\nf()")>]
     [<TestCase("let f x (y: int = 2) = x+y\nf 1 3")>]
-    [<TestCase("let f x y = x+y\nf (x => 1, x => 3)")>]
-    [<TestCase("let f x y = x+y\nf 1 (x => 3)")>]
-    [<TestCase("let f x y = x+y\nf (y => 1)")>]
-    [<TestCase("let f x = x\nf (missing => 1)")>]
-    [<TestCase("let f x = x\nlet g f = f (x => 1)\ng f")>]
+    [<TestCase("let f x y = x+y\nf (x: 1, x: 3)")>]
+    [<TestCase("let f x y = x+y\nf 1 (x: 3)")>]
+    [<TestCase("let f x y = x+y\nf (y: 1)")>]
+    [<TestCase("let f x = x\nf (missing: 1)")>]
+    [<TestCase("let f x = x\nlet g f = f (x: 1)\ng f")>]
     member _.``Invalid names defaults and optional currying are rejected`` (src: string) =
         (fun () -> Helpers.infer src |> ignore) |> should throw typeof<TypeException>
 
     [<TestCase("let f (x: int = 1) y = x+y")>]
     [<TestCase("f(x = 42)")>]
-    [<TestCase("f (x => 1) (y => 2)")>]
-    [<TestCase("f (x => 1) 2")>]
-    [<TestCase("f (x => 1, 2)")>]
-    [<TestCase("f (1, y => 2)")>]
-    [<TestCase("f (x => 1,)")>]
-    [<TestCase("f\n    (x => 1)\n    (y => 2)")>]
-    [<TestCase("f (x => 1)\n    2")>]
-    [<TestCase("let x = (y => 1)")>]
+    [<TestCase("f (x: 1) (y: 2)")>]
+    [<TestCase("f (x: 1) 2")>]
+    [<TestCase("f (x: 1, 2)")>]
+    [<TestCase("f (1, y: 2)")>]
+    [<TestCase("f (x: 1,)")>]
+    [<TestCase("f (\n    x: 1)")>]
+    [<TestCase("f (x: 1\n)")>]
+    [<TestCase("f\n    (x: 1)\n    (y: 2)")>]
+    [<TestCase("f (x: 1)\n    2")>]
+    [<TestCase("let x = (y: 1)")>]
     member _.``Named arguments require one final group`` (src: string) =
         (fun () -> Helpers.parse src |> ignore) |> should throw typeof<ParseException>
+
+    [<Test>]
+    member _.``Named values can be identifiers or expressions without a space after the colon`` () =
+        let source = """let scale x y (factor: int = 2) (offset: int = 0) = x * y * factor + offset
+let factor = 5
+scale 3 4 (factor:factor, offset: 2 * 5)"""
+        Helpers.eval source |> assertInt 70L
 
     [<Test>]
     member _.``Spaced comparisons remain Boolean arguments`` () =

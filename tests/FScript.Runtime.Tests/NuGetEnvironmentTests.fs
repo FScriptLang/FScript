@@ -257,7 +257,7 @@ let item = Api.LibraryFactory.Create 42
                 submit current invalid |> ignore
                 Assert.Fail($"Unexpected success: {invalid}")
             with TypeException _ -> ()
-        let result = submit current "(first, read(), value.ReadAsync() |> Task.await, add 1 (extra => 3))"
+        let result = submit current "(first, read(), value.ReadAsync() |> Task.await, add 1 (extra: 3))"
         Assert.That(Pretty.valueToString result.State.LastValue, Is.EqualTo("""(Some "first", Some "second", 42, 4)"""))
         submit result "reader.Dispose()" |> ignore
 

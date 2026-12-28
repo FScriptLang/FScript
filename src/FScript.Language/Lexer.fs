@@ -393,10 +393,6 @@ module Lexer =
                 | '*' -> addToken Star (mkSpan sourceName line col 1) tokens; i <- i + 1; col <- col + 1
                 | '/' -> addToken Slash (mkSpan sourceName line col 1) tokens; i <- i + 1; col <- col + 1
                 | '%' -> addToken Percent (mkSpan sourceName line col 1) tokens; i <- i + 1; col <- col + 1
-                | '=' when i + 1 < src.Length && src.[i + 1] = '>' ->
-                    addToken FatArrow (mkSpan sourceName line col 2) tokens
-                    i <- i + 2
-                    col <- col + 2
                 | '=' ->
                     addToken Equals (mkSpan sourceName line col 1) tokens
                     inLetBindingHead <- false

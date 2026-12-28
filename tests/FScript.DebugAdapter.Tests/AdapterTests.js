@@ -271,7 +271,7 @@ async function clrFixture(t,source) {
 test('direct imports expose safe values and await CLR tasks through DAP', async t => {
   const {client,program} = await clrFixture(t,`import dotnet::System as Bcl
 import dotnet::System.IO as IO
-let date = Bcl.DateTime (year => 2026, month => 12, day => 25)
+let date = Bcl.DateTime (year: 2026, month: 12, day: 25)
 let reader = IO.StringReader "hello"
 let line = reader.ReadLineAsync() |> Task.await
 let parts = "red,blue".Split ","
@@ -330,7 +330,7 @@ Linq.Enumerable.Select [21] twice`);
 test('CLR failures report the original caller location and no argument wrapper frame', async t => {
   const {client} = await clrFixture(t,`import dotnet::System as Bcl
 let invalid () =
-    Bcl.DateTime (year => 2026, month => 13, day => 1)
+    Bcl.DateTime (year: 2026, month: 13, day: 1)
 invalid()`);
   await client.request('configurationDone');
   const stop = await client.wait(m=>m.event==='stopped');

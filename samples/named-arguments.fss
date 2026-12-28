@@ -2,15 +2,13 @@
 let scale x y (factor: int = 2) (offset: int = 0) = x * y * factor + offset
 let scaleByThree = scale 3
 let standard = scaleByThree 4
-let custom = scale 3 4 (factor => 5, offset => 10)
+let custom = scale 3 4 (factor: 5, offset: 10)
 
 // Named arguments share one final group. The order can differ from the declaration.
 let greet (name: string) (prefix: string = "Hello") = $"{prefix} {name}"
 let greeting =
-    greet (
-        prefix => "Bonjour",
-        name => "Ada"
-    )
+    greet (prefix: "Bonjour"
+           name: "Ada")
 
 let answer (value: int = 42) = value
-(standard, custom, greeting, greet (name => "Ada"), answer(), answer (value => 7))
+(standard, custom, greeting, greet (name: "Ada"), answer(), answer (value: 7))

@@ -1366,7 +1366,7 @@ module Parser =
                     consumeLayoutSeparators() |> ignore
                     let named =
                         match stream.Peek().Kind with
-                        | Ident _ -> stream.PeekAt(1).Kind = FatArrow
+                        | Ident _ -> stream.PeekAt(1).Kind = Colon
                         | _ -> false
                     stream.Restore mark
                     named
@@ -1383,27 +1383,34 @@ module Parser =
                 if named then
                     // Expand the group in written order. Keep each label's span
                     // for overload diagnostics and the closing ')' on the call.
-                    stream.Next() |> ignore
+                    let openingIndex = stream.Index
+                    let opening = stream.Next()
+                    if not (hasNonLayoutTokenAfterOnSameLine openingIndex opening.Span.Start.Line) then
+                        raise (ParseException { Message = "Keep '(' with the first named argument"; Span = opening.Span })
                     while not completed do
                         consumeLayoutSeparators() |> ignore
                         let label = stream.ExpectIdent("Expected a parameter name in the named argument group")
                         let name = match label.Kind with Ident n -> n | _ -> failwith "Expected identifier"
-                        stream.Expect(FatArrow, "Expected '=>' after the parameter name") |> ignore
-                        consumeLayoutSeparators() |> ignore
-                        let value = parseExpr()
+                        stream.Expect(Colon, "Expected ':' after the parameter name") |> ignore
+                        let value = parseEntryExpr()
                         let span = mkSpanFrom label.Span (Ast.spanOfExpr value)
-                        consumeLayoutSeparators() |> ignore
+                        let newline = consumeLayoutSeparators()
                         let last =
                             if stream.Match(Comma) then span
+                            elif newline && stream.Peek().Kind <> RParen then span
                             else
+                                let closingIndex = stream.Index
+                                let closing = stream.Expect(RParen, "Expected a comma, newline or ')' after a named argument")
+                                if not (hasNonLayoutTokenBeforeOnSameLine closingIndex closing.Span.Start.Line) then
+                                    raise (ParseException { Message = "Keep ')' with the last named argument"; Span = closing.Span })
                                 completed <- true
-                                (stream.Expect(RParen, "Expected ',' or ')' after a named argument")).Span
+                                closing.Span
                         expr <- EApply(expr, ENamedArgument(name,value,span), mkSpanFrom (Ast.spanOfExpr expr) last)
                 else
                     let arg = parsePrefix()
                     match arg with
                     | EParen(EBinOp("=",_,_,_),s) when s.Start = (Ast.spanOfExpr expr).End ->
-                        raise (ParseException { Message = "Separate a comparison from the function with a space, or use (name => value)"; Span = s })
+                        raise (ParseException { Message = "Separate a comparison from the function with a space, or use (name: value)"; Span = s })
                     | _ -> ()
                     expr <- EApply(expr, arg, mkSpanFrom (Ast.spanOfExpr expr) (Ast.spanOfExpr arg))
             while keepGoing do
