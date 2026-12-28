@@ -780,11 +780,12 @@ module CSharpBackend =
                         elif setter then
                             let receiver = fresh "updated"
                             let field = memberName.Substring(4)
-                            wrap (csType result) $"var {receiver} = {args.Head}; {receiver}.@{field} = {converted}; return {receiver};"
+                            let target = if declaring.IsInterface then $"(({typeName declaring}){receiver})" else receiver
+                            wrap (csType result) $"var {receiver} = {args.Head}; {target}.@{field} = {converted}; return {receiver};"
                         else
                             let target =
                                 if link.IsStatic then typeName declaring
-                                elif link.DirectImport && declaring.IsValueType then $"(({typeName declaring})({args.Head}))"
+                                elif link.DirectImport && (declaring.IsValueType || declaring.IsInterface) then $"(({typeName declaring})({args.Head}))"
                                 else $"({args.Head})"
                             if link.DirectImport && method.IsSpecialName && memberName.StartsWith("get_",StringComparison.Ordinal) then
                                 $"{target}.@{memberName.Substring(4)}"

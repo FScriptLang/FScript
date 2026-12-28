@@ -1797,6 +1797,11 @@ module TypeInfer =
                 let receiver = applyType s1 tTarget
                 match tryMember env receiver fieldName with
                 | None ->
+                    match env.CallProbe, env.MemberProbe, receiver with
+                    | Some observe, Some _, TVar _ ->
+                        let root,count = env.CallOrigin target
+                        observe root count UnresolvedMember
+                    | _ -> ()
                     match env.MemberProbe |> Option.bind (fun probe -> probe receiver expr) with
                     | Some scheme ->
                         let t = instantiate scheme

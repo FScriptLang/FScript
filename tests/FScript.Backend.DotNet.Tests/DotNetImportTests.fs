@@ -19,6 +19,53 @@ type DotNetImportTests() =
         prepared, IrArtifact.deserialize (IrArtifact.serialize program) |> unwrap
 
     [<Test>]
+    member _.``Interface dispatch uses the current principal in every executable backend`` () =
+        let prepared,program = prepare """import dotnet::System.Threading as Threading
+match Threading.Thread.CurrentPrincipal with
+| Some p -> p.IsInRole "reader"
+| None -> false"""
+        let context = { ScriptName = None; Arguments = [] }
+        let bindings = prepared.Bindings |> List.map (fun b -> b.Function, b.Method)
+        let target = (Harness.csharpAssembly [] program).GetType("Generated.Program") |> nonNull
+        let previous = Threading.Thread.CurrentPrincipal
+        try
+            Threading.Thread.CurrentPrincipal <- Security.Principal.GenericPrincipal(Security.Principal.GenericIdentity("Ada"), [|"reader"|])
+            let result = LirInterpreter.executeWithDotNetImports context HostPermissions.Native bindings program |> unwrap
+            match result.Value with
+            | VBool true -> ()
+            | value -> Assert.Fail(sprintf "Unexpected result %A" value)
+            Assert.That(Harness.execute program, Is.EqualTo("true"))
+            Assert.That((target.GetMethod("Run") |> nonNull).Invoke(null,[||]), Is.EqualTo(true))
+        finally
+            Threading.Thread.CurrentPrincipal <- previous
+
+    [<Test>]
+    member _.``Abstract dispatch and reference arguments survive serialization and direct emission`` () =
+        let prepared,program = prepare """import dotnet::System as Bcl
+import dotnet::System.Text as Text
+import dotnet::System.Globalization as Culture
+let bytes = Text.Encoding.UTF8.GetBytes "A"
+let provider = Culture.CultureInfo.InvariantCulture
+let date = Bcl.DateTime.ParseExact "20261225" "yyyyMMdd" provider
+let named = Bcl.DateTime.ParseExact "20261225" (provider => provider, format => "yyyyMMdd")
+let viaOption = Bcl.DateTime.ParseExact "20261225" "yyyyMMdd" (Some provider)
+let encode (encoding: Text.Encoding) (text: string) = encoding.GetBytes text
+let converted = Text.Encoding.Convert (Text.UTF8Encoding()) Text.Encoding.Unicode [65]
+(bytes, date.Year, named.Month, viaOption.Day, encode Text.Encoding.UTF8 "Hello", converted)"""
+        let context = { ScriptName = None; Arguments = [] }
+        let bindings = prepared.Bindings |> List.map (fun b -> b.Function, b.Method)
+        let expected = "([65], 2026, 12, 25, [72;101;108;108;111], [65;0])"
+        let result = LirInterpreter.executeWithDotNetImports context HostPermissions.Native bindings program |> unwrap
+        match result.Value with
+        | VTuple [VList [VInt 65L]; VInt 2026L; VInt 12L; VInt 25L; VList [VInt 72L; VInt 101L; VInt 108L; VInt 108L; VInt 111L]; VList [VInt 65L; VInt 0L]] -> ()
+        | value -> Assert.Fail(sprintf "Unexpected result %A" value)
+        Assert.That(Harness.execute program, Is.EqualTo(expected))
+        let target = (Harness.csharpAssembly [] program).GetType("Generated.Program") |> nonNull
+        let value = (target.GetMethod("Run") |> nonNull).Invoke(null,[||])
+        let formatted = (target.GetMethod("FormatResult") |> nonNull).Invoke(null,[|value|])
+        Assert.That(formatted, Is.EqualTo(expected))
+
+    [<Test>]
     member _.``LIR needs both the exact original binding and Native permission`` () =
         let prepared,program = prepare """import dotnet::System as Bcl
 let xs = Bcl.Environment.GetCommandLineArgs()

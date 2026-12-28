@@ -23,6 +23,64 @@ type DotNetImportTests() =
     let prelude = "import dotnet::System as Bcl\n"
 
     [<Test>]
+    member _.``A partial imported call accepts a concrete provider and preserves identity`` () =
+        let result = run (prelude + """import dotnet::System.Globalization as Culture
+let parse = Bcl.DateTime.ParseExact "20261225" "yyyyMMdd"
+(Culture.CultureInfo.InvariantCulture |> parse).Day""")
+        Assert.That(result, Is.EqualTo("25"))
+        let bound = run (prelude + """import dotnet::System.Globalization as Culture
+let parse = Bcl.DateTime.ParseExact "20261225" "yyyyMMdd"
+let date = parse Culture.CultureInfo.InvariantCulture
+date.Year""")
+        Assert.That(bound, Is.EqualTo("2026"))
+        let provider = Globalization.CultureInfo.InvariantCulture
+        let wrapped = DotNetImports.decode (TNamed(Types.dotNetPrefix + typeof<Globalization.CultureInfo>.FullName)) provider
+        Assert.That(DotNetImports.argument typeof<IFormatProvider> wrapped, Is.SameAs(provider))
+
+    [<Test>]
+    member _.``Interface results dispatch to the implementing object and include inherited members`` () =
+        let previous = Threading.Thread.CurrentPrincipal
+        try
+            Threading.Thread.CurrentPrincipal <- Security.Principal.GenericPrincipal(Security.Principal.GenericIdentity("Ada"), [|"reader"|])
+            let result = run (prelude + """import dotnet::System.Threading as Threading
+let render (v: Bcl.ISpanFormattable) = v.ToString None None
+match Threading.Thread.CurrentPrincipal with
+| Some p -> p.IsInRole "reader"
+| None -> false""")
+            Assert.That(result, Is.EqualTo("true"))
+        finally
+            Threading.Thread.CurrentPrincipal <- previous
+
+    [<Test>]
+    member _.``Interface specificity orders only comparable reference types`` () =
+        let types = Collections.Generic.Dictionary<string,System.Type>()
+        let nominal (t: System.Type) =
+            let name = Types.dotNetPrefix + t.FullName
+            types[name] <- t
+            TNamed name
+        let concrete = nominal typeof<Globalization.CultureInfo>
+        let provider = nominal typeof<IFormatProvider>
+        let clone = nominal typeof<ICloneable>
+        let narrower = DotNetImports.moreSpecific types
+        Assert.That(narrower [concrete] [provider], Is.True)
+        Assert.That(narrower [nominal typeof<Text.UTF8Encoding>] [nominal typeof<Text.Encoding>], Is.True)
+        Assert.That(narrower [provider] [clone] || narrower [clone] [provider], Is.False)
+        Assert.That(narrower [concrete;provider] [provider;concrete], Is.False)
+        Assert.That(narrower [nominal typeof<DateTime>] [nominal typeof<IFormattable>], Is.False)
+
+    [<TestCase("Bcl.IFormatProvider()")>]
+    [<TestCase("Text.Encoding()")>]
+    [<TestCase("let f (s: IO.Stream) = 42\n42")>]
+    [<TestCase("let f (s: Bcl.IDisposable) = 42\n42")>]
+    [<TestCase("let f (s: Text.Encoding) = 42\nf (Text.UTF8Encoding())")>]
+    [<TestCase("let x: Text.UTF8Encoding = Text.Encoding.UTF8\nx")>]
+    [<TestCase("let f: Text.UTF8Encoding -> Text.Encoding -> int list -> int list = Text.Encoding.Convert\n42")>]
+    [<TestCase("Bcl.DateTime.ParseExact \"20261225\" \"yyyyMMdd\" (Bcl.UriBuilder())")>]
+    member _.``Only imported call arguments permit reference widening`` (body: string) =
+        let imports = prelude + "import dotnet::System.Text as Text\nimport dotnet::System.IO as IO\n"
+        Assert.Throws<TypeException>(Action(fun () -> run (imports + body) |> ignore)) |> ignore
+
+    [<Test>]
     member _.``CLR instance calls insert and override Boolean defaults`` () =
         let result = run (prelude + """let random = Bcl.Random 42
 let upper = random.GetHexString 24
@@ -442,9 +500,9 @@ type DotNetDiagnosticTests() =
         Assert.That(issue "import dotnet::System.Net.Http as Http\nHttp.HttpMethod.Get",
                     Is.EqualTo(DotNetDiagnostics.UnavailableAssembly "System.Net.Http"))
         Assert.That(issue "Bcl.Math.NoSuchMethod()", Is.EqualTo(DotNetDiagnostics.MissingMember "public static method or property"))
-        let encoding = diagnostic "import dotnet::System.Text as Text\nText.Encoding.UTF8"
-        Assert.That(encoding.Issue, Is.EqualTo(DotNetDiagnostics.UnsupportedSignature))
-        Assert.That(encoding.Rejected.Head.Reason, Does.Contain("System.Text.Encoding").And.Contain("abstract"))
+        let stream = diagnostic "import dotnet::System.IO as IO\nIO.File.OpenRead \"never-read\""
+        Assert.That(stream.Issue, Is.EqualTo(DotNetDiagnostics.UnsupportedSignature))
+        Assert.That(stream.Rejected.Head.Reason, Does.Contain("System.IO.FileStream").And.Contain("disposable"))
 
     [<Test>]
     member _.``Advice distinguishes ambiguous references from identical projections`` () =

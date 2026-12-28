@@ -1,11 +1,11 @@
 # Direct .NET imports — BCL compatibility review
 
-With named and optional arguments, **42 of 67 tasks worked on the first attempt**.
+With interface and abstract class support, **44 of 67 tasks worked on the first attempt**.
 One more worked after changing how the same member was called, bringing
-the total to **43 of 67 (64.2%)**. One remaining task had indistinguishable
-overloads and 23 hit an unsupported type, signature or receiver.
+the total to **45 of 67 (67.2%)**. One remaining task had indistinguishable
+overloads and 21 hit an unsupported type, signature or receiver.
 
-All 43 successes and two separately tested alternatives returned the expected
+All 45 successes and two separately tested alternatives returned the expected
 results in the AST interpreter, executable serialized LIR, generated C#,
 .NET IL and Native AOT. The largest observed gap was in resolving usable
 signatures. We saw no target-specific failures in this set.
@@ -20,9 +20,9 @@ The HTTP cases only construct or inspect objects. No requests are sent.
 | Area | Direct | After retry | Blocked | Total |
 | --- | ---: | ---: | ---: | ---: |
 | Files and paths | 5 | 0 | 2 | 7 |
-| Text | 3 | 0 | 4 | 7 |
+| Text | 4 | 0 | 3 | 7 |
 | Math and parsing | 5 | 1 | 1 | 7 |
-| Dates and times | 6 | 0 | 1 | 7 |
+| Dates and times | 7 | 0 | 0 | 7 |
 | Collections | 3 | 0 | 4 | 7 |
 | Regular expressions | 5 | 0 | 2 | 7 |
 | URIs | 5 | 0 | 0 | 5 |
@@ -30,7 +30,7 @@ The HTTP cases only construct or inspect objects. No requests are sent.
 | HTTP | 0 | 0 | 4 | 4 |
 | Byte conversions and hashing | 4 | 0 | 1 | 5 |
 | Process and environment | 4 | 0 | 2 | 6 |
-| **Total** | **42** | **1** | **24** | **67** |
+| **Total** | **44** | **1** | **22** | **67** |
 
 The [probe list](../benchmarks/bcl-compatibility/review.py) contains the
 exact expressions and assertions. Successful examples include reading files
@@ -44,7 +44,9 @@ updating process start information and hashing a byte list.
 overloads at the binding. A typed parameter selects the integer overload.
 On the original baseline (`f60dc246`), JSON parsing also needed a retry.
 `JsonElement.Parse` now supplies the default options, increasing the direct
-count from 41 to 42.
+count from 41 to 42. Two more calls now work directly. `Encoding.UTF8`
+returns an abstract class, and `DateTime.ParseExact` accepts a
+`CultureInfo` where the signature requires `IFormatProvider`.
 
 ```fsharp
 import dotnet::System as Bcl
@@ -66,7 +68,7 @@ let bytes = (Text.UTF8Encoding()).GetBytes "A" // [65]
 let count = Rx.Regex.Count "ab" "."           // 2
 ```
 
-## Why 24 tasks were blocked
+## Why 22 tasks were blocked
 
 Each row counts a task once by its main obstacle. Several tasks would still
 need additional features after that obstacle was removed. The explanations
@@ -76,7 +78,6 @@ combine observed diagnostics, local .NET 11 metadata and the
 | Tasks | Calls | Main obstacle |
 | ---: | --- | --- |
 | 2 | `String.Trim`, `String.Split` | FScript strings have no automatic CLR instance lookup. The script can use `String.trim` and `String.split` for these examples. |
-| 2 | `Encoding.UTF8.GetBytes`, `DateTime.ParseExact` | The property returns the abstract type `Encoding`. Parsing expects the interface `IFormatProvider` and needs an assignable argument such as `CultureInfo`. |
 | 1 | `String.Format` | The tested overload needs boxing an integer as `Object`. FScript interpolation already handles this example. |
 | 1 | `Math.BigMul` returning a single integer | Signed and unsigned 32-bit overloads both project to the same FScript signature. An `int` result annotation cannot distinguish them. |
 | 2 | LINQ `Distinct`, `Reverse` | Require closing a generic method from its input element type. `List.distinct` and `List.rev` already cover these cases. |
@@ -85,15 +86,13 @@ combine observed diagnostics, local .NET 11 metadata and the
 | 1 | `Regex.Matches(...).Count` | `MatchCollection` is a concrete enumerable outside the supported collection shapes. |
 | 2 | `JsonSerializer.Serialize`, `Deserialize` | The typed forms need generic methods and options. Deserialization also needs result-type inference. Serializer metadata and AOT behavior need separate verification. |
 | 4 | `HttpMethod.Get`, `HttpClient`, `HttpRequestMessage`, `StringContent` | The selected assembly set omits `System.Net.Http`. Only the first case avoids disposable objects. |
-| 4 | `File.OpenRead`, `JsonDocument.Parse`, `SHA256.Create`, `Process.GetCurrentProcess` | The results implement `IDisposable`. The hash type is also abstract and the JSON call omits an optional argument. |
+| 4 | `File.OpenRead`, `JsonDocument.Parse`, `SHA256.Create`, `Process.GetCurrentProcess` | The results implement `IDisposable`. |
 | 1 | `File.ReadAllTextAsync` | Requires a task projection and an omitted cancellation token. |
 
 ## Recommended next steps
 
-1. **Try a small set of non-owning abstract and interface types.** Test
-   `Encoding.UTF8` and `IFormatProvider` with exact overloads ranked above
-   assignable ones. Evaluate `HttpMethod.Get` separately before expanding
-   the trusted assembly set. Keep resource lifetime decisions explicit.
+1. **Review the trusted assembly set.** Evaluate `HttpMethod.Get` separately
+   before adding HTTP assemblies. Keep resource lifetime decisions explicit.
 2. **Test generic methods before callbacks or tasks.** Start with
    `Distinct` and `Reverse` to validate element inference and AOT
    specialization. The next cases, `Select` and JSON serialization, have

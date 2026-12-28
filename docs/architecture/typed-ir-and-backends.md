@@ -32,6 +32,15 @@ common type information. Inference narrows the candidate sets until each use
 has a single signature or no further progress is possible. Only exact
 descriptors enter the final type check and evaluation.
 
+For imported calls with non-sealed reference parameters, provisional input
+variables let inference observe the source type before checking CLR
+assignability. Only supplied arguments can specialize an external signature.
+Runtime compares applicable targets by specificity and maps named inputs back
+to CLR parameter order. The selected descriptor consumes the source types
+while the exact CLR method retains its declared parameters. Interface lookup
+includes base interfaces and keeps the selected declaring type for dispatch.
+This leaves type equality in the language and the serialized IR format unchanged.
+
 For object calls, `TypeInfer.prepareMemberCalls` asks the runtime for member
 signatures after checking FScript extensions. A callback receiver can become
 known only after its enclosing application is inferred. The probe revisits
@@ -43,8 +52,10 @@ program goes through ordinary overload resolution and final type checking.
 The language layer imports no CLR reflection machinery.
 
 During direct import preparation the optional call observer in
-`TypeInfer.prepareMemberCallsWithObserver` records argument spans and
-reports failed applications and member selections on functions. Lexical
+`TypeInfer.prepareMemberCallsWithObserver` records argument spans, inferred input types,
+failed applications and member selections. A selection on an unresolved
+partial call can determine its arity. Runtime then repeats member discovery
+with the matching overloads. Lexical
 bindings track the original call and the number of applied arguments through
 aliases and pipelines. Runtime maps those observations to the occurrence's
 candidate set and removes the implicit receiver from user-facing positions.

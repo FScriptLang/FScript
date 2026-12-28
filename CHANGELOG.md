@@ -4,6 +4,7 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Use .NET interfaces and abstract classes and pass compatible objects to imported calls such as `DateTime.ParseExact`.
 - Pass named arguments in one final group such as `(factor => 5, offset => 10)` and declare typed optional parameters with constant defaults in FScript.
 - Omit optional .NET arguments or override them by name on constructors, static methods and instance methods.
 - Use a space before a Boolean comparison argument, as in `f (x = 42)`. The ambiguous spelling `f(x = 42)` is rejected.

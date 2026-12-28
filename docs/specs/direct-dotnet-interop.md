@@ -112,6 +112,41 @@ must carry readonly metadata on the struct or method. A getter on a struct
 operates on a copy. Constructors, property accesses and method calls are
 effectful even when their results are discarded.
 
+## Interfaces and abstract classes
+
+Use a public interface or abstract class in an annotation or receive it from
+a .NET member. The declared type determines which members are visible,
+including inherited interface members. Calls dispatch to the implementation
+on the original object. You cannot construct an interface or abstract class.
+
+```fsharp
+import dotnet::System as Bcl
+import dotnet::System.Text as Text
+import dotnet::System.Globalization as Culture
+
+let encoding: Text.Encoding = Text.Encoding.UTF8
+let bytes = encoding.GetBytes "A" // [65]
+let provider = Culture.CultureInfo.InvariantCulture
+let date = Bcl.DateTime.ParseExact "20261225" (provider => provider, format => "yyyyMMdd")
+date.Year // 2026
+```
+
+At an imported call, a nominal reference can stand in for an implemented
+interface or a base class. Here the provider is a `CultureInfo` and the
+parameter expects `IFormatProvider`. This also works inside an option for a
+nullable parameter. It preserves object identity. FScript function parameters,
+result annotations and unapplied function types still require exact types.
+
+Among otherwise matching overloads, an exact reference parameter wins over
+a wider one. A narrower interface or base class wins only when its other
+parameters are equally or more specific. Unrelated interfaces and conflicting
+preferences across arguments remain ambiguous.
+
+There is no implicit boxing, conversion to `System.Object`, downcast or
+conversion of list elements by inheritance. FScript cannot define derived
+classes or implement interfaces. The exclusions for disposable types and
+generic interfaces outside the supported collection shapes still apply.
+
 ## Enum values and flag extensions
 
 Use `Alias.Type.Member` to name an enum constant. The same spelling works in
@@ -181,7 +216,7 @@ access to third-party assemblies.
 | Nullable value or annotated nullable reference | option of the projected type |
 | `T[]`, `List<T>`, `IList<T>`, `IReadOnlyList<T>`, `ICollection<T>`, `IReadOnlyCollection<T>`, `IEnumerable<T>` | list of the projected element type |
 | Public enum, including nested enums | Nominal enum type |
-| Supported class or struct | Opaque nominal type |
+| Supported class, interface or struct | Opaque nominal type |
 | Void result | unit |
 
 ```fsharp
@@ -312,8 +347,8 @@ fail before evaluation. For example, `Bcl.Math.BigMul 1 2` selects the exact
 Int64 inputs and returns the high and low halves `(0, 2)`. Constraining the
 result to a single `int` leaves the Int32 and UInt32 overloads tied.
 
-Parameter arrays require an explicit list. Object projection covers public, concrete, non-nested, non-generic
-classes and structs from the framework set. The scalar and collection rules
+Parameter arrays require an explicit list. Object projection covers public, non-nested, non-generic
+classes, interfaces and structs from the framework set. The scalar and collection rules
 above take precedence. Disposable and async-disposable objects, delegates,
 arbitrary enumerable types, byref-like types and additional numeric
 types are excluded. Fields other than enum constants, indexers, generic
@@ -362,7 +397,7 @@ Candidate entries pair CLR signatures with their projected FScript types.
 | --- | --- |
 | `Bcl.Math.Abs "42"` | Argument 1 is a string. Pass an `int` or `float`. A pipeline points to the piped argument. |
 | `Bcl.Math.Abs` | Select a signature with a type annotation. An annotation cannot separate CLR signatures that project to the same FScript type, as in the `BigMul` example above. |
-| `Text.Encoding.UTF8` | The property exists, but its result is an abstract class. For UTF-8 bytes use `(Text.UTF8Encoding()).GetBytes "A"`. |
+| `Text.Encoding()` | An abstract class cannot be constructed. Use `Text.Encoding.UTF8` or construct `Text.UTF8Encoding()`. |
 | `Rx.Regex.Replace "ab" "." (fun m -> "x")` | The string overload expects a string at argument 3. The delegate overload is listed separately with the reason it was rejected. |
 
 A partial application such as `let power = Bcl.Math.Pow 2.0` remains

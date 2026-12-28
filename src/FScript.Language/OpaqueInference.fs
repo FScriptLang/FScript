@@ -4,6 +4,7 @@ namespace FScript.Language
 type CallObservation =
     | Argument of expression: Expr * actual: Type * rejected: bool
     | FunctionMember of selection: Span
+    | UnresolvedMember
 
 /// Generalization and forwarding rules shared by registered opaque host types.
 /// Only type arguments participate; private payloads are never inspected.
@@ -131,7 +132,8 @@ module internal OpaqueInference =
         member env.AddBinding(name,scheme,effect,source) =
             let bound = env.AddValue(name,scheme,effect)
             match env.CallProbe,scheme with
-            | Some _,Forall(_,TFun _) -> { bound with CallOrigins = bound.CallOrigins.Add(name,env.CallOrigin source) }
+            // A partial import can still have an unresolved result until a member selects its arity.
+            | Some _,Forall(_,(TFun _ | TVar _)) -> { bound with CallOrigins = bound.CallOrigins.Add(name,env.CallOrigin source) }
             | _ -> bound
 
     // Keep only variables belonging to an existing instance monomorphic.
