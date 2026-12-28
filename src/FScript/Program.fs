@@ -99,7 +99,7 @@ let runCompileCommand (argv: string array) =
                         let lir = loaded.ProviderMethods |> List.fold (fun program (names,method) -> FScript.Compiler.ClrBindings.bindProvider names method program) compiled.Lir
                         let lir =
                             let methods = prepared.Bindings |> List.map (fun b -> b.Function.Name, b.Method)
-                            FScript.Compiler.ClrBindings.bindDotNetImports methods lir
+                            FScript.Compiler.ClrBindings.bindDotNetImports prepared.NativeTypes methods lir
                         let nativeTarget = normalizedTarget = "dotnet" || normalizedTarget = "csharp"
                         let bundled =
                             if nativeTarget && settings.DefaultExterns then

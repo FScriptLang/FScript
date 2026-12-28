@@ -3,7 +3,8 @@
 ## Direct .NET imports
 
 `IncludeResolver` keeps namespace directives separate from file paths. Its
-optional resolver assigns an internal external name per static member use.
+optional resolver maps alias-qualified annotations to reserved nominal names
+and assigns a unique external binding per constructor or static member use.
 `DotNetImports` in Runtime inspects the active framework's metadata by exact
 type name, caches candidates within one preparation, and builds ordinary
 permission-checked descriptors. There is no assembly scan or method invocation
@@ -11,6 +12,25 @@ during inference. If several signatures remain, a provisional scheme preserves
 common type information. Inference narrows the candidate sets until each use
 has a single signature or no further progress is possible. Only exact
 descriptors enter the final type check and evaluation.
+
+For object calls, `TypeInfer.prepareMemberCalls` asks the runtime for member
+signatures after checking FScript extensions. A callback receiver can become
+known only after its enclosing application is inferred. The probe revisits
+these sites with the resulting type evidence. It lowers property reads and
+instance methods to applications with an explicit receiver. An update lowers
+to nested calls, each returning the updated receiver to the next assignment.
+This preserves source order and evaluates the base only once. The rewritten
+program goes through ordinary overload resolution and final type checking.
+The language layer imports no CLR reflection machinery.
+
+The interpreter carries objects in opaque payloads with no field snapshots.
+It copies boxed structs before property access and preserves class references.
+LIR transports the payload and descriptor, then validates results against
+the program's type definitions. The compiler binds `Prepared.NativeTypes`
+to native type imports and emits typed constructors, property reads and
+assignments directly. An implicit value-type constructor uses a closed
+parameterless factory in the interpreter and native construction in generated
+code. No public getter or setter functions are introduced.
 
 HIR and optimization see effectful host externals. After optimization,
 `ClrBindings.bindDotNetImports` replaces reachable declarations with exact

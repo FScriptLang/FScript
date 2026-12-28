@@ -1,6 +1,7 @@
 import dotnet::System as Bcl
 import dotnet::System.IO as IO
 import dotnet::System.Linq as Linq
+import dotnet::System.Drawing as Drawing
 
 // The process arguments include the launcher. Env.Arguments contains only script arguments.
 let processArgs: string list = Bcl.Environment.GetCommandLineArgs()
@@ -19,4 +20,23 @@ let decoded = Bcl.Convert.FromBase64String encoded
 let largest = Linq.Enumerable.Max [Some 3; None; Some 7]
 let hasHome = Bcl.Environment.GetEnvironmentVariable "HOME" |> Option.isSome
 
-(List.length processArgs > 0, IO.Path.GetFileName relativePath, magnitude, scale, summary, decoded, largest, hasHome)
+// A class update changes the object seen through every alias.
+let builder = Bcl.UriBuilder "https://example.com"
+let changed =
+    { builder with
+        Port = 8080
+        Path = "/manual" }
+let describe (uri: Bcl.Uri) = (uri.Host, uri.AbsolutePath)
+let destination = describe changed.Uri
+
+// A struct update makes a copy. The original still has X = 1.
+let point = Drawing.Point 1 2
+let moved = { point with X = 10 }
+let date = Bcl.DateTime 2026 12 25
+let tomorrow = date.AddDays 1.0
+
+let basics = (List.length processArgs > 0, IO.Path.GetFileName relativePath, magnitude, scale, summary)
+let conversions = (decoded, largest, hasHome)
+let objects = (builder.Port, destination, point.X, moved.X, tomorrow.Day)
+
+(basics, conversions, objects)

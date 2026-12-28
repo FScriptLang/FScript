@@ -120,22 +120,13 @@ module ClrBindings =
 
     let methodLink method = describeMethod false method |> serializeMethod
 
-    let directMethodLink (method: MethodInfo) =
+    let directMethodLink (method: MethodBase) =
+        let method =
+            match method with
+            | :? MethodInfo as m when m.IsGenericMethod && m.DeclaringType = typeof<Activator> && m.Name = "CreateInstance" ->
+                m.GetGenericMethodDefinition() :> MethodBase
+            | _ -> method
         serializeMethod { describeMethod false method with DirectImport = true }
-
-    /// Bind only reachable declarations. Each occurrence has its own overload.
-    let bindDotNetImports (bindings: (string * MethodInfo) list) (program: Lir.Program) =
-        if bindings.IsEmpty then program
-        else
-            let methods = Map.ofList bindings
-            let bind (declaration: Lir.Declaration) =
-                match declaration.Value.Node with
-                | Lir.HostExternal(name, _) when methods.ContainsKey name ->
-                    let method = methods[name]
-                    let node = Lir.TargetImport(directMethodLink method, method.Name)
-                    { declaration with Value = { declaration.Value with Node = node } }
-                | _ -> declaration
-            { program with Declarations = List.map bind program.Declarations }
 
     let tryMethodLink (path: string) : ClrMethodLink option =
         if path.StartsWith("clr:{", StringComparison.Ordinal) then
@@ -210,6 +201,23 @@ module ClrBindings =
             { program with
                 Types = program.Types |> List.map (fun item -> if item.Name = name then { item with Import = Some imported } else item)
                 ImportedRecords = imported :: (program.ImportedRecords |> List.filter (fun item -> item.Name <> name)) }
+
+    /// Bind only reachable declarations. Each occurrence has its own overload.
+    let bindDotNetImports nativeTypes (bindings: (string * MethodBase) list) (program: Lir.Program) =
+        let program =
+            nativeTypes |> List.fold (fun (lir: Lir.Program) (name,t) ->
+                if lir.Types |> List.exists (fun d -> d.Name = name) then bindType name t lir else lir) program
+        if bindings.IsEmpty then program
+        else
+            let methods = Map.ofList bindings
+            let bind (declaration: Lir.Declaration) =
+                match declaration.Value.Node with
+                | Lir.HostExternal(name, _) when methods.ContainsKey name ->
+                    let method = methods[name]
+                    let node = Lir.TargetImport(directMethodLink method, method.Name)
+                    { declaration with Value = { declaration.Value with Node = node } }
+                | _ -> declaration
+            { program with Declarations = List.map bind program.Declarations }
 
     /// Remove unused declared/imported types before resolving target-specific metadata.
     let pruneUnusedTypes (program: Lir.Program) =

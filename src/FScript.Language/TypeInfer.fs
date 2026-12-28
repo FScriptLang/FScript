@@ -1628,36 +1628,47 @@ module TypeInfer =
                 match applyType sInitial tBase with
                 | TRecordShape (id, fields, _) -> compose (Map.ofList [id, TRecordShape(id, fields, true)]) sInitial
                 | _ -> sInitial
-            let baseFields =
-                match applyType sBase tBase |> Types.expand typeDefs with
-                | TRecord fields
-                | TRecordShape (_, fields, _) -> fields
-                | TNamed name ->
-                    match typeDefs.TryFind name with
-                    | Some (TRecord fields) -> fields
-                    | Some (THostManaged _) -> raise (TypeException { Message = $"Host-managed type '{name}' cannot be updated"; Span = span })
+            let receiver = applyType sBase tBase
+            match env.MemberProbe |> Option.bind (fun probe -> probe receiver expr) with
+            | Some _ ->
+                // The host will lower the update to ordinary typed calls. Visit
+                // the RHS expressions now to discover any nested selections.
+                let mutable subst = sBase
+                for _, value in updates do
+                    let next, _, _ = inferExpr telemetry typeDefs constructors scope (applyEnv subst env) value
+                    subst <- compose next subst
+                subst, receiver, asTyped telemetry expr receiver
+            | None ->
+                let baseFields =
+                    match applyType sBase tBase |> Types.expand typeDefs with
+                    | TRecord fields
+                    | TRecordShape (_, fields, _) -> fields
+                    | TNamed name ->
+                        match typeDefs.TryFind name with
+                        | Some (TRecord fields) -> fields
+                        | Some (THostManaged _) -> raise (TypeException { Message = $"Host-managed type '{name}' cannot be updated"; Span = span })
+                        | _ -> raise (TypeException { Message = "Record update requires a record value"; Span = span })
                     | _ -> raise (TypeException { Message = "Record update requires a record value"; Span = span })
-                | _ -> raise (TypeException { Message = "Record update requires a record value"; Span = span })
-            let mutable sAcc = sBase
-            for (name, valueExpr) in updates do
-                let expectedFieldType =
-                    match baseFields.TryFind name with
-                    | Some t -> t
-                    | None when RecordField.storageKey baseFields name <> name ->
-                        raise (TypeException { Message = $"Field '{name}' is private"; Span = span })
-                    | None -> raise (TypeException { Message = sprintf "Record field '%s' not found" name; Span = Ast.spanOfExpr valueExpr })
-                let envForField = applyEnv sAcc env
-                let sField, tField, _ = inferExpr telemetry typeDefs constructors scope envForField valueExpr
-                let expected = applyType sField (applyType sAcc expectedFieldType)
-                let sEq = unify typeDefs expected tField (Ast.spanOfExpr valueExpr)
-                sAcc <- compose sEq (compose sField sAcc)
-            let resultFields = baseFields |> Map.map (fun _ t -> applyType sAcc t)
-            let tRes =
-                match applyType sAcc tBase with
-                | TNamed n as named when env.ProtectedRecords.ContainsKey n -> named
-                | TApplied _ as applied -> applied
-                | _ -> TRecord resultFields
-            sAcc, tRes, asTyped telemetry expr tRes
+                let mutable sAcc = sBase
+                for (name, valueExpr) in updates do
+                    let expectedFieldType =
+                        match baseFields.TryFind name with
+                        | Some t -> t
+                        | None when RecordField.storageKey baseFields name <> name ->
+                            raise (TypeException { Message = $"Field '{name}' is private"; Span = span })
+                        | None -> raise (TypeException { Message = sprintf "Record field '%s' not found" name; Span = Ast.spanOfExpr valueExpr })
+                    let envForField = applyEnv sAcc env
+                    let sField, tField, _ = inferExpr telemetry typeDefs constructors scope envForField valueExpr
+                    let expected = applyType sField (applyType sAcc expectedFieldType)
+                    let sEq = unify typeDefs expected tField (Ast.spanOfExpr valueExpr)
+                    sAcc <- compose sEq (compose sField sAcc)
+                let resultFields = baseFields |> Map.map (fun _ t -> applyType sAcc t)
+                let tRes =
+                    match applyType sAcc tBase with
+                    | TNamed n as named when env.ProtectedRecords.ContainsKey n -> named
+                    | TApplied _ as applied -> applied
+                    | _ -> TRecord resultFields
+                sAcc, tRes, asTyped telemetry expr tRes
         | EStructuralRecordUpdate (baseExpr, updates, span) ->
             let sInitial, tBase, _ = inferExpr telemetry typeDefs constructors scope env baseExpr
             let sBase =
@@ -1742,8 +1753,13 @@ module TypeInfer =
                 let receiver = applyType s1 tTarget
                 match tryMember env receiver fieldName with
                 | None ->
-                    let sField, tField = inferRecordField s1 tTarget
-                    sField, tField, asTyped telemetry expr tField
+                    match env.MemberProbe |> Option.bind (fun probe -> probe receiver expr) with
+                    | Some scheme ->
+                        let t = instantiate scheme
+                        s1, t, asTyped telemetry expr t
+                    | None ->
+                        let sField, tField = inferRecordField s1 tTarget
+                        sField, tField, asTyped telemetry expr tField
                 | Some memberInfo ->
                     match Types.expand typeDefs receiver with
                     | TRecord fields | THostManaged(_, fields) when fields.ContainsKey fieldName ->
@@ -1873,7 +1889,19 @@ module TypeInfer =
                         match t with
                         | TBounded _ | TIntegerLiteral _ -> emptySubst, t
                         | _ -> unify typeDefs t TInt span, TInt
-                    | "=" -> emptySubst, TBool
+                    | "=" ->
+                        let rec containsNative seen = function
+                            | TNamed n when not (Set.contains n seen) ->
+                                Types.isDotNetName n || (typeDefs.TryFind n |> Option.exists (containsNative (Set.add n seen)))
+                            | THostManaged(n,_) -> Types.isDotNetName n
+                            | TList t | TOption t | TMap(_,t) -> containsNative seen t
+                            | TTuple items -> List.exists (containsNative seen) items
+                            | TRecord fields -> fields |> Map.exists (fun _ -> containsNative seen)
+                            | TUnion(_,cases) -> cases |> Map.exists (fun _ -> Option.exists (containsNative seen))
+                            | _ -> false
+                        if containsNative Set.empty t then
+                            raise (TypeException { Message = "CLR objects do not support structural equality. Compare their properties explicitly."; Span = span })
+                        emptySubst, TBool
                     | "<" | ">" | "<=" | ">=" ->
                         let constraintSubst, _ = constrainNumeric typeDefs t span
                         constraintSubst, TBool
@@ -2253,7 +2281,7 @@ module TypeInfer =
                     result
             mapTypedExpressions rewrite typed, expressions |> List.map (fun item -> { item with Expr = rewrite item.Expr })
 
-    let private inferProgramWithExternsRawAndLocals (captureTelemetry: bool) (registration: ExtensionRegistration) (program: Program) : TypedProgram * LocalVariableTypeInfo list * ResolvedExpressionType list =
+    let private inferProgramWithExternsRawAndLocals memberProbe (captureTelemetry: bool) (registration: ExtensionRegistration) (program: Program) : TypedProgram * LocalVariableTypeInfo list * ResolvedExpressionType list =
         let attributes, program = unwrapProgramAttributes program
         let externs = registration.Functions
         let hostDefinitions =
@@ -2348,6 +2376,7 @@ module TypeInfer =
         let rewrites = System.Collections.Generic.Dictionary<Expr, Expr>(HashIdentity.Reference)
         let mutable env =
             { Members = Map.empty
+              MemberProbe = memberProbe
               Rewrites = rewrites
               UnitCall = None
               CanonicalDefinitions = typeDefs
@@ -2633,6 +2662,55 @@ module TypeInfer =
         with _ ->
             reraise ()
 
+    /// Discover members on statically known receivers after extension lookup.
+    /// This pass never supplies executable evidence. The returned source must be
+    /// checked again with the concrete external signatures.
+    let prepareMemberCalls registration program discover =
+        let replacements = System.Collections.Generic.Dictionary<Expr, Expr>(HashIdentity.Reference)
+        let arities = System.Collections.Generic.Dictionary<Expr,int>(HashIdentity.Reference)
+        let rec mapProgram visit = function
+            | SLet(n,p,t,e,r,x,s) -> SLet(n,p,t,visit e,r,x,s)
+            | SLetPattern(p,e,x,s) -> SLetPattern(p,visit e,x,s)
+            | SLetRecGroup(bs,x,s) -> SLetRecGroup(bs |> List.map (fun (n,p,t,e,b) -> n,p,t,visit e,b),x,s)
+            | SAttributed(a,stmt,s) -> SAttributed(a,mapProgram visit stmt,s)
+            | SExpr e -> SExpr(visit e)
+            | stmt -> stmt
+        let rec count supplied expr =
+            match expr with
+            | EApply(fn,arg,_) -> count (supplied+1) fn |> ignore; count 0 arg |> ignore
+            | EParen(e,_) -> count supplied e |> ignore
+            | _ ->
+                if supplied > 0 then arities[expr] <- supplied
+                mapExpressionChildren (fun _ -> id) (count 0) expr |> ignore
+            expr
+        program |> List.iter (mapProgram (count 0) >> ignore)
+        let deferred = ResizeArray<Expr * Expr>()
+        let select receiver expr =
+            let supplied = match arities.TryGetValue expr with true,n -> n | _ -> 0
+            discover receiver expr supplied |> Option.map (fun (replacement,scheme) ->
+                replacements[expr] <- replacement
+                scheme)
+        // The argument to a callback such as List.map may only become known
+        // after its body. Delay structural record constraints for this probe.
+        let probe receiver expr =
+            match receiver, expr with
+            | TVar _, (EFieldGet(target,_,_) | ERecordUpdate(target,_,_)) ->
+                deferred.Add(target,expr)
+                Some(Forall([],Types.freshVar()))
+            | _ -> select receiver expr
+        let _,_,observed = inferProgramWithExternsRawAndLocals (Some probe) true registration program
+        let mutable resolvedLater = false
+        if deferred.Count > 0 then
+            let evidence = observed |> List.map (fun entry -> Ast.spanOfExpr entry.Expr,entry.Type) |> Map.ofList
+            for target,expr in deferred do
+                match evidence.TryFind(Ast.spanOfExpr target) with
+                | Some t when (select t expr).IsSome -> resolvedLater <- true
+                | _ -> ()
+        let rec rewrite expr =
+            let node = match replacements.TryGetValue expr with true,e -> e | _ -> expr
+            mapExpressionChildren (fun _ -> id) rewrite node
+        program |> List.map (mapProgram rewrite), resolvedLater
+
     let private requiresEvaluationEvidence registration =
         registration.Functions |> List.exists (fun ext -> ext.Name = JsonDeserialization.name)
 
@@ -2647,7 +2725,7 @@ module TypeInfer =
 
     let private inferForEvaluation registration program =
         let capture = requiresEvaluationEvidence registration || (program |> List.exists (unwrapStatementAttributes >> snd >> function SType d -> not d.PrivateFields.IsEmpty | _ -> false))
-        let typed, _, expressions = inferProgramWithExternsRawAndLocals capture registration program
+        let typed, _, expressions = inferProgramWithExternsRawAndLocals None capture registration program
         evaluationProgram registration typed expressions
 
     let internal specializeEvaluationType typeDefs span template instance =
@@ -2686,14 +2764,14 @@ module TypeInfer =
     let inferProgramWithExternsAndLocalVariableTypes (externs: ExternalFunction list) (program: Program) : TypedProgram * LocalVariableTypeInfo list =
         validateProgramBindings externs program
         let registration = HostInterop.ofExterns externs
-        let typed, locals, expressions = inferProgramWithExternsRawAndLocals true registration program
+        let typed, locals, expressions = inferProgramWithExternsRawAndLocals None true registration program
         evaluationProgram registration typed expressions, locals
 
     let inferResolvedProgramWithRegistration (registration: ExtensionRegistration) (program: Program) : ResolvedProgram =
         let externs = registration.Functions
         validateProgramBindings externs program
         let statementAttributes, _ = unwrapProgramAttributes program
-        let typed, _, expressions = inferProgramWithExternsRawAndLocals true registration program
+        let typed, _, expressions = inferProgramWithExternsRawAndLocals None true registration program
         let expressionTypes = expressions |> List.fold (fun state item -> Map.add item.Expr item.Type state) Map.empty
         let mutable nextSymbol = 0
         let symbols = ResizeArray<ResolvedSymbol>()
@@ -3296,7 +3374,7 @@ module TypeInfer =
             raise (TypeException { Message = "Host extern collides with reserved stdlib symbol"; Span = unknownSpan })
         if topLevelBindingNames program |> List.exists (fun name -> Set.contains name reserved) then
             raise (TypeException { Message = "Top-level binding collides with reserved stdlib symbol"; Span = unknownSpan })
-        let typed, locals, expressions = inferProgramWithExternsRawAndLocals true registration program
+        let typed, locals, expressions = inferProgramWithExternsRawAndLocals None true registration program
         evaluationProgram registration typed expressions, locals, expressions
 
     let inferProgramWithRegistrationAndLocalVariableTypes registration program =

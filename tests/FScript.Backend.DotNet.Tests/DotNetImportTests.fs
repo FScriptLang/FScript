@@ -15,7 +15,7 @@ type DotNetImportTests() =
         let prepared = DotNetImports.prepareSource registration [] source
         let compiled = Compiler.compileWithRegistration prepared.Registration { Program = prepared.Program; Externs = [] } |> unwrap
         let methods = prepared.Bindings |> List.map (fun b -> b.Function.Name, b.Method)
-        let program = ClrBindings.bindDotNetImports methods compiled.Lir
+        let program = ClrBindings.bindDotNetImports prepared.NativeTypes methods compiled.Lir
         prepared, IrArtifact.deserialize (IrArtifact.serialize program) |> unwrap
 
     [<Test>]
@@ -89,3 +89,41 @@ let text = Bcl.String.Join None [Some "a"; None; Some "b"]
         let _, program = prepare ("import dotnet::System as Bcl\n" + body)
         let error = Assert.Throws<Reflection.TargetInvocationException>(fun () -> Harness.execute program |> ignore) |> nonNull
         Assert.That(error.GetBaseException(), Is.TypeOf<OverflowException>())
+
+    [<Test>]
+    member _.``Objects preserve aliasing copy order and captured receivers across all targets`` () =
+        let prepared,program = prepare """import dotnet::System as Bcl
+import dotnet::System.Drawing as Drawing
+import dotnet::System.Diagnostics as Diagnostics
+let builder = Bcl.UriBuilder "https://example.com"
+let before = builder.Port
+let get () = { builder with Port = builder.Port + 1 }
+let changed = { get() with Path = "/docs"; Query = builder.Path }
+let after = builder.Port
+let point = { Drawing.Point() with X = 1; Y = 2 }
+let moved = { point with X = 10; Y = point.X }
+let make () =
+    let ignored = { builder with Port = builder.Port + 1 }
+    Bcl.DateTime 2026 12 25
+let add = (make()).AddDays
+let captured = builder.Port
+let dates = [1.0; 2.0] |> List.map add
+let days = dates |> List.map (fun d -> d.Day)
+let options = { Diagnostics.ProcessStartInfo() with FileName = "git"; Arguments = "status" }
+let name (uri: Bcl.Uri) = uri.Host
+let home = Bcl.Uri "https://example.com/"
+let page = Bcl.Uri "https://example.com/manual"
+let path = (home.MakeRelativeUri page).ToString()
+(before, after, changed.Query, point.X, moved.X, moved.Y, captured, builder.Port, days, options.FileName, name page, path, Bcl.DateTime.UtcNow.Year > 2000)"""
+        let context = { ScriptName = None; Arguments = [] }
+        let bindings = prepared.Bindings |> List.map (fun b -> b.Function, b.Method)
+        match (LirInterpreter.executeWithDotNetImports context HostPermissions.Native bindings program |> unwrap).Value with
+        | VTuple [ VInt 443L; VInt 444L; VString "?/docs"; VInt 1L; VInt 10L; VInt 1L
+                   VInt 445L; VInt 445L; VList [VInt 26L; VInt 27L]; VString "git"; VString "example.com"; VString "manual"; VBool true ] -> ()
+        | value -> Assert.Fail(sprintf "Unexpected result %A" value)
+        let expected = """(443, 444, "?/docs", 1, 10, 1, 445, 445, [26;27], "git", "example.com", "manual", true)"""
+        Assert.That(Harness.execute program, Is.EqualTo(expected))
+        let target = (Harness.csharpAssembly [] program).GetType("Generated.Program") |> nonNull
+        let value = (target.GetMethod("Run") |> nonNull).Invoke(null,[||])
+        let formatted = (target.GetMethod("FormatResult") |> nonNull).Invoke(null,[|value|])
+        Assert.That(formatted, Is.EqualTo(expected))

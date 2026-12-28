@@ -9,10 +9,11 @@ open System.Runtime.InteropServices
 #endif
 
 module IncludeResolver =
-    /// The resolver returns an external binding name for each static member use.
+    /// Trusted host resolution of namespace-qualified types and static expressions.
     type DotNetResolver =
         { Import: string -> Span -> unit
-          Member: string -> string -> string -> int -> Span -> string }
+          TypeName: string -> string -> Span -> string
+          Member: string -> string -> string -> int -> Span -> Expr }
 
 #if FABLE_COMPILER
     let private pathComparison = StringComparison.Ordinal
@@ -327,28 +328,28 @@ module IncludeResolver =
             let rewritten = rewriteTypeName aliases selfPrefix selfTypeNames q
             Some rewritten
 
-    let rec private rewriteTypeRef (aliases: Map<string, string>) (selfPrefix: string option) (selfTypeNames: Set<string>) (tref: TypeRef) : TypeRef =
+    let rec private rewriteTypeRef rename (tref: TypeRef) : TypeRef =
         match tref with
         | TRRange _ -> tref
         | TRName name ->
-            TRName (rewriteTypeName aliases selfPrefix selfTypeNames name)
+            TRName (rename name)
         | TRVariable _ -> tref
         | TRApplied (name, arguments) ->
-            TRApplied (rewriteTypeName aliases selfPrefix selfTypeNames name, List.map (rewriteTypeRef aliases selfPrefix selfTypeNames) arguments)
+            TRApplied (rename name, List.map (rewriteTypeRef rename) arguments)
         | TRForall (parameters, result) ->
-            TRForall (parameters, Option.map (rewriteTypeRef aliases selfPrefix selfTypeNames) result)
+            TRForall (parameters, Option.map (rewriteTypeRef rename) result)
         | TRTuple ts ->
-            TRTuple (ts |> List.map (rewriteTypeRef aliases selfPrefix selfTypeNames))
+            TRTuple (ts |> List.map (rewriteTypeRef rename))
         | TRFun (a, b) ->
-            TRFun(rewriteTypeRef aliases selfPrefix selfTypeNames a, rewriteTypeRef aliases selfPrefix selfTypeNames b)
+            TRFun(rewriteTypeRef rename a, rewriteTypeRef rename b)
         | TRPostfix (inner, suffix) ->
-            TRPostfix(rewriteTypeRef aliases selfPrefix selfTypeNames inner, suffix)
+            TRPostfix(rewriteTypeRef rename inner, suffix)
         | TRMap (keyType, valueType) ->
-            TRMap(rewriteTypeRef aliases selfPrefix selfTypeNames keyType, rewriteTypeRef aliases selfPrefix selfTypeNames valueType)
+            TRMap(rewriteTypeRef rename keyType, rewriteTypeRef rename valueType)
         | TRRecord fields ->
-            TRRecord (fields |> List.map (fun (name, t) -> name, rewriteTypeRef aliases selfPrefix selfTypeNames t))
+            TRRecord (fields |> List.map (fun (name, t) -> name, rewriteTypeRef rename t))
         | TRStructuralRecord fields ->
-            TRStructuralRecord (fields |> List.map (fun (name, t) -> name, rewriteTypeRef aliases selfPrefix selfTypeNames t))
+            TRStructuralRecord (fields |> List.map (fun (name, t) -> name, rewriteTypeRef rename t))
 
     let private rewriteModuleScopedStatements (namespaces: Map<string, string * DotNetResolver>) (selfPrefix: string option) (aliases: Map<string, string>) (statements: Stmt list) : Stmt list =
         let rec unwrap = function
@@ -367,6 +368,13 @@ module IncludeResolver =
             statements
             |> List.choose (unwrap >> function | SType def -> Some def.Name | _ -> None)
             |> Set.ofList
+
+        let typeName span name =
+            match parseDotted name with
+            | [alias; name] when namespaces.ContainsKey alias ->
+                let ns, resolver = namespaces[alias]
+                resolver.TypeName ns name span
+            | _ -> rewriteTypeName aliases selfPrefix topLevelTypeNames name
 
         // A private case never participates in another file's unqualified
         // constructor lookup, even if both files declare the same case.
@@ -404,7 +412,7 @@ module IncludeResolver =
                     payload |> Option.map (rewritePattern rename),
                     span)
             | PTypeRef (tref, span) ->
-                PTypeRef(rewriteTypeRef aliases selfPrefix topLevelTypeNames tref, span)
+                PTypeRef(rewriteTypeRef (typeName span) tref, span)
 
         let rewriteValueName boundNames name =
             match privateCases.TryFind name with
@@ -424,16 +432,16 @@ module IncludeResolver =
                 EVar(rewriteValueName boundNames name, span)
             | EEvaluationType _ | EClosureSignature _ -> invalidOp "Includes resolve before type inference."
             | ETypeApply (target, arguments, span) ->
-                ETypeApply (rewriteExpr boundNames target, List.map (rewriteTypeRef aliases selfPrefix topLevelTypeNames) arguments, span)
+                ETypeApply (rewriteExpr boundNames target, List.map (rewriteTypeRef (typeName span)) arguments, span)
             | ENameOf (name, span) ->
                 ENameOf(rewriteValueName boundNames name, span)
             | ETypeOf (name, span) ->
-                ETypeOf(rewriteTypeName aliases selfPrefix topLevelTypeNames name, span)
+                ETypeOf(typeName span name, span)
             | EParen (inner, span) ->
                 EParen(rewriteApplied supplied boundNames inner, span)
             | ELambda (param, body, span) ->
                 let rewrittenParam =
-                    { param with Annotation = param.Annotation |> Option.map (rewriteTypeRef aliases selfPrefix topLevelTypeNames) }
+                    { param with Annotation = param.Annotation |> Option.map (rewriteTypeRef (typeName param.Span)) }
                 ELambda(rewrittenParam, rewriteExpr (Set.add param.Name boundNames) body, span)
             | EApply (fn, arg, span) ->
                 EApply(rewriteApplied (supplied + 1) boundNames fn, rewriteExpr boundNames arg, span)
@@ -453,7 +461,7 @@ module IncludeResolver =
                 EMatch(rewriteExpr boundNames scrutinee, rewrittenCases, span)
             | ELet (name, valueExpr, bodyExpr, isRec, returnAnnotation, arity, span) ->
                 let rewrittenReturnAnnotation =
-                    returnAnnotation |> Option.map (rewriteTypeRef aliases selfPrefix topLevelTypeNames)
+                    returnAnnotation |> Option.map (rewriteTypeRef (typeName span))
                 if isRec then
                     let boundWithName = Set.add name boundNames
                     ELet(name, rewriteExpr boundWithName valueExpr, rewriteExpr boundWithName bodyExpr, true, rewrittenReturnAnnotation, arity, span)
@@ -472,9 +480,9 @@ module IncludeResolver =
                         let rewrittenArgs =
                             args
                             |> List.map (fun p ->
-                                { p with Annotation = p.Annotation |> Option.map (rewriteTypeRef aliases selfPrefix topLevelTypeNames) })
+                                { p with Annotation = p.Annotation |> Option.map (rewriteTypeRef (typeName p.Span)) })
                         let rewrittenReturnAnnotation =
-                            returnAnnotation |> Option.map (rewriteTypeRef aliases selfPrefix topLevelTypeNames)
+                            returnAnnotation |> Option.map (rewriteTypeRef (typeName span))
                         let boundWithArgs = rewrittenArgs |> List.fold (fun s p -> Set.add p.Name s) recursiveBound
                         name, rewrittenArgs, rewrittenReturnAnnotation, rewriteExpr boundWithArgs valueExpr, bindingSpan)
                 ELetRecGroup(rewrittenBindings, rewriteExpr recursiveBound body, span)
@@ -505,9 +513,10 @@ module IncludeResolver =
                 match target with
                 | EFieldGet(EVar(root, _), typeName, _) when namespaces.ContainsKey root && not (boundNames.Contains root) ->
                     let ns, resolver = namespaces[root]
-                    EVar(resolver.Member ns typeName fieldName supplied span, span)
+                    resolver.Member ns typeName fieldName supplied span
                 | EVar(root, _) when namespaces.ContainsKey root && not (boundNames.Contains root) ->
-                    raise (ParseException { Message = $"Expected a static method after '{root}.{fieldName}'."; Span = span })
+                    let ns, resolver = namespaces[root]
+                    resolver.Member ns fieldName ".ctor" supplied span
                 | EVar(root, _) when aliases.ContainsKey root && not (boundNames.Contains root) ->
                     EVar(aliases[root] + "." + fieldName, span)
                 | EVar(root, _) when topLevelTypeNames.Contains root && not (boundNames.Contains root) ->
@@ -538,17 +547,17 @@ module IncludeResolver =
             | None -> name
 
         let rewriteParam (param: Param) =
-            { param with Annotation = param.Annotation |> Option.map (rewriteTypeRef aliases selfPrefix topLevelTypeNames) }
+            { param with Annotation = param.Annotation |> Option.map (rewriteTypeRef (typeName param.Span)) }
 
         let rewriteTypeDef (def: TypeDef) =
             { def with
                 Name = qualifySelfName def.Name
                 Fields =
                     def.Fields
-                    |> List.map (fun (name, t) -> name, rewriteTypeRef aliases selfPrefix topLevelTypeNames t)
+                    |> List.map (fun (name, t) -> name, rewriteTypeRef (typeName def.Span) t)
                 Cases =
                     def.Cases
-                    |> List.map (fun (name, payload) -> name, payload |> Option.map (rewriteTypeRef aliases selfPrefix topLevelTypeNames)) }
+                    |> List.map (fun (name, payload) -> name, payload |> Option.map (rewriteTypeRef (typeName def.Span))) }
 
         let localConstructors =
             statements |> List.collect (unwrap >> function
@@ -581,7 +590,7 @@ module IncludeResolver =
                 let rewrittenName = qualifySelfName name
                 let rewrittenArgs = args |> List.map rewriteParam
                 let rewrittenReturnAnnotation =
-                    returnAnnotation |> Option.map (rewriteTypeRef aliases selfPrefix topLevelTypeNames)
+                    returnAnnotation |> Option.map (rewriteTypeRef (typeName span))
                 let bound = rewrittenArgs |> List.fold (fun s p -> Set.add p.Name s) Set.empty
                 let bodyBound = if isRec then Set.add rewrittenName bound else bound
                 SLet(rewrittenName, rewrittenArgs, rewrittenReturnAnnotation, rewriteExpr bodyBound valueExpr, isRec, isExported, span)
@@ -596,12 +605,12 @@ module IncludeResolver =
                         let rewrittenName = qualifySelfName name
                         let rewrittenArgs = args |> List.map rewriteParam
                         let rewrittenReturnAnnotation =
-                            returnAnnotation |> Option.map (rewriteTypeRef aliases selfPrefix topLevelTypeNames)
+                            returnAnnotation |> Option.map (rewriteTypeRef (typeName span))
                         let bound = rewrittenArgs |> List.fold (fun s p -> Set.add p.Name s) names
                         rewrittenName, rewrittenArgs, rewrittenReturnAnnotation, rewriteExpr bound valueExpr, bindingSpan)
                 SLetRecGroup(rewrittenBindings, isExported, span)
             | SBackendImport(name, signature, import, span) ->
-                SBackendImport(qualifySelfName name, rewriteTypeRef aliases selfPrefix topLevelTypeNames signature, import, span)
+                SBackendImport(qualifySelfName name, rewriteTypeRef (typeName span) signature, import, span)
             | SExpr expr ->
                 SExpr (rewriteExpr Set.empty expr)
             | SImport _ | SDotNetImport _ -> failwith "Unexpected unresolved import directive"

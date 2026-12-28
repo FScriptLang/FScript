@@ -2,7 +2,7 @@
 
 Can a script use a BCL method without declaring a signature, building a provider
 assembly or losing static checking? Start with one script that has to work in
-the interpreter and compiled programs. The [implemented milestones](./specs/direct-dotnet-interop.md) cover static calls, checked numeric conversions, closed collections and nullability.
+the interpreter and compiled programs. The [implemented milestones](./specs/direct-dotnet-interop.md) cover static calls, checked numeric conversions, closed collections, nullability, constructors, instance methods and property reads and updates.
 The later experiments below remain proposals.
 
 ## First script
@@ -103,16 +103,12 @@ not counts to hard-code in tests.
 
 ## Further experiments, in order
 
-1. **Objects.** Try `Uri` and `DateTime` for constructors, instance methods and
-   properties. Preserve class identity and struct value semantics. Read getters
-   on demand. Define collisions with FScript extension methods. Defer resource
-   ownership, setters and mutable receivers.
-2. **Out parameters.** Try `import dotnet::System as Bcl` with
+1. **Out parameters.** Try `import dotnet::System as Bcl` with
    `let (ok, value) = Bcl.Int32.TryParse "42"`. Omit pure out parameters from
    inputs and return the method result followed by outputs in declaration
    order. Test success, failure and competing overloads. Decide the shape for
    void methods separately. Keep `ref` and pointer parameters unsupported.
-3. **Coverage review.** Count usable, ambiguous and unsupported calls in a
+2. **Coverage review.** Count usable, ambiguous and unsupported calls in a
    representative set of file, text, math, date and URI scripts. Report why
    each failed. Use the results to prioritize generics, delegates and tasks.
    Keep NuGet discovery, arbitrary assemblies and FFI changes outside this trial.

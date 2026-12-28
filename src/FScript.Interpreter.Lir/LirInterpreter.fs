@@ -25,6 +25,7 @@ type LirValue =
     | VExternal of string * int * LirValue list
     | VTypeToken of Type
     | VRuntimeContext
+    | VNative of HostTypeDescriptor * obj
     | VTargetImport of string * string * int * LirValue list
     | VClosure of Lir.SymbolId * string * Lir.Expression * Map<Lir.SymbolId, LirValue> ref
 
@@ -62,6 +63,7 @@ module LirInterpreter =
 
     let rec private equal left right =
         match left, right with
+        | VNative _, VNative _ -> invalidOp "CLR objects do not support structural equality."
         | VUnit, VUnit -> true
         | VBounded(r,a), VBounded(s,b) -> r = s && a = b
         | VInt a, VInt b -> a = b
@@ -102,6 +104,7 @@ module LirInterpreter =
         | VExternal _ -> "<external>"
         | VTypeToken value -> $"<type {Types.typeToString value}>"
         | VRuntimeContext -> "<runtime-context>"
+        | VNative(d,_) -> $"<{Types.displayName d.Name}>"
         | VTargetImport _ -> "<target-import>"
 
     let private fail code span message =
@@ -529,7 +532,9 @@ module LirInterpreter =
                     | (Lir.FloatDivide | Lir.NumericDivide), VFloat a, VFloat b -> Ok(VFloat(a / b))
                     | Lir.IntRemainder, VInt _, VInt 0L -> fail "FSI3005" expression.Span "Division by zero."
                     | Lir.IntRemainder, VInt a, VInt b -> Ok(VInt(a % b))
-                    | Lir.StructuralEqual, a, b -> Ok(VBool(equal a b))
+                    | Lir.StructuralEqual, a, b ->
+                        try Ok(VBool(equal a b))
+                        with :? System.InvalidOperationException as ex -> fail "FSI3022" expression.Span ex.Message
                     | Lir.NumericLessThan, VInt a, VInt b -> Ok(VBool(a < b))
                     | Lir.NumericLessThan, VFloat a, VFloat b -> Ok(VBool(a < b))
                     | Lir.NumericGreaterThan, VInt a, VInt b -> Ok(VBool(a > b))
@@ -954,13 +959,14 @@ module LirInterpreter =
 
     /// Executable IR is data, never authority to load an arbitrary CLR method.
     /// The caller supplies the same trusted descriptors used during inference.
-    let executeWithDotNetImports context permissions (bindings: (ExternalFunction * System.Reflection.MethodInfo) list) (program: Lir.Program) =
+    let executeWithDotNetImports context permissions (bindings: (ExternalFunction * System.Reflection.MethodBase) list) (program: Lir.Program) =
         let rec toScript = function
             | VUnit -> Value.VUnit
             | VInt n -> Value.VInt n
             | VBool b -> Value.VBool b
             | VFloat x -> Value.VFloat x
             | VString s -> Value.VString s
+            | VNative(d,v) -> Value.VHostManaged { Descriptor = d; Fields = Map.empty; Payload = v }
             | VOption v -> Value.VOption(Option.map toScript v)
             | VList values -> Value.VList(List.map toScript values)
             | _ -> invalidArg "value" "Unsupported .NET argument."
@@ -970,9 +976,11 @@ module LirInterpreter =
             | Value.VBool b -> VBool b
             | Value.VFloat x -> VFloat x
             | Value.VString s -> VString s
+            | Value.VHostManaged v -> VNative(v.Descriptor,v.Payload)
             | Value.VOption v -> VOption(Option.map fromScript v)
             | Value.VList values -> VList(List.map fromScript values)
             | _ -> invalidArg "value" "Unsupported .NET result."
+        let definitions = program.Types |> List.map (fun t -> t.Name,t.Definition) |> Map.ofList
         let supplied = bindings |> List.map (fun (fn, method) -> fn.Name, (fn, method)) |> Map.ofList
         let externals = ResizeArray<HostExternal>()
         let bind (declaration: Lir.Declaration) =
@@ -984,7 +992,7 @@ module LirInterpreter =
                     if permissions &&& HostPermissions.Native <> HostPermissions.Native then Error "Direct .NET imports require Native permission."
                     else
                         try
-                            let result = Eval.invokeValueWithPermissionsAndExitCode permissions Map.empty (Value.VExternal(fn, [])) (List.map toScript arguments)
+                            let result = Eval.invokeValueWithPermissionsAndExitCode permissions definitions (Value.VExternal(fn, [])) (List.map toScript arguments)
                             Ok(fromScript result.Value)
                         with
                         | EvalException error -> Error error.Message

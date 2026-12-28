@@ -45,6 +45,7 @@ lines |> List.map Bcl.String.IsNullOrEmpty""")
     [<TestCase("Bcl.Math.Abs", "Ambiguous")>]
     [<TestCase("Bcl.Int32.TryParse \"42\"", "signature")>]
     [<TestCase("Bcl.Unknown.Method()", "type")>]
+    [<TestCase("let missing (x: Bcl.Unknown) = x", "type")>]
     [<TestCase("Bcl.Environment.Missing()", "static method")>]
     [<TestCase("Bcl.Math.Abs true", "overload")>]
     member _.``Unsupported calls report the use site`` (body: string, reason: string) =
@@ -154,3 +155,65 @@ let text = Bcl.String.Join None [Some "a"; None; Some "b"]
         Assert.That(convert infinity, Is.EqualTo(Single.PositiveInfinity))
         Assert.That(Single.IsNaN(convert nan), Is.True)
         Assert.Throws<OverflowException>(Action(fun () -> convert Double.MaxValue |> ignore)) |> ignore
+
+    [<Test>]
+    member _.``Class updates preserve aliases and evaluate receiver and assignments in order`` () =
+        let result = run (prelude + """let builder = Bcl.UriBuilder "https://example.com"
+let before = builder.Port
+let get () = { builder with Port = builder.Port + 1 }
+let updated =
+    { get() with
+        Path = "/hello"
+        Query = builder.Path }
+let ignored = { updated with Host = "changed.com" }
+(before, builder.Port, builder.Query, updated.Uri.Host)""")
+        Assert.That(result, Is.EqualTo("""(443, 444, "?/hello", "changed.com")"""))
+
+    [<Test>]
+    member _.``Struct updates copy and ordinary records keep their semantics`` () =
+        Assert.That(run (prelude + "Bcl.DateTime().Year"), Is.EqualTo("1"))
+        let result = run """import dotnet::System.Drawing as Drawing
+type Position = { X: int; Y: int }
+let original = Drawing.Point 1 2
+let moved = { original with X = 10; Y = original.X }
+let record = { X = 3; Y = original.Y }
+let copy = { record with X = 9 }
+(original.X, original.Y, moved.X, moved.Y, record.X, copy.X)"""
+        Assert.That(result, Is.EqualTo("(1, 2, 10, 1, 3, 9)"))
+
+    [<Test>]
+    member _.``Extension lookup precedes native properties and opaque formatting never invokes ToString`` () =
+        let result = run (prelude + """let Host (this uri: Bcl.Uri) = "extension"
+let page: Bcl.Uri = Bcl.Uri "https://example.com/"
+(page.Host(), page)""")
+        Assert.That(result, Is.EqualTo("""("extension", <System.Uri>)"""))
+
+    [<Test>]
+    member _.``Native objects flow through callbacks and partial methods capture once`` () =
+        let result = run (prelude + """let builder = Bcl.UriBuilder "https://example.com"
+let make () =
+    let ignored = { builder with Port = builder.Port + 1 }
+    Bcl.DateTime 2026 12 25
+let add = (make()).AddDays
+let captured = builder.Port
+let days = [1.0; 2.0] |> List.map add
+let numbers = days |> List.map (fun d -> d.Day)
+(captured, builder.Port, numbers)""")
+        Assert.That(result, Is.EqualTo("(444, 444, [26;27])"))
+
+    [<TestCase("let u = Bcl.Uri \"https://example.com\"\n{ u with Host = \"other\" }", "writable")>]
+    [<TestCase("let u = Bcl.Uri \"https://example.com\"\nu.get_Host()", "instance")>]
+    [<TestCase("let u = Bcl.UriBuilder()\nu.set_Port 3", "instance")>]
+    [<TestCase("let u = Bcl.UriBuilder()\nu = u", "equality")>]
+    [<TestCase("let u = Bcl.UriBuilder()\nu.DoesNotExist", "instance")>]
+    [<TestCase("import dotnet::System.IO as IO\nIO.MemoryStream()", "constructor")>]
+    [<TestCase("import dotnet::System.Drawing as Drawing\nlet p = Drawing.Point 1 2\np.Offset 1 2", "signature")>]
+    member _.``Unsupported native object operations are diagnosed before execution`` (body: string, reason: string) =
+        let error = Assert.Throws<TypeException>(Action(fun () -> run (prelude + body) |> ignore)) |> nonNull
+        Assert.That(error.Message, Does.Contain(reason))
+
+    [<Test>]
+    member _.``Constructor and property exceptions are reported at the call`` () =
+        for body in ["Bcl.DateTime 2026 2 30"; "{ Bcl.UriBuilder() with Port = 100000 }"] do
+            let error = Assert.Throws<EvalException>(Action(fun () -> run (prelude + body) |> ignore)) |> nonNull
+            Assert.That(error.Message, Does.Contain("System."))

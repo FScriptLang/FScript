@@ -93,7 +93,8 @@ Expressions, literal patterns and range endpoints accept decimal digits or a `$`
     Age = 1 }
   ```
   - field access `p.Name`
-  - copy-update `{ p with Age = 2 }`
+  - copy-update `{ p with Age = 2 }`. The first update can start on the next line after `with`. Keep the closing brace with the final field.
+  - [Direct .NET property updates](direct-dotnet-interop.md#updating-properties-with-with) use the same syntax. Class aliases observe the writes and structs are copied.
 - Maps:
   - empty `{}`
   - literal `{ ["a"] = 1; ["b"] = 2 }`

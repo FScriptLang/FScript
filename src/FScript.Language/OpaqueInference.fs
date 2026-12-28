@@ -92,6 +92,7 @@ module internal OpaqueInference =
           OpaqueEffects: Map<string,OpaqueEffect>
           Members: Map<Type * string, ExtensionMember>
           Rewrites: System.Collections.Generic.Dictionary<Expr, Expr>
+          MemberProbe: (Type -> Expr -> Scheme option) option
           UnitCall: Expr option
           Frames: ResizeArray<ResizeArray<OpaqueEffect>> }
         member env.ContainsKey name = env.Schemes.ContainsKey name

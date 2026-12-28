@@ -216,6 +216,7 @@ module Eval =
             xs |> List.map valueToInterpolationString |> String.concat ";" |> sprintf "[%s]"
         | VTuple xs ->
             xs |> List.map valueToInterpolationString |> String.concat ", " |> sprintf "(%s)"
+        | VHostManaged host when Types.isDotNetName host.Descriptor.Name -> $"<{Types.displayName host.Descriptor.Name}>"
         | VRecord fields
         | VHostManaged { Fields = fields } ->
             fields
@@ -258,6 +259,8 @@ module Eval =
             xs.Length = ys.Length && List.forall2 valuesEqual xs ys
         | VTuple xs, VTuple ys ->
             xs.Length = ys.Length && List.forall2 valuesEqual xs ys
+        | VHostManaged host, _ | _, VHostManaged host when Types.isDotNetName host.Descriptor.Name ->
+            raise (EvalException { Message = "CLR objects do not support structural equality."; Span = unknownSpan })
         | VHostManaged left, VHostManaged right when not (left.Descriptor.TypeParameters.IsEmpty && right.Descriptor.TypeParameters.IsEmpty) ->
             left.Descriptor.Name = right.Descriptor.Name && obj.ReferenceEquals(left.Payload, right.Payload)
         | VHostManaged value, _ | _, VHostManaged value when not value.Descriptor.TypeParameters.IsEmpty -> false
@@ -566,7 +569,9 @@ module Eval =
                 | "<=" -> VBool(x <= y)
                 | _ -> VBool(x >= y)
             | _ -> raise (EvalException { Message = "Numeric operands required"; Span = span })
-        | "=" -> VBool (valuesEqual av bv)
+        | "=" ->
+            try VBool (valuesEqual av bv)
+            with EvalException error -> raise (EvalException { error with Span = span })
         | "&&" | "||" ->
             match av, bv with
             | VBool x, VBool y ->

@@ -30,6 +30,7 @@ module Pretty =
             xs |> List.map valueToString |> String.concat ";" |> sprintf "[%s]"
         | VTuple xs ->
             xs |> List.map valueToString |> String.concat ", " |> sprintf "(%s)"
+        | VHostManaged host when Types.isDotNetName host.Descriptor.Name -> $"<{Types.displayName host.Descriptor.Name}>"
         | VRecord fields
         | VHostManaged { Fields = fields } ->
             fields

@@ -1,7 +1,7 @@
 # Direct .NET imports (experimental)
 
-Trusted scripts can use public static methods from selected .NET framework
-assemblies without a provider project. Run the [sample](../../samples/dotnet/main.fss)
+Trusted scripts can call constructors and methods and access properties from
+selected .NET framework assemblies without a provider project. Run the [sample](../../samples/dotnet/main.fss)
 from the repository root with `fscript --permissions Native samples/dotnet/main.fss`.
 
 ```fsharp
@@ -33,11 +33,89 @@ argument per parameter for multiple parameters. A tuple counts as one argument.
 A method with a determined signature can be passed as a function, for example
 `paths |> List.map IO.File.ReadAllText`.
 
+## Constructors, methods and properties
+
+Use the namespace alias and type name as a constructor. Supply each argument
+separately. Use `()` for a parameterless constructor or the default value of
+a struct. Type annotations use the same qualified name.
+
+```fsharp
+import dotnet::System as Bcl
+
+let describe (uri: Bcl.Uri) = (uri.Host, uri.AbsolutePath)
+let root = Bcl.Uri "https://example.com/"
+let page = Bcl.Uri "https://example.com/manual"
+let relative = root.MakeRelativeUri page
+
+let christmas = Bcl.DateTime 2026 12 25
+let add = christmas.AddDays
+let days = [1.0; 2.0] |> List.map add
+let today = Bcl.DateTime.UtcNow.Date
+
+(describe page, relative.ToString(), days |> List.map (fun d -> d.Day))
+```
+
+This returns `(("example.com", "/manual"), "manual", [26;27])`. A partial
+application such as `christmas.AddDays` captures the receiver once. An
+instance method with no arguments takes `()`. A property such as `uri.Host`
+or `Bcl.DateTime.UtcNow` is read each time the expression executes. Reading a
+property can throw or have other effects. No accessor functions are exposed.
+
+Imported types are nominal. Aliases for the same CLR type can be used
+interchangeably. A record with matching fields cannot stand in for a CLR
+object. A visible FScript extension on a known receiver takes precedence
+over a CLR member of the same name. Annotate the receiver if its type cannot
+be inferred. Existing record and extension lookup rules still apply to
+ordinary FScript values.
+
+Objects print as opaque type names such as `<System.Uri>`. Use an explicit
+method or property to obtain text. Compare properties or call a supported
+typed `Equals` overload. Structural equality and ordering of imported
+objects are unsupported.
+
+### Updating properties with `with`
+
+```fsharp
+import dotnet::System as Bcl
+import dotnet::System.Drawing as Drawing
+
+let builder = Bcl.UriBuilder "https://example.com"
+let changed =
+    { builder with
+        Port = 8080
+        Path = "/manual" }
+
+let point = Drawing.Point 1 2
+let moved = { point with X = 10 }
+
+(builder.Port, changed.Uri.AbsoluteUri, point.X, moved.X)
+```
+
+The result is `(8080, "https://example.com:8080/manual", 1, 10)`.
+
+| Receiver | What an update does |
+| --- | --- |
+| FScript record | Returns a new record with the requested fields replaced |
+| CLR class | Sets properties on the same instance and returns it. Every alias sees the changes |
+| CLR struct | Sets properties on a copy and returns the copy. The original retains its value |
+
+The receiver expression runs once. Each value expression runs immediately
+before its property assignment, in source order. Later expressions can observe
+earlier writes through a class alias. If an assignment fails, earlier effects
+remain. A struct copy is shallow. References it contains can still be shared.
+Bindings remain immutable. Ordinary instance methods on classes can also
+mutate state. Sharing an object across tasks provides no synchronization.
+
+Only public, writable, non-indexed instance properties can be updated.
+Read-only, init-only and static assignments are rejected. Methods on structs
+must carry readonly metadata on the struct or method. A getter on a struct
+operates on a copy. Constructors, property accesses and method calls are
+effectful even when their results are discarded.
+
 ## Supported signatures
 
-The resolver looks up public non-generic static methods declared on a visible
-type in a System namespace. The framework set covers assemblies containing
-Object, Console, Uri, File, Regex, SHA256, Process, IPAddress, JsonDocument and
+The resolver looks up public members on visible types in System namespaces. The framework set covers assemblies containing
+Object, Console, Uri, File, Regex, SHA256, Process, IPAddress, JsonDocument, Point and
 Enumerable. Only eligible signatures are usable. The namespace alone grants no
 access to third-party assemblies.
 
@@ -49,6 +127,7 @@ access to third-party assemblies.
 | String | string |
 | Nullable value or annotated nullable reference | option of the projected type |
 | `T[]`, `List<T>`, `IList<T>`, `IReadOnlyList<T>`, `ICollection<T>`, `IReadOnlyCollection<T>`, `IEnumerable<T>` | list of the projected element type |
+| Supported class or struct | Opaque nominal type |
 | Void result | unit |
 
 ```fsharp
@@ -81,7 +160,8 @@ Each collection argument gets a fresh copy. Mutations remain local to .NET.
 Results are eagerly copied into immutable lists. A lazy sequence runs once,
 including its effects, and its enumerator is disposed even if conversion fails.
 Only use finite results that fit in memory. An unbounded enumerable can exhaust
-memory. Collections must contain supported scalars or nullable scalars. Arrays
+memory. Collections can contain supported scalars, objects or their nullable forms.
+Snapshots copy the container and preserve the identity of class elements. Arrays
 must be one-dimensional and zero-based.
 
 ### Nullability
@@ -116,8 +196,12 @@ fail before evaluation. For example, `Bcl.Math.BigMul 1 2` cannot distinguish
 Int32 from UInt32.
 
 Parameter arrays require an explicit list. Optional arguments require explicit
-values. Properties, constructors, instance members, by-reference parameters,
-generic methods, nested collections, dictionaries, callbacks, tasks and NuGet
+values. Object projection covers public, concrete, non-nested, non-generic
+classes and structs from the framework set. The scalar and collection rules
+above take precedence. Disposable and async-disposable objects, delegates,
+arbitrary enumerable types, enums, byref-like types and additional numeric
+types are excluded. Fields, indexers, by-reference parameters, generic
+methods, nested collections, dictionaries, callbacks, tasks and NuGet
 discovery are outside this milestone.
 
 ## Trust and targets

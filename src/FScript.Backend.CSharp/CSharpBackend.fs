@@ -570,6 +570,7 @@ module CSharpBackend =
                 let item = fresh "element"
                 let converted = directResult message (directElement native) t item
                 $"{guarded}.Select({item} => {converted}).ToArray()"
+            | TNamed _ when not native.IsValueType -> guarded
             | TString -> guarded
             | TInt -> $"checked((long)({code}))"
             | TFloat -> $"((double)({code}))"
@@ -734,7 +735,7 @@ module CSharpBackend =
                 let rec arguments = function TFun(a,b) -> a :: arguments b | _ -> []
                 let argumentTypes = arguments signature |> List.take (externalArity (Lir.TargetImport(path,memberName)) signature)
                 let receiverCount = if link.IsStatic || link.IsConstructor then 0 else 1
-                if argumentTypes.Length <> parameterTypes.Length + receiverCount && not (parameterTypes.Length = 0 && argumentTypes = [TUnit]) then
+                if argumentTypes.Length <> parameterTypes.Length + receiverCount && not (parameterTypes.Length = 0 && List.skip receiverCount argumentTypes = [TUnit]) then
                     fail "FSC6006" $"CLR binding '{memberName}' does not match the FScript arity." (Some span)
                 curryApplied (externalArity (Lir.TargetImport(path,memberName)) signature) supplied signature [] (fun args result ->
                     let inputs = if parameterTypes.Length = 0 then [] else args |> List.skip receiverCount
@@ -749,7 +750,21 @@ module CSharpBackend =
                         if link.DirectImport then directArgument t native value
                         elif native.ContainsGenericParameters then value else toClr t native value) semanticInputs (Array.toList parameterTypes) inputs
                     let converted = (if link.SchedulesWorker then converted @ ["FsTasks.SpawnWorker"] else converted) |> String.concat comma
-                    let call = if link.IsConstructor then $"new {typeName declaring}({converted})" elif link.IsStatic then $"{typeName declaring}.@{memberName}{genericSuffix}({converted})" else $"({args.[0]}).@{memberName}({converted})"
+                    let setter = link.DirectImport && method.IsSpecialName && memberName.StartsWith("set_",StringComparison.Ordinal)
+                    let call =
+                        if link.IsConstructor then $"new {typeName declaring}({converted})"
+                        elif setter then
+                            let receiver = fresh "updated"
+                            let field = memberName.Substring(4)
+                            wrap (csType result) $"var {receiver} = {args.Head}; {receiver}.@{field} = {converted}; return {receiver};"
+                        else
+                            let target =
+                                if link.IsStatic then typeName declaring
+                                elif link.DirectImport && declaring.IsValueType then $"(({typeName declaring})({args.Head}))"
+                                else $"({args.Head})"
+                            if link.DirectImport && method.IsSpecialName && memberName.StartsWith("get_",StringComparison.Ordinal) then
+                                $"{target}.@{memberName.Substring(4)}"
+                            else $"{target}.@{memberName}{genericSuffix}({converted})"
                     let call =
                         if assemblyMode && link.Inline then
                             let name=ClrBindings.inlineMarkerName path
@@ -763,7 +778,10 @@ module CSharpBackend =
                             let receiver=if receiverCount=1 then args.[0]+(if converted="" then "" else comma) else ""
                             name+"("+receiver+converted+")"
                         else call
-                    if link.DirectImport then
+                    if link.DirectImport && declaring = typeof<Activator> && link.GenericArity = 1 && memberName = "CreateInstance" then
+                        $"new {csType result}()"
+                    elif setter then call
+                    elif link.DirectImport then
                         let message = quote $".NET method '{declaring.FullName}.{memberName}' returned an unexpected null."
                         directResult message returnType result call
                     elif returnType.ContainsGenericParameters then call else fromClr returnType result call)
@@ -1283,6 +1301,8 @@ module CSharpBackend =
                     | TTuple items ->
                         items |> List.mapi (fun i t -> $"{eqName t}(a.Item{i},b.Item{i})") |> joinChecks,
                         "\"(\" + " + (items |> List.mapi (fun i t -> $"{fmtName t}(value.Item{i})") |> String.concat " + \", \" + ") + " + \")\""
+                    | THostManaged(name,_) when Types.isDotNetName name ->
+                        "throw new InvalidOperationException(\"CLR objects do not support structural equality.\")", quote $"<{Types.displayName name}>"
                     | TRecord fields | THostManaged(_,fields) ->
                         let checks = fields |> Map.toList |> List.map (fun (field,ft) -> $"{eqName ft}({readField t field aCode},{readField t field bCode})") |> joinChecks
                         let parts = fields |> RecordField.visible |> Map.toList |> List.map (fun (field,ft) -> quote (field+" = ") + " + " + fmtName ft + "(" + readField t field "value" + ")")

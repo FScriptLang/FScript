@@ -28,6 +28,7 @@ module internal Harness =
         | LirValue.VMap entries -> "map { " + (entries |> List.map (fun (key, value) -> formatLirValue key + " => " + formatLirValue value) |> String.concat "; ") + " }"
         | LirValue.VTypeToken value -> "<type " + Types.typeToString value + ">"
         | LirValue.VClosure _ | LirValue.VConvert _ | LirValue.VIntrinsic _ | LirValue.VExternal _ | LirValue.VTargetImport _ -> "<function>"
+        | LirValue.VNative(d,_) -> $"<{Types.displayName d.Name}>"
         | LirValue.VRuntimeContext -> "<runtime-context>"
     let formatLir value = formatLirValue value
 

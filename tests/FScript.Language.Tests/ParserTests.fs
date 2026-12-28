@@ -875,3 +875,9 @@ dotnet :: [2]""" with
     [<TestCase("import dotnet:: as Bcl")>]
     member _.``Dotnet imports require namespace and alias`` source =
         (fun () -> Helpers.parse source |> ignore) |> should throw typeof<ParseException>
+
+    [<Test>]
+    member _.``With updates can start fields on the next line after a constructor call`` () =
+        match Helpers.parse "{ Bcl.UriBuilder() with\n    Port = 8080\n    Path = \"/docs\" }" with
+        | [ SExpr(ERecordUpdate(EApply(_,EUnit _,_),[("Port",_);("Path",_)],_)) ] -> ()
+        | _ -> Assert.Fail("Expected a constructor followed by ordered updates")

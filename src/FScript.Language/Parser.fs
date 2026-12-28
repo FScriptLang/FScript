@@ -969,6 +969,7 @@ module Parser =
                                 stream.Restore(mark)
                                 None
                             else
+                                consumeLayoutSeparators() |> ignore
                                 let updates = ResizeArray<string * Expr>()
                                 let parseUpdateField () =
                                     let nameTok = stream.ExpectIdent("Expected field name in structural record update")
@@ -1082,6 +1083,7 @@ module Parser =
                                 stream.Restore(mark)
                                 None
                             else
+                                consumeLayoutSeparators() |> ignore
                                 let updates = ResizeArray<string * Expr>()
                                 let parseUpdateField () =
                                     let nameTok = stream.ExpectIdent("Expected field name in record update")
