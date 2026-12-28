@@ -437,7 +437,10 @@ let added = Generic.CollectionExtensions.TryAdd byLength 5 "green"
 (Map.keys byLength, word, added, Map.count byLength)  // ([3;4], "blue", true, 2)
 ```
 
-Every map argument becomes a fresh CLR dictionary. Here `TryAdd` succeeds
+Map arguments are passed as fresh CLR dictionaries. Compiled code can
+serve `CollectionExtensions.GetValueOrDefault` directly from the map
+when values need no option conversion. This optimization does not expose
+the backing dictionary to user code. Here `TryAdd` succeeds
 on that copy and the original map still has two entries. Use `Map.add` to
 keep an updated map. A missing reference value from
 `CollectionExtensions.Remove` is returned as `(false, None)`. For an integer

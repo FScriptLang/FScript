@@ -4,6 +4,7 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Speed up compiled map lookups and .NET dictionary reads while preserving immutable updates and deterministic key order.
 - Import `System.Net.Http` to create HTTP messages and send synchronous requests from trusted scripts.
 - Read concrete .NET collections such as regex matches as lists and exchange immutable maps with .NET dictionaries.
 - Fix compilation of scripts with multiple top-level `use` bindings.

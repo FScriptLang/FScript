@@ -19,6 +19,24 @@ type DotNetImportTests() =
         prepared, IrArtifact.deserialize (IrArtifact.serialize program) |> unwrap
 
     [<Test>]
+    member _.``Dictionary lookups share storage only for compatible reads and writes stay isolated`` () =
+        let _,program = prepare """import dotnet::System.Collections.Generic as G
+let m = { [2] = "two"; [1] = "one" }
+let initial = G.CollectionExtensions.GetValueOrDefault m 1
+let missing = G.CollectionExtensions.GetValueOrDefault m 3
+let fallback = G.CollectionExtensions.GetValueOrDefault m 3 "absent"
+let added = G.CollectionExtensions.TryAdd m 3 "three"
+let (removed, item) = G.CollectionExtensions.Remove m 1
+let opts = { [1] = Some 42; [2] = None }
+let opt = G.CollectionExtensions.GetValueOrDefault opts 1
+(initial, missing, fallback, added, removed, item, m[1], m[3], Map.count m, opt)"""
+        let expected = """(Some "one", None, "absent", true, true, Some "one", Some "one", None, 2, Some 42)"""
+        Assert.That(Harness.execute program, Is.EqualTo(expected))
+        let target = (Harness.csharpAssembly [] program).GetType("Generated.Program") |> nonNull
+        let result = (target.GetMethod("Run") |> nonNull).Invoke(null,[||])
+        Assert.That((target.GetMethod("FormatResult") |> nonNull).Invoke(null,[|result|]), Is.EqualTo(expected))
+
+    [<Test>]
     member _.``Multiple HTTP resources and collection snapshots agree after serialization and compilation`` () =
         let prepared,program = prepare """import dotnet::System as Bcl
 import dotnet::System.Collections.Generic as Generic

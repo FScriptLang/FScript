@@ -402,13 +402,13 @@ module CSharpBackend =
                     | _ ->
                         if clrEquality key then $"FsPure.DistinctKeys({a.[1]}, {a.[0]})"
                         else $"{groups}.Select(group => group.Items[0]).ToArray()")
-            | "Map.keys", _ -> build (fun a r -> $"{a.[0]}.Entries.Select(entry => entry.Key).ToArray()")
-            | "Map.values", _ -> build (fun a r -> $"{a.[0]}.Entries.Select(entry => entry.Value).ToArray()")
-            | "Map.toList", _ -> build (fun a r -> match r with TList pair -> $"{a.[0]}.Entries.Select(entry => new {csType pair}(entry.Key,entry.Value)).ToArray()" | _ -> invalidOp "Expected list.")
-            | "Map.exists", _ -> build (fun a r -> $"{a.[1]}.Entries.Any(entry => {a.[0]}(entry.Key)(entry.Value))")
-            | "Map.forall", _ -> build (fun a r -> $"{a.[1]}.Entries.All(entry => {a.[0]}(entry.Key)(entry.Value))")
+            | "Map.keys", _ -> build (fun a r -> $"{a.[0]}.OrderedEntries.Select(entry => entry.Key).ToArray()")
+            | "Map.values", _ -> build (fun a r -> $"{a.[0]}.OrderedEntries.Select(entry => entry.Value).ToArray()")
+            | "Map.toList", _ -> build (fun a r -> match r with TList pair -> $"{a.[0]}.OrderedEntries.Select(entry => new {csType pair}(entry.Key,entry.Value)).ToArray()" | _ -> invalidOp "Expected list.")
+            | "Map.exists", _ -> build (fun a r -> $"{a.[1]}.OrderedEntries.Any(entry => {a.[0]}(entry.Key)(entry.Value))")
+            | "Map.forall", _ -> build (fun a r -> $"{a.[1]}.OrderedEntries.All(entry => {a.[0]}(entry.Key)(entry.Value))")
             | "Map.update", _ -> build (fun a r -> $"FsPure.Update({a.[0]}, {a.[1]}, {a.[2]})")
-            | "Map.mergeWith", _ -> build (fun a r -> $"FsPure.Merge({a.[0]}, {a.[1]}, {a.[2]})")
+            | "Map.mergeWith", _ -> build (fun a r -> $"{csType r}.Merge({a.[0]}, {a.[1]}, {a.[2]})")
             | "Option.bind", _ -> build (fun a r -> $"({a.[1]}.HasValue ? {a.[0]}({a.[1]}.Value) : default({csType r}))")
             | "Option.flatten", _ -> build (fun a r -> $"({a.[0]}.HasValue ? {a.[0]}.Value : default({csType r}))")
             | "Option.filter", _ -> build (fun a r -> $"({a.[1]}.HasValue && {a.[0]}({a.[1]}.Value) ? {a.[1]} : default({csType r}))")
@@ -492,8 +492,8 @@ module CSharpBackend =
             | "Option.isSome", _ -> build (fun a _ -> $"{a.[0]}.HasValue")
             | "Option.map", _ -> build (fun a r -> $"({a.[1]}.HasValue ? {csType r}.Some({a.[0]}({a.[1]}.Value)) : default)")
             | "Map.tryGet", _ -> build (fun a _ -> $"{a.[1]}.Find({a.[0]})")
-            | "Map.containsKey", _ -> build (fun a _ -> $"{a.[1]}.Find({a.[0]}).HasValue")
-            | "Map.count", _ -> build (fun a _ -> $"{a.[0]}.Entries.LongLength")
+            | "Map.containsKey", _ -> build (fun a _ -> $"{a.[1]}.ContainsKey({a.[0]})")
+            | "Map.count", _ -> build (fun a _ -> $"{a.[0]}.Count")
             | "Map.add", _ -> build (fun a _ -> $"{a.[2]}.Add({a.[0]}, {a.[1]})")
             | "Map.remove", _ -> build (fun a _ -> $"{a.[1]}.Remove({a.[0]})")
             | "Map.ofList", _ -> build (fun a r ->
@@ -502,9 +502,9 @@ module CSharpBackend =
                 $"FsRuntime.MapOfArray<{csType key},{csType value}>({a.[0]}.Select(pair => (pair.Item0,pair.Item1)).ToArray())")
             | "Map.fold", _ -> build (fun a _ -> $"FsRuntime.MapFold({a.[0]}, {a.[1]}, {a.[2]})")
             | "Map.iter", _ -> build (fun a _ -> $"FsRuntime.MapIter({a.[0]}, {a.[1]})")
-            | "Map.filter", _ -> build (fun a r -> $"new {csType r}({a.[1]}.Entries.Where(e => {a.[0]}(e.Key)(e.Value)).ToArray())")
-            | "Map.map", _ -> build (fun a r -> $"new {csType r}({a.[1]}.Entries.Select(e => new {csType r}.Entry(e.Key, {a.[0]}(e.Value))).ToArray())")
-            | "Map.choose", _ -> build (fun a r -> $"new {csType r}({a.[1]}.Entries.Select(e => (e.Key, Value: {a.[0]}(e.Key)(e.Value))).Where(e => e.Value.HasValue).Select(e => new {csType r}.Entry(e.Key,e.Value.Value)).ToArray())")
+            | "Map.filter", _ -> build (fun a r -> $"new {csType r}({a.[1]}.OrderedEntries.Where(e => {a.[0]}(e.Key)(e.Value)).ToArray())")
+            | "Map.map", _ -> build (fun a r -> $"new {csType r}({a.[1]}.OrderedEntries.Select(e => new {csType r}.Entry(e.Key, {a.[0]}(e.Value))).ToArray())")
+            | "Map.choose", _ -> build (fun a r -> $"new {csType r}({a.[1]}.OrderedEntries.Select(e => (e.Key, Value: {a.[0]}(e.Key)(e.Value))).Where(e => e.Value.HasValue).Select(e => new {csType r}.Entry(e.Key,e.Value.Value)).ToArray())")
             | "Env.setExitCode", _ -> build (fun a _ -> $"SetExitCode({a.[0]})")
             | "Console.writeLine", _ -> build (fun a _ -> $"FsRuntime.WriteLine({a.[0]})")
             | "Console.readLine", _ -> build (fun a _ -> $"FsRuntime.ReadLine({a.[0]})")
@@ -556,7 +556,7 @@ module CSharpBackend =
                 let entry = fresh "entry"
                 let key = directArgument k native.GenericTypeArguments[0] (entry + ".Key")
                 let value = directArgument v native.GenericTypeArguments[1] (entry + ".Value")
-                $"(({target})({code}).Entries.ToDictionary({entry} => {key}, {entry} => {value}))"
+                $"(({target})({code}).OrderedEntries.ToDictionary({entry} => {key}, {entry} => {value}))"
             | TList t ->
                 let item = fresh "element"
                 let converted = directArgument t (directElement native) item
@@ -589,7 +589,7 @@ module CSharpBackend =
                             | _ -> directResult message element v (entry + ".Value")
                         guarded, directResult message native.GenericTypeArguments[0] k (entry + ".Key"), value
                 let target = csType semantic
-                $"{target}.Snapshot({source}.Select({entry} => new {target}.Entry({key}, {value})))"
+                $"{target}.Snapshot({source}, {entry} => new {target}.Entry({key}, {value}))"
             | TList t ->
                 let item = fresh "element"
                 let converted = directResult message (directElement native) t item
@@ -828,10 +828,20 @@ module CSharpBackend =
                             "<" + generic + ">"
                     let isCallback (t: System.Type) = link.DirectImport && t.BaseType = typeof<MulticastDelegate>
                     let thread = if Array.exists isCallback parameterTypes then fresh "callbackThread" else ""
-                    let converted = List.map3 (fun t (native: System.Type) value ->
+                    // Only these two synchronous BCL lookups can use the map
+                    // directly. Optional values need the regular null conversion.
+                    let directLookup =
+                        link.DirectImport && declaring = typeof<Collections.Generic.CollectionExtensions> &&
+                        memberName = "GetValueOrDefault" &&
+                        (match semanticInputs with TMap(_,TOption _)::_ -> false | TMap _::_ -> true | _ -> false)
+                    let convert t (native: System.Type) value =
                         if isCallback native then directCallback thread t native value
                         elif link.DirectImport then directArgument t native value
-                        elif native.ContainsGenericParameters then value else toClr t native value) semanticInputs (Array.toList parameterTypes) inputs
+                        elif native.ContainsGenericParameters then value else toClr t native value
+                    let converted =
+                        let parameters = Array.toList parameterTypes
+                        if directLookup then List.map3 convert semanticInputs.Tail parameters.Tail inputs.Tail
+                        else List.map3 convert semanticInputs parameters inputs
                     let converted =
                         if outputs.Length > 0 then
                             (converted, Array.toList outputs)
@@ -843,7 +853,8 @@ module CSharpBackend =
                         |> String.concat comma
                     let setter = link.DirectImport && method.IsSpecialName && memberName.StartsWith("set_",StringComparison.Ordinal)
                     let call =
-                        if link.IsConstructor then $"new {typeName declaring}({converted})"
+                        if directLookup then $"({inputs.Head}).GetValueOrDefault({converted})"
+                        elif link.IsConstructor then $"new {typeName declaring}({converted})"
                         elif setter then
                             let receiver = fresh "updated"
                             let field = memberName.Substring(4)
@@ -1250,9 +1261,9 @@ module CSharpBackend =
                     | Lir.Map entries ->
                         let target = fresh "map"
                         let operations = entries |> List.map (function
-                            | Lir.KeyValue(key,item) -> $"{target} = {target}.Add({emit key}, {emit item});"
-                            | Lir.Spread item -> $"foreach (var entry in ({emit item}).Entries) {{ if (!{target}.Find(entry.Key).HasValue) {target} = {target}.Add(entry.Key,entry.Value); }}") |> String.concat space
-                        wrap (nativeType value.Type) $"var {target} = new {csType value.Type}(); {operations} return {target};"
+                            | Lir.KeyValue(key,item) -> $"{target}.Set({emit key}, {emit item});"
+                            | Lir.Spread item -> $"{target}.Spread({emit item});") |> String.concat space
+                        wrap (nativeType value.Type) $"var {target} = new {csType value.Type}.Builder({entries.Length}); {operations} return {target}.Build();"
                     | Lir.Intrinsic name | Lir.HostExternal(name,_) -> intrinsic name value.Type []
                     | Lir.TargetImport(path,memberName) -> targetImport path memberName value.Type value.Span []
                     | Lir.RuntimeContext ->
@@ -1363,7 +1374,7 @@ module CSharpBackend =
                                     let firstOnly=Lir.simpleKeyBinding clause.Key |> Option.exists (fun id -> not (Set.contains id locallyBound))
                                     let limit=if firstOnly then $"Math.Min(1,{remainingEntries}.Length)" else $"{remainingEntries}.Length"
                                     $"for (int {candidate}=0; {candidate}<{limit}; {candidate}++) {{ bool {attempt}() {{ {code} }} if ({attempt}()) {{ {continuation} }} }} return false;"
-                            $"var {entries} = ({source}).Entries; {clauses 0 entries seen Set.empty}"
+                            $"var {entries} = ({source}).OrderedEntries; {clauses 0 entries seen Set.empty}"
                     let checks = checks |> List.filter ((<>) "true")
                     let prefix = if checks.IsEmpty then "" else "if (!(" + String.concat " && " (checks |> List.map (fun c -> "("+c+")")) + ")) return false; "
                     if List.contains "false" checks then "return false;"
@@ -1434,8 +1445,8 @@ module CSharpBackend =
                         let parts = fields |> RecordField.visible |> Map.toList |> List.map (fun (field,ft) -> quote (field+" = ") + " + " + fmtName ft + "(" + readField t field "value" + ")")
                         checks, "\"{ \" + " + (if parts.IsEmpty then "\"\"" else String.concat " + \"; \" + " parts) + " + \" }\""
                     | TMap(k,v) ->
-                        $"a.Entries.Length == b.Entries.Length && !a.Entries.Where((e,i) => !{eqName k}(e.Key,b.Entries[i].Key) || !{eqName v}(e.Value,b.Entries[i].Value)).Any()",
-                        $"\"map {{ \" + string.Join(\"; \",value.Entries.Select(e => {fmtName k}(e.Key) + \" => \" + {fmtName v}(e.Value))) + \" }}\""
+                        $"a.Count == b.Count && !a.OrderedEntries.Where((e,i) => !{eqName k}(e.Key,b.OrderedEntries[i].Key) || !{eqName v}(e.Value,b.OrderedEntries[i].Value)).Any()",
+                        $"\"map {{ \" + string.Join(\"; \",value.OrderedEntries.Select(e => {fmtName k}(e.Key) + \" => \" + {fmtName v}(e.Value))) + \" }}\""
                     | TUnion(_,cases) when cases |> Map.forall (fun _ -> Option.isNone) ->
                         "a == b", "value switch { " + (cases |> Map.toList |> List.map (fun (case,_) -> $"{csType t}.{ident case} => {quote case}") |> String.concat comma) + ", _ => throw new InvalidOperationException() }"
                     | TUnion(_,cases) ->
@@ -1459,7 +1470,7 @@ module CSharpBackend =
                 let interpolation =
                     match resolve t with
                     | TString -> "value"
-                    | TMap(k,v) -> $"\"map {{ \" + string.Join(\"; \",value.Entries.Select(e => {fmtName k}(e.Key) + \" => \" + {interpName v}(e.Value))) + \" }}\""
+                    | TMap(k,v) -> $"\"map {{ \" + string.Join(\"; \",value.OrderedEntries.Select(e => {fmtName k}(e.Key) + \" => \" + {interpName v}(e.Value))) + \" }}\""
                     | _ -> Text.RegularExpressions.Regex.Replace(formatBody,@"\bFormat_([0-9a-f]{12})\(","Interpolate_$1(")
                 addHelper $"private static string {interpName t}({csType t} value) => {interpolation};"
         for t in types |> Seq.sort do
@@ -1502,8 +1513,8 @@ module CSharpBackend =
                             | _ -> unsupported,unsupported
                         if keyText=unsupported then unsupported,unsupported else
                             let quotedKey=if assemblyMode then $"FsRuntime.JsonString({keyText})" else $"JsonSerializer.Serialize({keyText})"
-                            $"\"{{\" + string.Join(\",\",value.Entries.Select(e=>{quotedKey}+\":\"+{jsonEncodeName v}(e.Value))) + \"}}\"",
-                            $"value.EnumerateObject().Aggregate(new {csType t}(),(map,property)=>map.Add({keyParse},{jsonDecodeName v}(property.Value)))"
+                            $"\"{{\" + string.Join(\",\",value.OrderedEntries.Select(e=>{quotedKey}+\":\"+{jsonEncodeName v}(e.Value))) + \"}}\"",
+                            $"new {csType t}(value.EnumerateObject().Select(property=>new {csType t}.Entry({keyParse},{jsonDecodeName v}(property.Value))).ToArray())"
                     | _ -> unsupported,unsupported
                 addHelper $"private static string {jsonEncodeName t}({csType t} value) => {encode};"
                 addHelper $"private static {csType t} {jsonDecodeName t}(JsonElement value) => {decode};"
@@ -1565,7 +1576,7 @@ module CSharpBackend =
                         | TMap(k,v) ->
                             let encodedKey=keyEncode k "e.Key"
                             let decodedKey=keyDecode k "e.Key"
-                            $"{sv}.NewVMap(global::Microsoft.FSharp.Collections.MapModule.OfSeq(value.Entries.Select(e => Tuple.Create({encodedKey},{encName v}(e.Value)))))",
+                            $"{sv}.NewVMap(global::Microsoft.FSharp.Collections.MapModule.OfSeq(value.OrderedEntries.Select(e => Tuple.Create({encodedKey},{encName v}(e.Value)))))",
                             $"new {csType t}((({sv}.VMap)value).Item.Select(e => new {csType t}.Entry({decodedKey},{decName v}(e.Value))).ToArray())"
                         | TUnion(name,cases) ->
                             let isEnum=cases |> Map.forall (fun _ -> Option.isNone)

@@ -40,7 +40,7 @@ Generated names and internal layout may change between compiler versions. Regene
 
 ## Types and functions
 
-Reachable polymorphic uses are specialized to concrete types. Integers become `long`, floats become `double`, Booleans become `bool`, and strings become `string`. Lists use arrays, options use typed structs, maps use ordered entries, and records, tuples, and unions use generated typed declarations. FScript equality and formatting use dedicated helpers.
+Reachable polymorphic uses are specialized to concrete types. Integers become `long`, floats become `double`, Booleans become `bool`, and strings become `string`. Lists use arrays, options use typed structs, maps use private dictionaries with a lazily sorted view, and records, tuples, and unions use generated typed declarations. FScript equality and formatting use dedicated helpers.
 
 A curried function may appear as nested `Func<A, B>` delegates. Captures and partial applications can remain visible in the output. The source target shares specialization and simplification with the assembly target, but does not run its additional native-call lowering, self-tail-call loop conversion, or aggressive generated-member pruning. Ordinary C# release compilation and the .NET JIT still perform their own optimizations.
 

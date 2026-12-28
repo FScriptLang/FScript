@@ -16,36 +16,97 @@ public readonly record struct Option<T>(bool HasValue, T Value)
     public static Option<T> None => default;
     public static Option<T> Some(T value) => new(true, value);
 }
-public sealed class OrderedMap<K, V>
+public sealed class OrderedMap<K, V> where K : notnull
 {
     public readonly record struct Entry(K Key, V Value);
-    private static readonly IComparer<K> KeyOrder = Comparer<K>.Create((a,b) =>
-        a is string left && b is string right ? StringComparer.Ordinal.Compare(left,right) : Comparer<K>.Default.Compare(a,b));
-    public Entry[] Entries { get; }
-    public OrderedMap() : this(Array.Empty<Entry>()) { }
-    public OrderedMap(Entry[] entries) { Entries = entries; }
-    public static OrderedMap<K,V> Snapshot(IEnumerable<Entry> items)
+    private static readonly IComparer<K> KeyOrder = typeof(K) == typeof(string)
+        ? (IComparer<K>)(object)StringComparer.Ordinal : Comparer<K>.Default;
+
+    // Only unpublished dictionaries are written. Readers can share a map
+    // across tasks, including during the first ordered traversal.
+    private readonly Dictionary<K,V> values;
+    private Entry[]? ordered;
+    public OrderedMap() : this(new Dictionary<K,V>()) { }
+    private OrderedMap(Dictionary<K,V> owned) { values = owned; }
+    public OrderedMap(Entry[] entries) : this(new Dictionary<K,V>(entries.Length))
     {
-        var entries = items.ToArray();
-        Array.Sort(entries, (a,b) => KeyOrder.Compare(a.Key,b.Key));
-        for (int i=1; i<entries.Length; ++i)
-            if (KeyOrder.Compare(entries[i-1].Key,entries[i].Key)==0)
+        foreach (var e in entries) values[e.Key] = e.Value;
+    }
+    public long Count => values.Count;
+    public bool ContainsKey(K key) => values.ContainsKey(key);
+    public Option<V> Find(K key) => values.TryGetValue(key, out var value) ? Option<V>.Some(value) : default;
+
+    // Only used for the matching BCL overloads. Never pass the backing
+    // dictionary to an arbitrary method, even via IReadOnlyDictionary.
+    internal V? GetValueOrDefault(K key) => values.GetValueOrDefault(key);
+    internal V GetValueOrDefault(K key, V fallback) => values.GetValueOrDefault(key, fallback);
+
+    // Keep the public array API detached from the private traversal cache.
+    public Entry[] Entries => (Entry[])OrderedEntries.Clone();
+    internal Entry[] OrderedEntries
+    {
+        get
+        {
+            var cached = System.Threading.Volatile.Read(ref ordered);
+            if (cached != null) return cached;
+            var entries = new Entry[values.Count];
+            int i = 0;
+            foreach (var pair in values) entries[i++] = new Entry(pair.Key, pair.Value);
+            Array.Sort(entries, static (a,b) => KeyOrder.Compare(a.Key,b.Key));
+            return System.Threading.Interlocked.CompareExchange(ref ordered, entries, null) ?? entries;
+        }
+    }
+
+    public static OrderedMap<K,V> Snapshot(IEnumerable<Entry> items) => Snapshot(items, static e => e);
+    internal static OrderedMap<K,V> Snapshot<T>(IEnumerable<T> items, Func<T,Entry> project)
+    {
+        var copy = new Dictionary<K,V>(items.TryGetNonEnumeratedCount(out int n) ? n : 0);
+        foreach (var item in items)
+        {
+            var e = project(item);
+            if (!copy.TryAdd(e.Key, e.Value))
                 throw new InvalidOperationException("Duplicate key in .NET dictionary snapshot.");
-        return new(entries);
+        }
+        return new(copy);
     }
-    public Option<V> Find(K key)
-    {
-        foreach (var entry in Entries)
-            if (EqualityComparer<K>.Default.Equals(entry.Key, key)) return Option<V>.Some(entry.Value);
-        return default;
-    }
+
     public OrderedMap<K,V> Add(K key, V value)
     {
-        var entries = Entries.Where(e => !EqualityComparer<K>.Default.Equals(e.Key, key))
-            .Append(new Entry(key,value)).OrderBy(e => e.Key, KeyOrder).ToArray();
-        return new(entries);
+        var copy = new Dictionary<K,V>(values) { [key] = value };
+        return new(copy);
     }
-    public OrderedMap<K,V> Remove(K key) => new(Entries.Where(e => !EqualityComparer<K>.Default.Equals(e.Key,key)).ToArray());
+    public OrderedMap<K,V> Remove(K key)
+    {
+        if (!values.ContainsKey(key)) return this;
+        var copy = new Dictionary<K,V>(values);
+        copy.Remove(key);
+        return new(copy);
+    }
+    internal static OrderedMap<K,V> Merge(Func<K,Func<V,Func<V,V>>> resolver, OrderedMap<K,V> left, OrderedMap<K,V> right)
+    {
+        if (right.Count == 0) return left;
+        var copy = new Dictionary<K,V>(left.values);
+        foreach (var e in right.OrderedEntries)
+            copy[e.Key] = copy.TryGetValue(e.Key, out var old) ? resolver(e.Key)(old)(e.Value) : e.Value;
+        return new(copy);
+    }
+
+    // Bulk construction transfers ownership once, avoiding a clone per key.
+    internal sealed class Builder(int capacity)
+    {
+        private Dictionary<K,V>? pending = new(capacity);
+        internal void Set(K key, V value) => pending![key] = value;
+        internal void Spread(OrderedMap<K,V> source)
+        {
+            foreach (var pair in source.values) pending!.TryAdd(pair.Key, pair.Value);
+        }
+        internal OrderedMap<K,V> Build()
+        {
+            var result = new OrderedMap<K,V>(pending!);
+            pending = null;
+            return result;
+        }
+    }
 }
 internal static class FsRuntime
 {
@@ -127,9 +188,14 @@ internal static class FsRuntime
     public static string Replace(string oldValue, string newValue, string source) => oldValue.Length == 0 ? source : source.Replace(oldValue, newValue, StringComparison.Ordinal);
     public static Option<long> IndexOf(string needle, string haystack) { long index = haystack.IndexOf(needle, StringComparison.Ordinal); return index < 0 ? default : Option<long>.Some(index); }
     public static Option<string> Substring(long start, long length, string value) => start < 0 || length < 0 || start > value.Length || length > value.Length-start ? default : Option<string>.Some(value.Substring((int)start,(int)length));
-    public static S MapFold<K,V,S>(Func<S,Func<K,Func<V,S>>> fn, S state, OrderedMap<K,V> values) { foreach(var e in values.Entries) state=fn(state)(e.Key)(e.Value); return state; }
-    public static Unit MapIter<K,V>(Func<K,Func<V,Unit>> fn, OrderedMap<K,V> values) { foreach(var e in values.Entries) fn(e.Key)(e.Value); return default; }
-    public static OrderedMap<K,V> MapOfArray<K,V>((K,V)[] values) { var result=new OrderedMap<K,V>(); foreach(var e in values) result=result.Add(e.Item1,e.Item2); return result; }
+    public static S MapFold<K,V,S>(Func<S,Func<K,Func<V,S>>> fn, S state, OrderedMap<K,V> values) where K : notnull { foreach(var e in values.OrderedEntries) state=fn(state)(e.Key)(e.Value); return state; }
+    public static Unit MapIter<K,V>(Func<K,Func<V,Unit>> fn, OrderedMap<K,V> values) where K : notnull { foreach(var e in values.OrderedEntries) fn(e.Key)(e.Value); return default; }
+    public static OrderedMap<K,V> MapOfArray<K,V>((K,V)[] values) where K : notnull
+    {
+        var builder = new OrderedMap<K,V>.Builder(values.Length);
+        foreach (var e in values) builder.Set(e.Item1,e.Item2);
+        return builder.Build();
+    }
     public static Option<string[]> MatchGroups(string pattern, string value)
     {
         try { var match=System.Text.RegularExpressions.Regex.Match(value,pattern); return match.Success ? Option<string[]>.Some(match.Groups.Cast<System.Text.RegularExpressions.Group>().Skip(1).Select(g=>g.Value).ToArray()) : default; } catch { return default; }

@@ -55,7 +55,19 @@ checks conditional nullability on generic outputs after closing the method.
 The interpreter builds a new CLR dictionary for every map argument and
 checks decoded entries for key collisions. Executable LIR reuses the map
 adapters from library calls. Generated C# and assembly output use typed
-dictionary copies and a sorted `OrderedMap` snapshot with duplicate checks.
+dictionary copies and an `OrderedMap` snapshot with duplicate checks.
+Only direct BCL `CollectionExtensions.GetValueOrDefault` calls with compatible
+non-option values bypass the copy. A read-only interface alone cannot prevent
+a callee from retaining or casting the dictionary.
+
+Each compiled map owns a private `Dictionary<K,V>`. Bulk builders transfer
+ownership once. Updates copy the dictionary in O(n) time and leave published
+maps untouched. Lookups take O(1) on average. The first ordered traversal
+sorts entries in O(n log n) time and atomically publishes an O(n) cache.
+Concurrent readers may sort independently but share the winning array.
+Generated operations use that cache internally and public array access
+returns a clone.
+
 These conversions use the existing LIR map and list shapes. The only
 legacy `IDictionary` projection is the string contract on the environment API.
 
