@@ -1358,55 +1358,27 @@ module Parser =
             let mutable expr = parsePrefix()
             let mutable keepGoing = true
             let mutable hasMultilineArgBlock = false
-            let mutable completed = false
-            let startsNamedGroup () =
-                let mark = stream.Mark()
-                if not (stream.Match(LParen)) then false
-                else
-                    consumeLayoutSeparators() |> ignore
-                    let named =
-                        match stream.Peek().Kind with
-                        | Ident _ -> stream.PeekAt(1).Kind = Colon
-                        | _ -> false
-                    stream.Restore mark
-                    named
-            // Parentheses can isolate a returned function for positional
-            // application, but cannot split one declaration's named inputs.
-            let rec endsInNamedGroup = function
-                | EParen(inner,_) -> endsInNamedGroup inner
+            let mutable hasNamedArguments = false
+            let rec isCompletedNamedCall = function
+                | EParen(inner,_) -> isCompletedNamedCall inner
                 | EApply(_,ENamedArgument _,_) -> true
                 | _ -> false
             let argument () =
-                let named = startsNamedGroup()
-                if completed || (named && endsInNamedGroup expr) then
-                    raise (ParseException { Message = "Only one named argument group is allowed, and it must come last"; Span = stream.Peek().Span })
-                if named then
-                    // Expand the group in written order. Keep each label's span
-                    // for overload diagnostics and the closing ')' on the call.
-                    let openingIndex = stream.Index
-                    let opening = stream.Next()
-                    if not (hasNonLayoutTokenAfterOnSameLine openingIndex opening.Span.Start.Line) then
-                        raise (ParseException { Message = "Keep '(' with the first named argument"; Span = opening.Span })
-                    while not completed do
-                        consumeLayoutSeparators() |> ignore
-                        let label = stream.ExpectIdent("Expected a parameter name in the named argument group")
-                        let name = match label.Kind with Ident n -> n | _ -> failwith "Expected identifier"
-                        stream.Expect(Colon, "Expected ':' after the parameter name") |> ignore
-                        let value = parseEntryExpr()
-                        let span = mkSpanFrom label.Span (Ast.spanOfExpr value)
-                        let newline = consumeLayoutSeparators()
-                        let last =
-                            if stream.Match(Comma) then span
-                            elif newline && stream.Peek().Kind <> RParen then span
-                            else
-                                let closingIndex = stream.Index
-                                let closing = stream.Expect(RParen, "Expected a comma, newline or ')' after a named argument")
-                                if not (hasNonLayoutTokenBeforeOnSameLine closingIndex closing.Span.Start.Line) then
-                                    raise (ParseException { Message = "Keep ')' with the last named argument"; Span = closing.Span })
-                                completed <- true
-                                closing.Span
-                        expr <- EApply(expr, ENamedArgument(name,value,span), mkSpanFrom (Ast.spanOfExpr expr) last)
-                else
+                match stream.Peek().Kind, stream.PeekAt(1).Kind with
+                | LParen, Ident name when stream.PeekAt(2).Kind = Colon ->
+                    if not hasNamedArguments && isCompletedNamedCall expr then
+                        raise (ParseException { Message = "Keep named arguments together in the same call"; Span = stream.Peek().Span })
+                    hasNamedArguments <- true
+                    stream.Next() |> ignore
+                    let label = stream.Next()
+                    stream.Next() |> ignore
+                    let value = parseEntryExpr()
+                    let span = mkSpanFrom label.Span (Ast.spanOfExpr value)
+                    let closing = stream.Expect(RParen, "Expected ')' after the value. Put each named argument in its own parentheses")
+                    expr <- EApply(expr, ENamedArgument(name,value,span), mkSpanFrom (Ast.spanOfExpr expr) closing.Span)
+                | _ when hasNamedArguments ->
+                    raise (ParseException { Message = "Positional arguments must precede named arguments"; Span = stream.Peek().Span })
+                | _ ->
                     let arg = parsePrefix()
                     match arg with
                     | EParen(EBinOp("=",_,_,_),s) when s.Start = (Ast.spanOfExpr expr).End ->
@@ -1499,7 +1471,18 @@ module Parser =
                 if prec >= minPrec then
                     let opTok = stream.Next()
                     let right = parseBinary (prec + 1)
-                    left <- EBinOp(opToString opTok.Kind, left, right, mkSpanFrom (Ast.spanOfExpr left) (Ast.spanOfExpr right))
+                    let span = mkSpanFrom (Ast.spanOfExpr left) (Ast.spanOfExpr right)
+                    left <-
+                        match opTok.Kind, right with
+                        | PipeForward, EApply(_, ENamedArgument _, _) ->
+                            // Evaluate the pipeline input first, then supply it immediately
+                            // before the named arguments of the direct call.
+                            let input = EVar("#pipe", Ast.spanOfExpr left)
+                            let rec insert = function
+                                | EApply(fn, (ENamedArgument _ as arg), at) -> EApply(insert fn, arg, at)
+                                | fn -> EApply(fn, input, Ast.spanOfExpr fn)
+                            ELet("#pipe", left, insert right, false, None, 0, span)
+                        | _ -> EBinOp(opToString opTok.Kind, left, right, span)
                 else
                     looping <- false
             left

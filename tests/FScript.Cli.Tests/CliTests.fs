@@ -1600,13 +1600,13 @@ let replaced = Rx.Regex.Replace "ab" "." (fun m -> $"[{m.Value}]")
 let partsFromText = " a,b ".Split "," (options: Bcl.StringSplitOptions.TrimEntries)
 let primitives = (partsFromText, (42).ToString "X", (1.5).CompareTo 1.0, true.ToString())
 let callbacks = (doubled, replaced)
-let dateFromText = Bcl.DateTime.ParseExact "20261225" (provider: Culture.CultureInfo.InvariantCulture, format: "yyyyMMdd")
+let dateFromText = Bcl.DateTime.ParseExact "20261225" (provider: Culture.CultureInfo.InvariantCulture) (format: "yyyyMMdd")
 let bytes = Text.Encoding.UTF8.GetBytes "A"
 let empty: string list = Linq.Enumerable.Empty()
 let generic = Linq.Enumerable.Concat empty (Linq.Enumerable.Distinct ["a";"a";"b"])
 let scale (x: int) (factor: int = 2) = x * factor
 let answer = Json.JsonElement.Parse "21"
-let computed = scale (factor: 2, x: answer.GetInt32())
+let computed = answer.GetInt32() |> scale (factor: 2)
 let (parsed, number) = Bcl.Int32.TryParse (s: "42")
 let (valid, address) = Net.IPAddress.TryParse "bad"
 let parts = (Bcl.DateOnly 2026 12 25).Deconstruct()
@@ -1618,7 +1618,7 @@ let builder = Bcl.UriBuilder "https://example.com"
 let changed = { builder with Port = 8080; Path = "/native" }
 let point = Drawing.Point 1 2
 let moved = { point with X = 9 }
-let date = Bcl.DateTime 2026 (day: 25, month: 12)
+let date = Bcl.DateTime 2026 (day: 25) (month: 12)
 let next = date.AddDays (value: 1.0)
 let encoded = Bcl.Convert.ToBase64String (Linq.Enumerable.Range 1 4)
 let largest = Linq.Enumerable.Max [Some 3; None; Some 7]

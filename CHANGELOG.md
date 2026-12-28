@@ -4,7 +4,7 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
-- Separate named arguments with line breaks and keep parentheses with the first and last arguments.
+- Pipe a value into the next positional parameter of a call with named arguments.
 - Match constant expressions such as `21 + 21` and exact combinations of imported flag enum members.
 - Use dotted paths such as `Address.City` in structural and declared record annotations, type patterns and record matches.
 - Clarify .NET overload resolution, resource lifetimes, nested updates and the limits of imported indexers.
@@ -28,7 +28,7 @@ All notable changes to FScript are documented in this file.
 - Pass FScript functions as synchronous .NET callbacks to methods such as `Enumerable.Select`, `Array.Exists` and `Regex.Replace`.
 - Call generic .NET methods such as `Enumerable.Distinct` and `Enumerable.Empty` with type arguments inferred from inputs and result annotations.
 - Use .NET interfaces and abstract classes and pass compatible objects to imported calls such as `DateTime.ParseExact`.
-- Pass named arguments in one final group such as `(factor: 5, offset: 10)` and declare typed optional parameters with constant defaults in FScript.
+- Give each named argument its own parentheses as in `scale 3 4 (factor: 5) (offset: 10)` and declare typed optional parameters with constant defaults in FScript.
 - Omit optional .NET arguments or override them by name on constructors, static methods and instance methods.
 - Use a space before a Boolean comparison argument, as in `f (x = 42)`. The ambiguous spelling `f(x = 42)` is rejected.
 - See which argument failed in a direct .NET call, why overloads were rejected and when a partial application still needs arguments.

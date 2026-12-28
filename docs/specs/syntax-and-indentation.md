@@ -54,7 +54,7 @@ Expressions, literal patterns and range endpoints accept decimal digits or a `$`
 - Literals: `int`, `float`, `bool`, `string`, `()`
 - Variables and function application by whitespace:
   - `f x y`
-  - `f x (size: 42, offset: 1)` supplies [named arguments](function-annotations.md#named-arguments-and-defaults) in a single final group. Each entry requires a name, a colon and an expression. Separate entries with commas or line breaks. Keep `(` with the first named argument and `)` with the last.
+  - `f x (size: 42) (offset: 1)` supplies [named arguments](function-annotations.md#named-arguments-and-defaults). Each named argument has its own parentheses. Put positional arguments first. Additional named arguments can follow on the same line or on indented continuation lines.
   - `f (x = 42)` passes a Boolean comparison. Write the separating space here. Adjacent `f(x = 42)` is a syntax error.
   - `f (x, y)` passes one tuple. A tuple can also be the value of a named argument, as in `f (point: (x, y))`.
 - Lambda:

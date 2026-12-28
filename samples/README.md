@@ -21,7 +21,7 @@ Both runs should produce the same tuple. The first uses only core functions. The
 
 ## Explore by topic
 
-- **Named and optional arguments.** Run `fscript samples/named-arguments.fss` to [compare defaults, partial application and a final named argument group](named-arguments.fss).
+- **Named and optional arguments.** Run `fscript samples/named-arguments.fss` to [compare defaults, partial application, named arguments and pipelines](named-arguments.fss).
 - **Nested record updates.** Run `fscript samples/nested-records.fss` to [change two address fields](nested-records.fss). The original city stays `"Lyon"` and the copy contains `"Paris"`.
 - **Nested collections.** Run `fscript --permissions Native samples/dotnet/nested-collections.fss` to [chunk and flatten lists and read a dictionary of lists](dotnet/nested-collections.fss).
 - **Flag patterns.** Run `fscript --permissions Native samples/dotnet/flag-patterns.fss` to [compare an exact flag pattern with a subset guard](dotnet/flag-patterns.fss).

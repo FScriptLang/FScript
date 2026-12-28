@@ -2,10 +2,13 @@
 
 ## Named and optional calls
 
-The parser stores default expressions on parameters. It accepts a single
-named group at the end of an application and expands the group into labeled
-operands in source order. Each operand retains its own span. This expansion
-introduces no runtime tuple. After module qualification, `CallArguments`
+The parser stores default expressions on parameters and emits one labeled
+operand per `(name: value)` with its own source span. For a pipeline whose
+right side ends in named arguments, the parser binds the left side once
+to a temporary and inserts the reference after the explicit positional
+operands. This preserves left-to-right evaluation and lets FScript and
+CLR calls use the same argument resolution as direct calls.
+After module qualification, `CallArguments`
 resolves labels in lexical scope. Ordered temporary bindings preserve source
 evaluation order when a call supplies arguments out of declaration order.
 A defaulted declaration produces a full implementation and a public function

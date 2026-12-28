@@ -56,7 +56,11 @@ let moved = { point with X = 10 }
 // Encoding is abstract. ParseExact accepts CultureInfo as an IFormatProvider.
 let encoding: Text.Encoding = Text.Encoding.UTF8
 let stamp = encoding.GetBytes "20261225" |> encoding.GetString
-let date = Bcl.DateTime.ParseExact stamp (provider: Culture.CultureInfo.InvariantCulture, format: "yyyyMMdd")
+let date =
+    stamp
+    |> Bcl.DateTime.ParseExact
+        (provider: Culture.CultureInfo.InvariantCulture)
+        (format: "yyyyMMdd")
 let tomorrow = date.AddDays 1.0
 
 // Omit out parameters. The return value comes first, followed by each output.

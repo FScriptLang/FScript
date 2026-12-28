@@ -43,17 +43,19 @@ This document specifies type annotations for function parameters and returns in 
 
 ## Named arguments and defaults
 
-Put positional arguments first, then supply all named arguments in one
-final parenthesized group. Separate entries with commas or line breaks. Every entry must
-have the form `name: expression`. The colon introduces a value at a call site and a type in a parameter declaration. In multiline calls, keep `(` with the first argument and `)` with the last.
+Put positional arguments first. Enclose each named argument in its own
+parentheses, `(name: expression)`. The colon introduces a value at a call
+site and a type in a parameter declaration. Calls can span multiple lines.
 
 ```fsharp
 let greet (name: string) (prefix: string = "Hello") = $"{prefix} {name}"
-let standard = greet "Ada"                     // "Hello Ada"
+let standard = greet "Ada"                    // "Hello Ada"
 let custom = greet "Ada" (prefix: "Hi")      // "Hi Ada"
 let french =
-    greet (prefix: "Bonjour"
-           name: "Ada")
+    greet
+        (prefix: "Bonjour")
+        (name: "Ada")
+let piped = "Ada" |> greet (prefix: "Bonjour")
 ```
 
 A default belongs to an annotated parameter on a named `let` function.
@@ -67,7 +69,7 @@ inside the function. Use `int option` explicitly when absence is meaningful.
 let scale x y (factor: int = 2) (offset: int = 0) = x * y * factor + offset
 let times = scale 3            // int -> int
 let a = times 4                // 24
-let b = scale 3 4 (factor: 5, offset: 10) // 70
+let b = scale 3 4 (factor: 5) (offset: 10) // 70
 let answer (value: int = 42) = value
 let c = answer()               // 42
 let d = answer (value: 7)    // 7
@@ -81,9 +83,16 @@ to a higher-order function, contains only required arguments or a unit input.
 
 Names are case-sensitive and come from the directly referenced declaration.
 A named call must supply every required argument exactly once. Unknown names,
-duplicates, a second group and any positional arguments after the group
-are errors. Write `f (x: 1, y: 2)` for a named call. The expression
+duplicates, multiple labels inside one pair of parentheses and positional
+arguments after a named argument are errors. Write `f (x: 1) (y: 2)` for a named call. The expression
 `f (1, 2)` still passes a single tuple.
+
+A pipeline into a direct named call evaluates the input once, before the
+other arguments. It fills the next positional parameter. For example,
+`4 |> scale 3 (factor: 5) (offset: 10)` supplies `y` and returns `70`.
+Naming that same parameter again is an error. Named arguments do not
+create a partial application.
+
 Expressions run once in written order. Parameter names are not part of an
 arrow type, so an arbitrary function value cannot be called by name.
 See the [sample](../../samples/named-arguments.fss) and the

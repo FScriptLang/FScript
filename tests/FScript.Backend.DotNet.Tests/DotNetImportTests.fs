@@ -320,11 +320,11 @@ import dotnet::System.Linq as Linq
 let empty: string list = Linq.Enumerable.Empty()
 let missing = Linq.Enumerable.FirstOrDefault empty
 let unique = Linq.Enumerable.Distinct [Some 4; None; Some 4]
-let values = Linq.Enumerable.Repeat (count: 2, element: "x")
+let values = Linq.Enumerable.Repeat (count: 2) (element: "x")
 let random = Bcl.Random 42
 let picks = random.GetItems [42] 2
 let c = Bcl.HashCode.Combine "a" 123
-let d = Bcl.HashCode.Combine (value2: 123, value1: "a")
+let d = Bcl.HashCode.Combine (value2: 123) (value1: "a")
 let a: int list = Bcl.GC.AllocateArray 2
 (missing, unique, values, picks, c = d, a)"""
         let context = { ScriptName = None; Arguments = [] }
@@ -378,7 +378,7 @@ import dotnet::System.Globalization as Culture
 let bytes = Text.Encoding.UTF8.GetBytes "A"
 let provider = Culture.CultureInfo.InvariantCulture
 let date = Bcl.DateTime.ParseExact "20261225" "yyyyMMdd" provider
-let named = Bcl.DateTime.ParseExact "20261225" (provider: provider, format: "yyyyMMdd")
+let named = "20261225" |> Bcl.DateTime.ParseExact (provider: provider) (format: "yyyyMMdd")
 let viaOption = Bcl.DateTime.ParseExact "20261225" "yyyyMMdd" (Some provider)
 let encode (encoding: Text.Encoding) (text: string) = encoding.GetBytes text
 let converted = Text.Encoding.Convert (Text.UTF8Encoding()) Text.Encoding.Unicode [65]

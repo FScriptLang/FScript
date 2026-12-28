@@ -803,20 +803,21 @@ let answer (value: int = 42) = value
         |> should equal "(24, 60, 42, 7, [12;18])"
 
     [<Test>]
-    member _.``Named groups support multiline calls, local declarations and tuples`` () =
+    member _.``Named arguments support multiline calls, local declarations and tuples`` () =
         Helpers.evalToString """let pair x y = (x,y)
 let make a =
     let local v (suffix: string = "!") = $"{v}{suffix}"
-    pair (y: local a
-          x: local (suffix: "?", v: a))
+    pair
+        (y: local a)
+        (x: local (suffix: "?") (v: a))
 make "hi" """ |> should equal "(\"hi?\", \"hi!\")"
 
     [<Test>]
-    member _.``A final group can override multiple defaults after a positional tuple`` () =
+    member _.``Named arguments can override multiple defaults after a positional tuple`` () =
         Helpers.evalToString """let f pair (factor: int = 2) (offset: int = 0) =
     let (a,b) = pair
     a * b * factor + offset
-(f (3,4), f (3,4) (offset: 10, factor: 5), f (pair: (3,4), offset: 1))"""
+(f (3,4), f (3,4) (offset: 10) (factor: 5), f (pair: (3,4)) (offset: 1))"""
         |> should equal "(24, 70, 25)"
 
     [<Test>]
@@ -827,7 +828,7 @@ make "hi" """ |> should equal "(\"hi?\", \"hi!\")"
     member _.``Named calls evaluate expressions in source order`` () =
         try
             Helpers.eval """let f (x: int) (y: int) = x+y
-f (y: raise "first", x: raise "second")""" |> ignore
+f (y: raise "first") (x: raise "second")""" |> ignore
             Assert.Fail("Expected evaluation failure")
         with EvalException e -> Assert.That(e.Message,Does.Contain("first"))
 
@@ -841,7 +842,7 @@ let choose (v: int option = None) = Option.defaultValue 7 v
     [<TestCase("let f (x: int = true) = x\n1")>]
     [<TestCase("let f (x: int = 1 + 1) = x\nf()")>]
     [<TestCase("let f x (y: int = 2) = x+y\nf 1 3")>]
-    [<TestCase("let f x y = x+y\nf (x: 1, x: 3)")>]
+    [<TestCase("let f x y = x+y\nf (x: 1) (x: 3)")>]
     [<TestCase("let f x y = x+y\nf 1 (x: 3)")>]
     [<TestCase("let f x y = x+y\nf (y: 1)")>]
     [<TestCase("let f x = x\nf (missing: 1)")>]
@@ -851,25 +852,43 @@ let choose (v: int option = None) = Option.defaultValue 7 v
 
     [<TestCase("let f (x: int = 1) y = x+y")>]
     [<TestCase("f(x = 42)")>]
-    [<TestCase("f (x: 1) (y: 2)")>]
+    [<TestCase("f (x: 1, y: 2)")>]
+    [<TestCase("(f (x: 1)) (y: 2)")>]
+    [<TestCase("f (x: 1\n   y: 2)")>]
     [<TestCase("f (x: 1) 2")>]
     [<TestCase("f (x: 1, 2)")>]
     [<TestCase("f (1, y: 2)")>]
     [<TestCase("f (x: 1,)")>]
     [<TestCase("f (\n    x: 1)")>]
     [<TestCase("f (x: 1\n)")>]
-    [<TestCase("f\n    (x: 1)\n    (y: 2)")>]
+    [<TestCase("f\n    (x: 1)\n    2")>]
     [<TestCase("f (x: 1)\n    2")>]
     [<TestCase("let x = (y: 1)")>]
-    member _.``Named arguments require one final group`` (src: string) =
+    member _.``Each named argument requires separate parentheses after positional arguments`` (src: string) =
         (fun () -> Helpers.parse src |> ignore) |> should throw typeof<ParseException>
 
     [<Test>]
     member _.``Named values can be identifiers or expressions without a space after the colon`` () =
         let source = """let scale x y (factor: int = 2) (offset: int = 0) = x * y * factor + offset
 let factor = 5
-scale 3 4 (factor:factor, offset: 2 * 5)"""
+scale 3 4 (factor:factor) (offset: 2 * 5)"""
         Helpers.eval source |> assertInt 70L
+
+    [<Test>]
+    member _.``Pipelines fill the next positional input before named arguments`` () =
+        Helpers.evalToString """let scale x y (factor: int = 2) (offset: int = 0) = x * y * factor + offset
+let greet name (prefix: string = "Hello") = $"{prefix} {name}"
+let greeting = "Ada" |> greet (prefix: "Bonjour")
+let result = 4 |> scale 3 (factor: 5) (offset: 10)
+(greeting, result, scale (y: 4) (x: 3))""" |> should equal "(\"Bonjour Ada\", 70, 24)"
+
+    [<Test>]
+    member _.``Pipelines evaluate their input before positional and named arguments`` () =
+        try
+            Helpers.eval """let f (x: int) (y: int) (z: int) = x+y+z
+(raise "first") |> f (raise "second") (z: raise "third")""" |> ignore
+            Assert.Fail("Expected evaluation failure")
+        with EvalException e -> Assert.That(e.Message,Does.Contain("first"))
 
     [<Test>]
     member _.``Spaced comparisons remain Boolean arguments`` () =

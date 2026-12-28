@@ -113,7 +113,7 @@ let hex = n.ToString "X"
 ```
 
 The result is `("HELLO, WORLD", 12, ["Hello";"World"], "2A", "True")`.
-Omit the named group with `clean.Split ","` to keep the space in `" World"`.
+Omit the named argument with `clean.Split ","` to keep the space in `" World"`.
 A second positional argument selects a count, so pass `options` by name.
 
 A visible FScript extension with the same name takes precedence, including
@@ -364,7 +364,7 @@ import dotnet::System.Globalization as Culture
 let encoding: Text.Encoding = Text.Encoding.UTF8
 let bytes = encoding.GetBytes "A" // [65]
 let provider = Culture.CultureInfo.InvariantCulture
-let date = Bcl.DateTime.ParseExact "20261225" (provider: provider, format: "yyyyMMdd")
+let date = Bcl.DateTime.ParseExact "20261225" (provider: provider) (format: "yyyyMMdd")
 date.Year // 2026
 ```
 
@@ -819,7 +819,7 @@ import dotnet::System.Linq as Linq
 
 let unique = Linq.Enumerable.Distinct [1; 1; 2] // [1;2]
 let reversed = Linq.Enumerable.Reverse ["a"; "b"] // ["b";"a"]
-let repeated = Linq.Enumerable.Repeat (count: 2, element: "x")
+let repeated = Linq.Enumerable.Repeat (count: 2) (element: "x")
 let combined = Linq.Enumerable.Concat unique [3; 4] // [1;2;3;4]
 let empty: string list = Linq.Enumerable.Empty()
 let typed: int list = Linq.Enumerable.Distinct []
@@ -914,6 +914,8 @@ work or asynchronous execution. Native permission is still required.
 ### Named and optional arguments
 
 Direct imports follow the [FScript call rules](function-annotations.md#named-arguments-and-defaults).
+Give each named argument its own parentheses. A piped value fills the next
+positional slot, so `3.0 |> Bcl.Math.Pow (y: 2.0)` computes `9.0`.
 Constructors and methods use the exact CLR parameter names. The receiver
 and pure output parameters are excluded. The resolver checks each candidate
 against supplied names before ranking. When conversion costs tie it prefers
@@ -926,9 +928,10 @@ import dotnet::System.Text.Json as Json
 let a = Json.JsonElement.Parse "42"
 let b = Json.JsonElement.Parse "7" (options: Json.JsonDocumentOptions())
 let date =
-    Bcl.DateTime (day: 25
-                  year: 2026
-                  month: 12)
+    Bcl.DateTime
+        (day: 25)
+        (year: 2026)
+        (month: 12)
 let tomorrow = date.AddDays (value: 1.0)
 let (ok, number) = Bcl.Int32.TryParse (s: "42")
 (a.GetInt32(), b.GetInt32(), tomorrow.Day, ok, number)
