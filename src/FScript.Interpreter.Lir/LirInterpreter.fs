@@ -961,6 +961,7 @@ module LirInterpreter =
             | VBool b -> Value.VBool b
             | VFloat x -> Value.VFloat x
             | VString s -> Value.VString s
+            | VOption v -> Value.VOption(Option.map toScript v)
             | VList values -> Value.VList(List.map toScript values)
             | _ -> invalidArg "value" "Unsupported .NET argument."
         let rec fromScript = function
@@ -969,6 +970,7 @@ module LirInterpreter =
             | Value.VBool b -> VBool b
             | Value.VFloat x -> VFloat x
             | Value.VString s -> VString s
+            | Value.VOption v -> VOption(Option.map fromScript v)
             | Value.VList values -> VList(List.map fromScript values)
             | _ -> invalidArg "value" "Unsupported .NET result."
         let supplied = bindings |> List.map (fun (fn, method) -> fn.Name, (fn, method)) |> Map.ofList
@@ -976,7 +978,8 @@ module LirInterpreter =
         let bind (declaration: Lir.Declaration) =
             match declaration.Value.Node, supplied.TryFind declaration.Name with
             | Lir.TargetImport(path, memberName), Some(fn, method)
-                when method.Name = memberName && ClrBindings.directMethodLink method = path ->
+                when method.Name = memberName && ClrBindings.directMethodLink method = path
+                     && fn.Scheme = Forall([], declaration.Value.Type) ->
                 let invoke arguments =
                     if permissions &&& HostPermissions.Native <> HostPermissions.Native then Error "Direct .NET imports require Native permission."
                     else

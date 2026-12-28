@@ -35,33 +35,90 @@ A method with a determined signature can be passed as a function, for example
 
 ## Supported signatures
 
+The resolver looks up public non-generic static methods declared on a visible
+type in a System namespace. The framework set covers assemblies containing
+Object, Console, Uri, File, Regex, SHA256, Process, IPAddress, JsonDocument and
+Enumerable. Only eligible signatures are usable. The namespace alone grants no
+access to third-party assemblies.
+
 | CLR | FScript |
 | --- | --- |
 | Boolean | bool |
-| Int64 | int |
-| Double | float |
+| SByte, Byte, Int16, UInt16, Int32, UInt32, Int64, UInt64 | int |
+| Single, Double | float |
 | String | string |
-| Single-dimensional, zero-based array of a scalar above | list of that scalar |
+| Nullable value or annotated nullable reference | option of the projected type |
+| `T[]`, `List<T>`, `IList<T>`, `IReadOnlyList<T>`, `ICollection<T>`, `IReadOnlyCollection<T>`, `IEnumerable<T>` | list of the projected element type |
 | Void result | unit |
 
-Each array parameter gets a fresh copy. Results become immutable list snapshots.
-Input mutations are discarded. Null strings, null arrays and null elements fail
-at the boundary. A thrown exception fails the script. Methods do not implicitly
-convert numeric widths, expand parameter arrays or supply optional defaults.
+```fsharp
+import dotnet::System as Bcl
+import dotnet::System.Linq as Linq
 
-The resolver looks up public non-generic static methods declared on a visible
-type in a System namespace. The initial framework set covers assemblies containing
-Object, Console, Uri, File, Regex, SHA256, Process, IPAddress and JsonDocument.
-Only eligible signatures are usable. The namespace alone grants no access to
-third-party assemblies. Properties, constructors, instance members, structs
-beyond the listed scalars, by-reference parameters, generic collections,
-callbacks, tasks and NuGet discovery are outside this milestone.
+let numbers = Linq.Enumerable.Range 1 4
+let encoded = Bcl.Convert.ToBase64String numbers
+let decoded = Bcl.Convert.FromBase64String encoded
+let largest = Linq.Enumerable.Max [Some 3; None; Some 7]
+let home = Bcl.Environment.GetEnvironmentVariable "HOME"
+
+(decoded, largest, home)
+```
+
+Here `Range` takes two Int32 arguments and returns an enumerable. The Base64
+methods use byte arrays. Both collections appear as `int list` in the script.
+The result starts with `[1; 2; 3; 4]` and `Some 7`. The last value is `None`
+when the environment variable is absent.
+
+### Numbers and collections
+
+Integer conversions check both directions. Passing 256 to a byte parameter
+or returning a UInt64 larger than Int64.MaxValue fails at the call. Single
+arguments round to single precision. Finite values that would become infinity
+fail. NaN and infinities are preserved. There is no implicit conversion between
+`int` and `float`.
+
+Each collection argument gets a fresh copy. Mutations remain local to .NET.
+Results are eagerly copied into immutable lists. A lazy sequence runs once,
+including its effects, and its enumerator is disposed even if conversion fails.
+Only use finite results that fit in memory. An unbounded enumerable can exhaust
+memory. Collections must contain supported scalars or nullable scalars. Arrays
+must be one-dimensional and zero-based.
+
+### Nullability
+
+Nullable parameters accept ordinary values as well as `Some value` and `None`.
+For example, both `Bcl.String.Join ", " ["red"; "blue"]` and
+`Bcl.String.Join None [Some "red"; None; Some "blue"]` work.
+Collection and element annotations apply independently. A returned `string?[]`
+becomes `string option list`, while `string[]?` becomes `string list option`.
+
+A nullable result uses an option unless a `NotNullIfNotNull` contract guarantees
+a value for the selected argument type. With the IO alias above,
+`IO.Path.GetFileName "reports/sales.csv"` returns a string.
+`IO.Path.GetFileName (Some "reports/sales.csv")` returns a string option.
+An unexpected null in a non-nullable result or element fails at the boundary.
+References without usable nullability metadata follow this same strict rule.
+
+### Overloads
 
 Each occurrence selects its own overload. Prefer a complete application with
 the supplied number of arguments when available. Resolve remaining choices
-using the inferred function signature. A method reference without enough type
-information is ambiguous. For example, use `let abs (x: int) = Bcl.Math.Abs x`
-to select Int64. An unresolved overload fails before evaluation.
+using the inferred function signature. For identical projected inputs prefer
+fewer generic collection adaptations (arrays win), then fewer numeric conversions,
+then fewer nullable lifts. No choice depends on runtime values or reflection
+order. Conversion failures never retry another method.
+
+When type inference leaves a nullable argument unconstrained, prefer the plain
+input form. A partial application prefers the shorter matching prefix if the
+extra arguments remain unconstrained. A bare overloaded reference may need an
+annotation, such as `let abs (x: int) = Bcl.Math.Abs x`. Equally ranked matches
+fail before evaluation. For example, `Bcl.Math.BigMul 1 2` cannot distinguish
+Int32 from UInt32.
+
+Parameter arrays require an explicit list. Optional arguments require explicit
+values. Properties, constructors, instance members, by-reference parameters,
+generic methods, nested collections, dictionaries, callbacks, tasks and NuGet
+discovery are outside this milestone.
 
 ## Trust and targets
 

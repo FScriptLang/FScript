@@ -1457,10 +1457,13 @@ let upper = String.toUpper snapshot
         let root = temp.FullName
         let script = Path.Combine(root, "bcl.fss")
         let source = """import dotnet::System as Bcl
+import dotnet::System.Linq as Linq
+let encoded = Bcl.Convert.ToBase64String (Linq.Enumerable.Range 1 4)
+let largest = Linq.Enumerable.Max [Some 3; None; Some 7]
 let args = Bcl.Environment.GetCommandLineArgs()
 let suffix = args |> List.rev |> List.tryHead |> Option.defaultValue "missing"
 let n = Bcl.Math.Abs (List.length Env.Arguments)
-(Bcl.String.Join "-" ["hello"; suffix], n)"""
+(Bcl.String.Join "-" ["hello"; suffix], encoded, largest, Bcl.MathF.Sqrt 16.0, n)"""
         File.WriteAllText(script, source)
         let denied, _, reason = runCliRaw repo root [script] None
         Assert.That(denied, Is.Not.Zero)
@@ -1478,4 +1481,4 @@ let n = Bcl.Math.Abs (List.length Env.Arguments)
         let text = proc.StandardOutput.ReadToEnd()
         proc.WaitForExit()
         Assert.That(proc.ExitCode, Is.Zero)
-        Assert.That(text, Does.Contain("hello-standalone").And.Contain(", 1)"))
+        Assert.That(text, Does.Contain("hello-standalone").And.Contain("AQIDBA==").And.Contain("Some 7, 4, 1)"))

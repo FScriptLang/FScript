@@ -14,11 +14,16 @@ descriptors enter the final type check and evaluation.
 
 HIR and optimization see effectful host externals. After optimization,
 `ClrBindings.bindDotNetImports` replaces reachable declarations with exact
-CLR target imports. The serialized direct-import flag enables null checks on
-compiled reference results without changing existing provider conversions.
-Executable LIR matches the supplied descriptors against the original linkage.
-The C# and IL backends reuse existing static argument conversion and method
-emission. See [supported signatures](../specs/direct-dotnet-interop.md).
+CLR target imports. The selected CLR overload together with the typed
+LIR signature describes each conversion. Runtime reads nullability metadata
+during binding on hosts with `NullabilityInfoContext`. The option structure
+in the signature preserves the decision through serialization. Older hosts
+use strict reference projections. Executable LIR checks both the method and
+the supplied external scheme. The direct-import flag selects checked casts,
+explicit overload arguments, option conversions and collection snapshots in
+the shared C# and IL emitter. Generated programs need no runtime metadata
+lookup. Provider conversions are independent.
+See [supported signatures](../specs/direct-dotnet-interop.md).
 
 ## Pipeline
 

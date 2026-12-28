@@ -4,6 +4,7 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Use checked numeric conversions, lists for generic collections and options for nullable values in direct .NET calls.
 - Call supported .NET static methods directly from trusted scripts with namespace aliases and automatic list and array conversions.
 - Speed up interpreted calls to built-in functions on large collections.
 - Reuse list lengths and accelerate repeated indexed reads in the .NET and JavaScript interpreters.

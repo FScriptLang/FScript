@@ -74,11 +74,83 @@ lines |> List.map Bcl.String.IsNullOrEmpty""")
         finally directory.Delete(true)
 
     [<Test>]
-    member _.``Null and thrown results fail at the call without reflection wrappers`` () =
-        for body in ["Bcl.Environment.GetEnvironmentVariable \"FSCRIPT_MISSING_" + Guid.NewGuid().ToString("N") + "\""; "Bcl.Int64.Parse \"bad\""] do
+    member _.``Conversion errors and exceptions fail at the call without reflection wrappers`` () =
+        for body in ["Bcl.Convert.ToBase64String [256]"; "Bcl.Convert.ToBase64String [-1]"; "Bcl.UInt64.Parse \"18446744073709551615\""; "Bcl.Int64.Parse \"bad\""] do
             try
                 run (prelude + body) |> ignore
                 Assert.Fail("Expected call failure")
             with EvalException error ->
                 Assert.That(error.Span.Start.Line, Is.EqualTo(2))
                 Assert.That(error.Message, Does.Contain("System."))
+
+    [<Test>]
+    member _.``Numeric and nullable collection conversions compose`` () =
+        let result = run (prelude + """import dotnet::System.Linq as Linq
+let numbers = Linq.Enumerable.Range 1 4
+let encoded = Bcl.Convert.ToBase64String numbers
+let decoded = Bcl.Convert.FromBase64String encoded
+let largest = Linq.Enumerable.Max [Some 3; None; Some 7]
+let plain = Linq.Enumerable.Max numbers
+(decoded, encoded, largest, plain, Bcl.MathF.Sqrt 16.0)""")
+        Assert.That(result, Is.EqualTo("""([1;2;3;4], "AQIDBA==", Some 7, 4, 4)"""))
+
+    [<Test>]
+    member _.``Nullable references are directional and preserve conditional contracts`` () =
+        let result = run (prelude + """import dotnet::System.IO as IO
+let file: string = IO.Path.GetFileName "src/file.txt"
+let missing: string option = IO.Path.GetFileName None
+let name = IO.Path.GetFileName (Some "src/file.txt")
+let text = Bcl.String.Join None [Some "a"; None; Some "b"]
+(file, missing, name, text)""")
+        Assert.That(result, Is.EqualTo("""("file.txt", None, Some "file.txt", "ab")"""))
+        let key = "FSCRIPT_MISSING_" + Guid.NewGuid().ToString("N")
+        Assert.That(run (prelude + $"Bcl.Environment.GetEnvironmentVariable \"{key}\""), Is.EqualTo("None"))
+
+    [<Test>]
+    member _.``Exact integer width and arrays win while signed and unsigned ties are errors`` () =
+        let methodFor body = (DotNetImports.prepareSource trusted [] (prelude + body)).Bindings.Head.Method
+        let parameters body = (methodFor body).GetParameters() |> Array.map _.ParameterType
+        Assert.That(parameters "Bcl.Math.Abs 1", Is.EqualTo([|typeof<int64> |]))
+        Assert.That(parameters "Bcl.String.Join None [Some \"a\"]", Is.EqualTo([|typeof<string>; typeof<string[]> |]))
+        try
+            methodFor "Bcl.Math.BigMul 1 2" |> ignore
+            Assert.Fail("Expected an ambiguous call")
+        with TypeException error ->
+            Assert.That(error.Message, Does.Contain("Ambiguous").And.Contain("Int32").And.Contain("UInt32"))
+
+    [<Test>]
+    member _.``Generic list arguments are fresh mutable copies of immutable values`` () =
+        let source = VList [VInt 42L]
+        for target in [ typeof<Collections.Generic.List<int>>; typeof<Collections.Generic.IList<int>>
+                        typeof<Collections.Generic.IReadOnlyList<int>>; typeof<Collections.Generic.ICollection<int>>
+                        typeof<Collections.Generic.IReadOnlyCollection<int>>; typeof<Collections.Generic.IEnumerable<int>> ] do
+            let copy = DotNetImports.argument target source |> nonNull
+            Assert.That(target.IsInstanceOfType(copy), Is.True)
+            let snapshot = DotNetImports.decode (TList TInt) copy
+            (copy :?> Collections.Generic.IList<int>)[0] <- 0
+            Assert.That(Pretty.valueToString snapshot, Is.EqualTo("[42]"))
+            Assert.That(Pretty.valueToString source, Is.EqualTo("[42]"))
+
+    [<Test>]
+    member _.``Enumeration runs once and disposes even on an unexpected null element`` () =
+        let mutable starts, finishes = 0, 0
+        let items : seq<string | null> = seq {
+            starts <- starts + 1
+            try
+                yield "first"
+                yield null
+            finally finishes <- finishes + 1 }
+        let snapshot = DotNetImports.decode (TList(TOption TString)) items
+        Assert.That(Pretty.valueToString snapshot, Is.EqualTo("""[Some "first";None]"""))
+        Assert.That((starts,finishes), Is.EqualTo((1,1)))
+        Assert.Throws<InvalidOperationException>(Action(fun () -> DotNetImports.decode (TList TString) items |> ignore)) |> ignore
+        Assert.That((starts,finishes), Is.EqualTo((2,2)))
+        Assert.That(Pretty.valueToString (DotNetImports.decode (TOption(TList TString)) null), Is.EqualTo("None"))
+
+    [<Test>]
+    member _.``Single conversion rounds and rejects finite overflow`` () =
+        let convert n = DotNetImports.argument typeof<single> (VFloat n) |> unbox<single>
+        Assert.That(convert 0.1, Is.EqualTo(0.1f))
+        Assert.That(convert infinity, Is.EqualTo(Single.PositiveInfinity))
+        Assert.That(Single.IsNaN(convert nan), Is.True)
+        Assert.Throws<OverflowException>(Action(fun () -> convert Double.MaxValue |> ignore)) |> ignore

@@ -532,6 +532,48 @@ module CSharpBackend =
             | "Task.whenAny", _ -> build (fun a _ -> $"FsTasks.WhenAny({a.[1]}, {a.[0]})")
             | "Task.awaitAll", _ -> build (fun a _ -> $"FsTasks.AwaitAll({a.[0]})")
             | _ -> fail "FSC6005" $"External or intrinsic '{name}' has no compiled CLR implementation. Bind host functions with ClrBindings.bindMethod." None
+        // Direct imports retain both halves of the selected conversion in LIR.
+        // Cast to the precise parameter type so C# cannot reselect an overload.
+        let directElement (native: System.Type) =
+            if native.IsArray then native.GetElementType() |> nonNull else native.GenericTypeArguments[0]
+        let rec directArgument semantic (native: System.Type) code =
+            let core = Nullable.GetUnderlyingType(native) |> Option.ofObj |> Option.defaultValue native
+            let target = typeName native
+            match semantic with
+            | TOption t ->
+                let v = fresh "optional"
+                let converted = directArgument t core (valueMember v)
+                wrap target $"var {v} = {code}; return {v}.HasValue ? ({target})({converted}) : default!;"
+            | TList t ->
+                let item = fresh "element"
+                let converted = directArgument t (directElement native) item
+                let snapshot = if native.IsArray then "ToArray" else "ToList"
+                $"(({target})({code}).Select({item} => {converted}).{snapshot}())"
+            | TFloat when core = typeof<single> ->
+                let v = fresh "number"
+                wrap target $"double {v} = {code}; if (double.IsFinite({v}) && float.IsInfinity((float){v})) throw new OverflowException(\"Value exceeds Single range.\"); return (float){v};"
+            | TInt -> $"checked(({target})({code}))"
+            | _ -> $"(({target})({code}))"
+        let rec directResult message (native: System.Type) semantic code =
+            let guarded = $"({code} ?? throw new global::System.InvalidOperationException({message}))"
+            match semantic with
+            | TUnit -> wrap "Unit" $"{code}; return default;"
+            | TOption t ->
+                let v = fresh "returned"
+                let core, value =
+                    match Nullable.GetUnderlyingType(native) |> Option.ofObj with
+                    | Some t -> t, valueMember v
+                    | None -> native, v
+                let converted = directResult message core t value
+                wrap (csType semantic) $"var {v} = {code}; return {v} is null ? default : {csType semantic}.Some({converted});"
+            | TList t ->
+                let item = fresh "element"
+                let converted = directResult message (directElement native) t item
+                $"{guarded}.Select({item} => {converted}).ToArray()"
+            | TString -> guarded
+            | TInt -> $"checked((long)({code}))"
+            | TFloat -> $"((double)({code}))"
+            | _ -> code
         let rec toClr semantic (native: System.Type) code =
             if native.FullName = "FScript.Extensibility.ScriptValue" then $"{encName semantic}({code})"
             elif native = typeof<Void> then code
@@ -704,7 +746,8 @@ module CSharpBackend =
                             let generic = genericArguments span method (List.zip semanticInputs (Array.toList parameterTypes)) result returnType
                             "<" + generic + ">"
                     let converted = List.map3 (fun t (native: System.Type) value ->
-                        if native.ContainsGenericParameters then value else toClr t native value) semanticInputs (Array.toList parameterTypes) inputs
+                        if link.DirectImport then directArgument t native value
+                        elif native.ContainsGenericParameters then value else toClr t native value) semanticInputs (Array.toList parameterTypes) inputs
                     let converted = (if link.SchedulesWorker then converted @ ["FsTasks.SpawnWorker"] else converted) |> String.concat comma
                     let call = if link.IsConstructor then $"new {typeName declaring}({converted})" elif link.IsStatic then $"{typeName declaring}.@{memberName}{genericSuffix}({converted})" else $"({args.[0]}).@{memberName}({converted})"
                     let call =
@@ -720,12 +763,9 @@ module CSharpBackend =
                             let receiver=if receiverCount=1 then args.[0]+(if converted="" then "" else comma) else ""
                             name+"("+receiver+converted+")"
                         else call
-                    if link.DirectImport && (returnType = typeof<string> || returnType.IsArray) then
-                        let message = quote $".NET method '{declaring.FullName}.{memberName}' returned null or an unsupported value."
-                        let checkedCall = $"({call} ?? throw new global::System.InvalidOperationException({message}))"
-                        if returnType = typeof<string[]> then
-                            $"{checkedCall}.Select(item => item ?? throw new global::System.InvalidOperationException({message})).ToArray()"
-                        else fromClr returnType result checkedCall
+                    if link.DirectImport then
+                        let message = quote $".NET method '{declaring.FullName}.{memberName}' returned an unexpected null."
+                        directResult message returnType result call
                     elif returnType.ContainsGenericParameters then call else fromClr returnType result call)
         for declaration in program.Declarations do knownBindings.[declaration.Id] <- declaration.Value
         let mutable recursiveClosureEnvironment: Map<Lir.SymbolId,string> option=None
