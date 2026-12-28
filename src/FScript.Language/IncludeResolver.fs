@@ -14,6 +14,7 @@ module IncludeResolver =
         { Import: string -> Span -> unit
           TypeName: string -> string -> Span -> string
           EnumLiteral: string -> string -> string -> Span -> Literal option
+          GenericConstructor: string -> string -> TypeRef list -> Expr list -> Span -> Expr
           Member: string -> string -> string -> Expr list -> Span -> Expr }
 
 #if FABLE_COMPILER
@@ -438,6 +439,10 @@ module IncludeResolver =
             | EVar (name, span) ->
                 EVar(rewriteValueName boundNames name, span)
             | EEvaluationType _ | EClosureSignature _ -> invalidOp "Includes resolve before type inference."
+            | ETypeApply (EFieldGet(EVar(root,_),typ,_), arguments, span)
+                when namespaces.ContainsKey root && not (boundNames.Contains root) ->
+                let ns,resolver = namespaces[root]
+                resolver.GenericConstructor ns typ (List.map (rewriteTypeRef (typeName span)) arguments) supplied span
             | ETypeApply (target, arguments, span) ->
                 ETypeApply (rewriteExpr boundNames target, List.map (rewriteTypeRef (typeName span)) arguments, span)
             | ENameOf (name, span) ->

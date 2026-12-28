@@ -4,6 +4,8 @@ import dotnet::System.Text as Text
 import dotnet::System.Globalization as Culture
 import dotnet::System.IO as IO
 import dotnet::System.Linq as Linq
+import dotnet::System.Net.Http as Http
+import dotnet::System.Collections.Generic as Generic
 import dotnet::System.Drawing as Drawing
 import dotnet::System.Net as Net
 import dotnet::System.Text.RegularExpressions as Rx
@@ -86,4 +88,12 @@ let options = both &&& ~Rx.RegexOptions.Multiline
 let matched = Rx.Regex.IsMatch "Hello" "^hello$" options
 let enums = (date.DayOfWeek, weekend, matched, options.has Rx.RegexOptions.IgnoreCase)
 
-(basics, conversions, objects, outputs, enums)
+// Construct a request locally. No network request is sent.
+use request = Http.HttpRequestMessage Http.HttpMethod.Get "https://example.com"
+// MatchCollection becomes a list. ToDictionary returns an immutable FScript map.
+let matches = Rx.Regex.Matches "red blue" "[a-z]+"
+let words = List.map (fun m -> m.Value) matches
+let byLength = Linq.Enumerable.ToDictionary words String.length
+let word = Generic.CollectionExtensions.GetValueOrDefault byLength 4 "missing"
+
+(basics, conversions, objects, outputs, enums, request.Method.Method, word)

@@ -44,6 +44,21 @@ binding. Nullable generic returns are resolved after the type arguments are
 known so a nullable reference can introduce an option without changing
 ordinary value types.
 
+The framework set includes `System.Net.Http`. Synchronous HTTP operations
+use the same direct imports and resource cleanup as other framework calls.
+Concrete collection results must expose one unambiguous `IEnumerable<T>`.
+Dictionary detection precedes enumerable projection to retain key and value
+types. Only a closed `Dictionary<K,V>` constructor can use the explicit
+generic constructor hook. The resolver specializes both map positions and
+checks conditional nullability on generic outputs after closing the method.
+
+The interpreter builds a new CLR dictionary for every map argument and
+checks decoded entries for key collisions. Executable LIR reuses the map
+adapters from library calls. Generated C# and assembly output use typed
+dictionary copies and a sorted `OrderedMap` snapshot with duplicate checks.
+These conversions use the existing LIR map and list shapes. The only
+legacy `IDictionary` projection is the string contract on the environment API.
+
 For synchronous delegate parameters, Runtime reads the delegate's `Invoke`
 signature and projects it as a curried function. A literal lambda's arity
 helps distinguish indexed overloads and string replacements before member

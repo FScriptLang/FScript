@@ -19,6 +19,42 @@ type DotNetImportTests() =
         prepared, IrArtifact.deserialize (IrArtifact.serialize program) |> unwrap
 
     [<Test>]
+    member _.``Multiple HTTP resources and collection snapshots agree after serialization and compilation`` () =
+        let prepared,program = prepare """import dotnet::System as Bcl
+import dotnet::System.Collections.Generic as Generic
+import dotnet::System.Net.Http as Http
+import dotnet::System.Text.RegularExpressions as Rx
+import dotnet::System.Linq as Linq
+import dotnet::System.Diagnostics as D
+use client = Http.HttpClient()
+use request = Http.HttpRequestMessage Http.HttpMethod.Get "https://example.com"
+use content = Http.StringContent "hello"
+let matches = Rx.Regex.Matches "ab" "."
+let values = matches |> List.map (fun m -> m.Value)
+let empty = Generic.Dictionary<string,int>()
+let nums = Linq.Enumerable.ToDictionary [3;1;2] (fun n -> n) (fun n -> n * 2)
+let found = Generic.CollectionExtensions.GetValueOrDefault nums 3 0
+let added = Generic.CollectionExtensions.TryAdd nums 4 8
+let ro = Generic.CollectionExtensions.AsReadOnly nums
+let (ok, removed) = Generic.CollectionExtensions.Remove { [1] = "one" } 2
+let env: string option map = (D.ProcessStartInfo "demo").Environment
+let legacy: string map = Bcl.Environment.GetEnvironmentVariables()
+let nullable = Linq.Enumerable.ToDictionary [1;2] (fun n -> n = 1) (fun n -> if n = 1 then Some "yes" else None)
+[Map.count env = Map.count legacy; Map.values nullable = [None;Some "yes"]; request.Method.Method = "GET"; client.Timeout.TotalSeconds > 0.0; values = ["a";"b"];
+ Map.count empty = 0; Map.keys nums = [1;2;3]; found = 6; added; Map.count ro = 3; (ok,removed) = (false,None)]"""
+        let context = { ScriptName = None; Arguments = [] }
+        let bindings = prepared.Bindings |> List.map (fun b -> b.Function, b.Method)
+        match (LirInterpreter.executeWithDotNetImports context HostPermissions.Native bindings program |> unwrap).Value with
+        | VList values -> Assert.That(values, Is.EqualTo(List.replicate 11 (VBool true)))
+        | value -> Assert.Fail(sprintf "Unexpected result %A" value)
+        let expected = "[" + String.concat ";" (List.replicate 11 "true") + "]"
+        Assert.That(Harness.execute program, Is.EqualTo(expected))
+        let target = (Harness.csharpAssembly [] program).GetType("Generated.Program") |> nonNull
+        let value = (target.GetMethod("Run") |> nonNull).Invoke(null,[||])
+        let formatted = (target.GetMethod("FormatResult") |> nonNull).Invoke(null,[|value|])
+        Assert.That(formatted, Is.EqualTo(expected))
+
+    [<Test>]
     member _.``Use and manual disposal preserve identity order and results across serialized and compiled targets`` () =
         let prepared,program = prepare """import dotnet::System.IO as IO
 import dotnet::System.Text.Json as Json

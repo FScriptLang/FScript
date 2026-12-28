@@ -218,6 +218,40 @@ synchronous contract. Async-only resources, tasks and `DisposeAsync` remain
 outside the supported projections. The usual framework, signature and
 `Native` permission checks apply.
 
+## Synchronous HTTP
+
+Import `System.Net.Http` to construct clients, requests, responses and content.
+This example prepares a request locally without sending it.
+
+```fsharp
+import dotnet::System.Net.Http as Http
+
+use client = Http.HttpClient()
+use request = Http.HttpRequestMessage Http.HttpMethod.Get "https://example.com"
+(request.Method.Method, client.Timeout.TotalSeconds > 0.0)  // ("GET", true)
+```
+
+For synchronous network access, call `client.Send request`. Read the body
+before the response goes out of scope. The following function only sends a
+request when called.
+
+```fsharp
+import dotnet::System.Net.Http as Http
+import dotnet::System.IO as IO
+
+let readText (client: Http.HttpClient) (url: string) =
+    use request = Http.HttpRequestMessage Http.HttpMethod.Get url
+    use response = client.Send request
+    use reader = IO.StreamReader (response.Content.ReadAsStream())
+    (response.IsSuccessStatusCode, reader.ReadToEnd())
+```
+
+Reuse the client across calls and dispose it when finished. Synchronous
+calls block the executing thread. Task-returning methods such as `GetAsync`
+remain unsupported. Direct imports require `Native` and can use the host's
+network access even without the standard library's `Network` permission.
+See [trust and targets](#trust-and-targets) before enabling them.
+
 ## Interfaces and abstract classes
 
 Use a public interface or abstract class in an annotation or receive it from
@@ -309,7 +343,7 @@ is printed. Explicit numeric conversions and enum parsing are out of scope.
 ## Supported signatures
 
 The resolver looks up public members on visible types in System namespaces. The framework set covers assemblies containing
-Object, Console, Uri, File, Regex, SHA256, Process, IPAddress, JsonDocument, Point and
+Object, Console, Uri, File, Regex, SHA256, Process, IPAddress, HttpClient, JsonDocument, Point and
 Enumerable. Only eligible signatures are usable. The namespace alone grants no
 access to third-party assemblies.
 
@@ -321,6 +355,10 @@ access to third-party assemblies.
 | String | string |
 | Nullable value or annotated nullable reference | option of the projected type |
 | `T[]`, `List<T>`, `IList<T>`, `IReadOnlyList<T>`, `ICollection<T>`, `IReadOnlyCollection<T>`, `IEnumerable<T>` | list of the projected element type |
+| Concrete collection result with one supported `IEnumerable<T>` element type | list of the projected element type |
+| `Dictionary<K,V>`, `IDictionary<K,V>`, `IReadOnlyDictionary<K,V>` | `V map[K]` |
+| `ReadOnlyDictionary<K,V>` result | `V map[K]` |
+| `Environment.GetEnvironmentVariables()` | `string map` |
 | Public enum, including nested enums | Nominal enum type |
 | Supported class, interface or struct | Opaque nominal type |
 | Void result | unit |
@@ -358,6 +396,63 @@ Only use finite results that fit in memory. An unbounded enumerable can exhaust
 memory. Collections can contain supported scalars, objects or their nullable forms.
 Snapshots copy the container and preserve the identity of class elements. Arrays
 must be one-dimensional and zero-based.
+
+### Concrete collection results
+
+A public, concrete reference type in the framework set can be read as a
+list when it implements a single `IEnumerable<T>` with a supported element
+type. Disposable containers are excluded. FScript enumerates the result at
+the call, so any lazy work or failure happens there. For example, use
+`List.length` on a projected `MatchCollection` and retain access to each
+match's properties.
+
+```fsharp
+import dotnet::System.Text.RegularExpressions as Rx
+
+let matches = Rx.Regex.Matches "red blue" "[a-z]+"
+let words = List.map (fun m -> m.Value) matches
+(List.length matches, words)  // (2, ["red";"blue"])
+```
+
+This conversion applies to results only. A list argument can still supply
+an array or one of the supported generic list interfaces. It cannot supply
+an arbitrary concrete collection parameter.
+
+### Dictionaries and maps
+
+Dictionary results become immutable FScript maps. String, integer and Boolean
+keys use FScript ordering. A string key uses ordinal comparison. A CLR
+dictionary's custom comparer and insertion order do not carry over. Conversion
+fails if two distinct keys would become the same FScript key. Keys and values
+use the usual checked numeric conversions. Values can also be supported
+objects or options. A snapshot preserves the identity of class values.
+
+```fsharp
+import dotnet::System.Linq as Linq
+import dotnet::System.Collections.Generic as Generic
+
+let byLength = Linq.Enumerable.ToDictionary ["blue"; "red"] String.length
+let word = Generic.CollectionExtensions.GetValueOrDefault byLength 4 "missing"
+let added = Generic.CollectionExtensions.TryAdd byLength 5 "green"
+(Map.keys byLength, word, added, Map.count byLength)  // ([3;4], "blue", true, 2)
+```
+
+Every map argument becomes a fresh CLR dictionary. Here `TryAdd` succeeds
+on that copy and the original map still has two entries. Use `Map.add` to
+keep an updated map. A missing reference value from
+`CollectionExtensions.Remove` is returned as `(false, None)`. For an integer
+value the CLR default produces `(false, 0)`.
+
+Use `Map.empty` for an empty FScript map. The direct constructor
+`Generic.Dictionary<string,int>()` also returns a map snapshot. Its type
+arguments name the key and value types explicitly. The value type may be
+`string`, `int`, `bool`, `float` or a supported nominal import. A copy
+constructor such as `Generic.Dictionary<string,int> scores` takes an existing map.
+
+`Environment.GetEnvironmentVariables()` has a legacy `IDictionary` signature.
+FScript checks its entries as string keys and values. Other non-generic
+dictionaries have no automatic projection. Use `variables["HOME"]` to look
+up one entry in the snapshot without printing the whole environment.
 
 ### Nullability
 
@@ -457,9 +552,9 @@ result to a single `int` leaves the Int32 and UInt32 overloads tied.
 Parameter arrays require an explicit list. Object projection covers public, non-nested, non-generic
 classes, interfaces and structs from the framework set. The scalar and collection rules
 above take precedence. Async-only disposable objects, standalone delegate values,
-arbitrary enumerable types, byref-like types and additional numeric
+enumerables outside the supported shapes, byref-like types and additional numeric
 types are excluded. Fields other than enum constants, indexers, nested
-collections, dictionaries, tasks and NuGet discovery are outside
+collections, tasks and NuGet discovery are outside
 this milestone.
 
 ### Generic methods
@@ -499,14 +594,16 @@ output parameter.
   before passing the function elsewhere.
 - Collections follow the existing snapshot rules. A generic parameter can
   describe an element, but a list cannot itself fill a scalar type parameter.
-  Nested collection projections and generic class construction remain unsupported.
+  Nested collection projections remain unsupported. The
+  [dictionary constructor](#dictionaries-and-maps) is the only supported
+  generic class constructor.
 - A plain `T` preserves the chosen type. A nullable generic return can add
   an option for a reference. For example, `Linq.Enumerable.FirstOrDefault empty`
   returns `None` for the empty string list above. An empty list of plain
   integers gives the CLR default `0`.
 
 Unsatisfied CLR constraints and unresolved type arguments are type errors.
-There is no explicit type argument syntax. Methods requiring dynamic code
+Method type arguments are inferred. Methods requiring dynamic code
 generation or unreferenced metadata remain unavailable.
 
 ### Synchronous callbacks
@@ -613,9 +710,7 @@ a function. Selecting a member on it can identify the missing required
 parameter. Supply the exponent when calling `power`.
 
 Lookup distinguishes unknown names, missing public members and unsupported
-signatures. A known type in the excluded `System.Net.Http` assembly receives
-an unavailable-assembly diagnostic. Unknown names are resolved only against
-the known framework metadata.
+signatures. Names are resolved only against the known framework metadata.
 
 Hosts can call `DotNetDiagnostics.tryGet` on a caught `TypeException` to
 retrieve the issue, source span, member, candidates and rejection details

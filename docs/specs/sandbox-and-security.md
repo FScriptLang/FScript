@@ -122,6 +122,11 @@ externs, including loopback and private destinations reachable by the host.
 host cancellation. Script task operations still require `Threading`. Explicit
 `All` selections include `Network`. See the [HTTP contract](./http.md).
 
+A trusted `System.Net.Http` import uses the direct .NET route. Granting
+`Native` to a host that enables these imports allows synchronous network
+access independently of `Network`. The standard HTTP module policy above
+continues to apply to its own calls.
+
 ## Child process execution
 
 Runtime supplies Process functions and data types through default externs. Process.exec requires Native and returns an asynchronous I/O task without requesting Threading; script Task operations retain Threading checks. Process.defaults, ProcessOptions, and ProcessResult require no grants. The SDK has no worker scheduling or awaiting API. `Native` grants trust in code with host OS access; `Threading` authorizes script task operations, not the underlying library I/O.

@@ -537,7 +537,13 @@ module CSharpBackend =
         // Direct imports retain both halves of the selected conversion in LIR.
         // Cast to the precise parameter type so C# cannot reselect an overload.
         let directElement (native: System.Type) =
-            if native.IsArray then native.GetElementType() |> nonNull else native.GenericTypeArguments[0]
+            if native.IsArray then native.GetElementType() |> nonNull
+            elif native.IsGenericType && native.GetGenericTypeDefinition() = typedefof<Collections.Generic.IEnumerable<_>> then
+                native.GenericTypeArguments[0]
+            else
+                native.GetInterfaces()
+                |> Array.filter (fun t -> t.IsGenericType && t.GetGenericTypeDefinition() = typedefof<Collections.Generic.IEnumerable<_>>)
+                |> Array.exactlyOne |> fun t -> t.GenericTypeArguments[0]
         let rec directArgument semantic (native: System.Type) code =
             let core = Nullable.GetUnderlyingType(native) |> Option.ofObj |> Option.defaultValue native
             let target = typeName native
@@ -546,6 +552,11 @@ module CSharpBackend =
                 let v = fresh "optional"
                 let converted = directArgument t core (valueMember v)
                 wrap target $"var {v} = {code}; return {v}.HasValue ? ({target})({converted}) : default!;"
+            | TMap(k,v) ->
+                let entry = fresh "entry"
+                let key = directArgument k native.GenericTypeArguments[0] (entry + ".Key")
+                let value = directArgument v native.GenericTypeArguments[1] (entry + ".Value")
+                $"(({target})({code}).Entries.ToDictionary({entry} => {key}, {entry} => {value}))"
             | TList t ->
                 let item = fresh "element"
                 let converted = directArgument t (directElement native) item
@@ -563,6 +574,22 @@ module CSharpBackend =
             | TOption t ->
                 let v = fresh "returned"
                 wrap (csType semantic) $"var {v} = {code}; return {directOptional message native t v};"
+            | TMap(k,v) ->
+                let entry = fresh "entry"
+                let source,key,value =
+                    if native = typeof<Collections.IDictionary> then
+                        // Only Environment.GetEnvironmentVariables uses this legacy shape.
+                        $"{guarded}.Cast<global::System.Collections.DictionaryEntry>()",
+                        $"((string){entry}.Key)", $"((string?)({entry}.Value) ?? throw new InvalidOperationException({message}))"
+                    else
+                        let element = native.GenericTypeArguments[1]
+                        let value =
+                            match v with
+                            | TOption t -> directOptional message element t (entry + ".Value")
+                            | _ -> directResult message element v (entry + ".Value")
+                        guarded, directResult message native.GenericTypeArguments[0] k (entry + ".Key"), value
+                let target = csType semantic
+                $"{target}.Snapshot({source}.Select({entry} => new {target}.Entry({key}, {value})))"
             | TList t ->
                 let item = fresh "element"
                 let converted = directResult message (directElement native) t item

@@ -39,7 +39,7 @@ module DotNetImports =
     let private framework = lazy (
         [ typeof<obj>; typeof<System.Drawing.Point>; typeof<System.Linq.Enumerable>; typeof<Console>; typeof<Uri>; typeof<System.IO.File>; typeof<System.Text.RegularExpressions.Regex>
           typeof<System.Security.Cryptography.SHA256>; typeof<System.Diagnostics.Process>
-          typeof<System.Net.IPAddress>; typeof<System.Text.Json.JsonDocument> ]
+          typeof<System.Net.IPAddress>; typeof<Net.Http.HttpMethod>; typeof<System.Text.Json.JsonDocument> ]
         |> List.map _.Assembly |> List.distinct)
 
     // NullabilityInfoContext is available on .NET 6+, but Runtime also targets
@@ -63,9 +63,13 @@ module DotNetImports =
         let nullable input info =
             property (if input then "WriteState" else "ReadState") info |> Option.exists (fun state -> string state = "Nullable")
 
+        let generic index info =
+            property "GenericTypeArguments" info |> Option.bind (fun items ->
+                let args = items :?> Array
+                if index < args.Length then args.GetValue(index) |> Option.ofObj else None)
+
         let element array info =
-            if array then property "ElementType" info
-            else property "GenericTypeArguments" info |> Option.bind (fun items -> (items :?> Array).GetValue(0) |> Option.ofObj)
+            if array then property "ElementType" info else generic 0 info
 
     let private collectionTypes =
         [ typedefof<Collections.Generic.List<_>>; typedefof<Collections.Generic.IList<_>>
@@ -76,6 +80,29 @@ module DotNetImports =
         if t.IsSZArray then Some(t.GetElementType() |> nonNull)
         elif t.IsGenericType && List.contains (t.GetGenericTypeDefinition()) collectionTypes then Some t.GenericTypeArguments[0]
         else None
+
+    let private dictionary = typedefof<Collections.Generic.Dictionary<_,_>>
+    let private dictionaryShape input (t: System.Type) =
+        if not t.IsGenericType then false
+        else
+            let def = t.GetGenericTypeDefinition()
+            def = dictionary || def = typedefof<Collections.Generic.IDictionary<_,_>> ||
+            def = typedefof<Collections.Generic.IReadOnlyDictionary<_,_>> ||
+            (not input && def = typedefof<Collections.ObjectModel.ReadOnlyDictionary<_,_>>)
+
+    // Eager snapshots only need an unambiguous element type. A fresh List<T>
+    // cannot satisfy an arbitrary concrete collection parameter in reverse.
+    let private concreteElement (t: System.Type) =
+        if t = typeof<string> || t.IsAbstract || t.IsValueType || not t.IsVisible ||
+           typeof<IDisposable>.IsAssignableFrom t || typeof<IAsyncDisposable>.IsAssignableFrom t ||
+           not (typeof<Collections.IEnumerable>.IsAssignableFrom t) ||
+           not (List.contains t.Assembly framework.Value) then None
+        else
+            t.GetInterfaces()
+            |> Array.choose (fun i ->
+                if i.IsGenericType && i.GetGenericTypeDefinition() = typedefof<Collections.Generic.IEnumerable<_>>
+                then Some i.GenericTypeArguments[0] else None)
+            |> function [|item|] -> Some item | _ -> None
 
     // A selected script type paired with the exact CLR parameter (or return)
     // is the conversion plan. Both are retained in typed LIR.
@@ -174,18 +201,28 @@ module DotNetImports =
             // An unconstrained T inherits the caller's nullability. Reflection
             // reports it as nullable even for an ordinary IEnumerable<T>.
             if t.IsGenericParameter then projections else optional info t projections
-        // OrderBy results are snapshotted. An ordinary list cannot supply the
-        // ordering contract required by ThenBy.
-        let element =
-            if not input && native.IsGenericType && native.GetGenericTypeDefinition() = typedefof<Linq.IOrderedEnumerable<_>> then
-                Some native.GenericTypeArguments[0]
-            else elementType native
-        match element with
-        | None -> scalar info native
-        | Some t ->
-            scalar (Nullability.element native.IsArray info) t
-            |> List.map (fun p -> { p with Script = TList p.Script; CollectionCost = if native.IsArray then 0 else 1 })
-            |> optional info native
+        if dictionaryShape input native then
+            let args = native.GenericTypeArguments
+            [ for key in scalar None args[0] do
+                match key.Script with
+                | TString | TInt | TBool | TVar _ ->
+                    for value in scalar (Nullability.generic 1 info) args[1] do
+                        yield { value with Script = TMap(key.Script,value.Script)
+                                           Numeric = key.Numeric + value.Numeric; CollectionCost = 1 }
+                | _ -> () ]
+        else
+            let element =
+                match elementType native with
+                | Some item -> Some item
+                | None when input -> None
+                | None when native.IsGenericType && native.GetGenericTypeDefinition() = typedefof<Linq.IOrderedEnumerable<_>> ->
+                    Some native.GenericTypeArguments[0]
+                | None -> concreteElement native
+            match element with
+            | None -> scalar info native
+            | Some t ->
+                scalar (Nullability.element native.IsArray info) t
+                |> List.map (fun p -> { p with Script = TList p.Script; CollectionCost = if native.IsArray then 0 else 1 })
 
     let private accessor (m: MethodBase) prefix = m.IsSpecialName && m.Name.StartsWith(prefix, StringComparison.Ordinal)
 
@@ -229,6 +266,27 @@ module DotNetImports =
             [ { plain signature with Numeric = result.Numeric + (inputs |> List.sumBy (fun ps -> ps.Head.Numeric)) } ]
         | _ -> []
 
+    let private combinedResult returned outputs =
+        match returned, List.map snd outputs with
+        | t, [] -> t
+        | TUnit, [t] -> t
+        | TUnit, items -> TTuple items
+        | t, items -> TTuple(t :: items)
+
+    // For example, CollectionExtensions.Remove can return null through
+    // out TValue only when TValue specializes to a reference type.
+    let private nullableOutputs (m: MethodBase) =
+        if not m.IsGenericMethodDefinition then Set.empty
+        else
+            m.GetParameters()
+            |> Array.choose (fun p ->
+                if p.IsOut && p.ParameterType.IsByRef && (p.ParameterType.GetElementType() |> nonNull).IsGenericParameter &&
+                   p.CustomAttributes |> Seq.exists (fun a ->
+                       a.AttributeType.FullName = "System.Diagnostics.CodeAnalysis.MaybeNullWhenAttribute" ||
+                       a.AttributeType.FullName = "System.Diagnostics.CodeAnalysis.MaybeNullAttribute") then Some p.Position
+                else None)
+            |> Set.ofArray
+
     let private candidate register read (rejections: ResizeArray<Rejection>) (declaring: System.Type) (method: MethodBase) =
         let setter = accessor method "set_"
         let getter = accessor method "get_"
@@ -271,8 +329,16 @@ module DotNetImports =
             let result, attributes =
                 match method with
                 | :? MethodInfo as m when not setter ->
-                    let output = if m.ReturnType = typeof<Void> then [plain TUnit] else project register false (read m.ReturnParameter) m.ReturnType
+                    let output =
+                        if m.ReturnType = typeof<Void> then [plain TUnit]
+                        // This API guarantees string entries despite the legacy
+                        // IDictionary signature. Never infer object projections.
+                        elif declaring = typeof<Environment> && m.Name = "GetEnvironmentVariables" && m.ReturnType = typeof<Collections.IDictionary> then
+                            [plain (TMap(TString,TString))]
+                        else project register false (read m.ReturnParameter) m.ReturnType
                     output, m.ReturnParameter.CustomAttributes
+                | _ when method.IsConstructor && dictionaryShape false declaring ->
+                    project register false None declaring, Seq.empty
                 | _ -> [plain (TNamed(register declaring))], Seq.empty
             match result with
             | [output] when projectedOutputs.Length = outputs.Length && not (List.exists List.isEmpty inputs) ->
@@ -288,12 +354,7 @@ module DotNetImports =
                         List.exists2 (fun (p: ParameterInfo) a ->
                             conditions.Contains(p.Name |> nonNull) && (match a.Script with TOption _ -> false | _ -> true)) parameters args
                     let returnType = match output.Script with TOption t when guaranteed -> t | t -> t
-                    let resultType =
-                        match returnType, List.map snd projectedOutputs with
-                        | t, [] -> t
-                        | TUnit, [t] -> t
-                        | TUnit, items -> TTuple items
-                        | t, items -> TTuple(t :: items)
+                    let resultType = combinedResult returnType projectedOutputs
                     let types = if args.IsEmpty && not (getter && instance) then [TUnit] else List.map _.Script args
                     let types = if instance then receiverType register declaring :: types else types
                     yield { Method = method; Plan = None; Arity = types.Length; Return = returnType; Outputs = projectedOutputs
@@ -334,14 +395,9 @@ module DotNetImports =
         lookupType typeName |> Option.filter (fun t -> not t.ContainsGenericParameters)
 
     let private unknownType span (name: string) =
-        // Diagnostic-only exact lookup. Never add this assembly to the import set.
-        if name.StartsWith("System.Net.Http.", StringComparison.Ordinal) &&
-           typeof<Net.Http.HttpMethod>.Assembly.GetType(name,false,false) <> null then
-            report span name (UnavailableAssembly "System.Net.Http") [] []
-        else
-            match [1..8] |> List.tryPick (fun arity -> lookupType $"{name}`{arity}") with
-            | Some _ -> report span name (UnsupportedType "Open generic types are unsupported.") [] []
-            | None -> report span name UnknownType [] []
+        match [1..8] |> List.tryPick (fun arity -> lookupType $"{name}`{arity}") with
+        | Some _ -> report span name (UnsupportedType "Open generic types are unsupported.") [] []
+        | None -> report span name UnknownType [] []
 
     let private memberDisplay (declaring: System.Type) memberName =
         if memberName = ".ctor" then declaring.FullName + " constructor"
@@ -365,7 +421,7 @@ module DotNetImports =
                 // Bind the contract even for explicit interface implementations.
                 [| (typeof<IDisposable>.GetMethod("Dispose") |> nonNull) :> MethodBase |]
             elif memberName = ".ctor" then
-                if declaring.IsAbstract || not (objectType declaring) then report span name (UnsupportedType (unsupported declaring)) [] []
+                if declaring.IsAbstract || not (objectType declaring || dictionaryShape true declaring) then report span name (UnsupportedType (unsupported declaring)) [] []
                 let constructors = declaring.GetConstructors() |> Array.map (fun c -> c :> MethodBase)
                 if declaring.IsValueType && not (constructors |> Array.exists (fun c -> c.GetParameters().Length = 0)) then
                     // Implicit zero initialization has no ConstructorInfo. Keep a
@@ -490,6 +546,18 @@ module DotNetImports =
         | VHostManaged host when native.IsInstanceOfType host.Payload -> host.Payload
         | VOption None -> null
         | VOption(Some v) -> argument native v
+        | VMap values ->
+            let types = native.GenericTypeArguments
+            let result = Activator.CreateInstance(dictionary.MakeGenericType(types)) :?> Collections.IDictionary
+            for KeyValue(key,value) in values do
+                let scalar =
+                    match key with
+                    | MKString s -> VString s
+                    | MKBool b -> VBool b
+                    | MKInt i -> VInt i
+                    | _ -> invalidArg "key" "Unsupported .NET dictionary key."
+                result.Add(argument types[0] scalar |> nonNull, argument types[1] value)
+            box result
         | VList values ->
             let element = elementType native |> Option.get
             if native.IsArray then
@@ -518,6 +586,31 @@ module DotNetImports =
         | TUnit, _ -> VUnit
         | TOption t, v -> VOption(Option.ofObj v |> Option.map (decode t))
         | _, null -> invalidOp "Unexpected null returned by .NET."
+        | TMap(k,v), (:? Collections.IEnumerable as items) ->
+            let mutable result = Map.empty
+            let add key value =
+                let key =
+                    match decode k key with
+                    | VString s -> MKString s
+                    | VBool b -> MKBool b
+                    | VInt n -> MKInt n
+                    | _ -> invalidOp "Unsupported .NET dictionary key."
+                if result.ContainsKey key then invalidOp "Duplicate key in .NET dictionary snapshot."
+                result <- result.Add(key,decode v value)
+            match items with
+            | :? Collections.IDictionary as dict ->
+                let it = dict.GetEnumerator()
+                try
+                    while it.MoveNext() do add it.Key it.Value
+                finally
+                    match it with :? IDisposable as d -> d.Dispose() | _ -> ()
+            | _ ->
+                // An IReadOnlyDictionary need not implement IDictionary.
+                for pair in items do
+                    let pair = nonNull pair
+                    let t = pair.GetType()
+                    add ((t.GetProperty("Key") |> nonNull).GetValue pair) ((t.GetProperty("Value") |> nonNull).GetValue pair)
+            VMap result
         | TList t, (:? Collections.IEnumerable as items) ->
             items |> Seq.cast<obj | null> |> Seq.map (decode t) |> List.ofSeq |> VList
         | TNamed name, payload when Types.isEnumName name ->
@@ -671,7 +764,7 @@ module DotNetImports =
                 TFun(parameter,openInputs (index+1) rest)
             | result -> result
         let template c =
-            if nullableGenericResult c.Method then
+            if nullableGenericResult c.Method || (not c.Outputs.IsEmpty && not (nullableOutputs c.Method).IsEmpty) then
                 id <- id + 1
                 let rec result = function TFun(a,b) -> TFun(a,result b) | _ -> TVar id
                 result c.Signature
@@ -688,6 +781,7 @@ module DotNetImports =
         | TBitwise _, TNamed n -> Types.isFlagsName n
         | TNumeric _, (TInt | TFloat) -> true
         | TIntegerLiteral _, TInt -> true
+        | TMap(a,b), TMap(x,y)
         | TFun(a,b), TFun(x,y) -> matches a x && matches b y
         | TList a, TList b | TOption a, TOption b -> matches a b
         | TTuple xs, TTuple ys -> xs.Length = ys.Length && List.forall2 matches xs ys
@@ -701,6 +795,7 @@ module DotNetImports =
         let mutable substitutions = Map.empty
         let mutable conflict = false
         let nullableResult = nullableGenericResult definition
+        let optionalOut = if choice.Outputs.IsEmpty then Set.empty else nullableOutputs definition
         let rec collect template actual =
             match template,actual with
             | _, (TVar _ | TNumeric _ | TBitwise _) -> ()
@@ -710,6 +805,7 @@ module DotNetImports =
                 | _ when not (Types.ftvType t).IsEmpty -> ()
                 | None -> substitutions <- Map.add i t substitutions
                 | Some previous -> if previous <> t then conflict <- true
+            | TMap(a,b),TMap(x,y)
             | TFun(a,b),TFun(x,y) -> collect a x; collect b y
             | TOption t,TOption v | TList t,TList v -> collect t v
             | TTuple ts,TTuple vs when ts.Length = vs.Length -> List.iter2 collect ts vs
@@ -728,6 +824,7 @@ module DotNetImports =
         let rec gather signature evidence =
             match signature,evidence with
             | TFun(a,b),TFun(x,y) -> collect a x; gather b y
+            | _ when not optionalOut.IsEmpty -> ()
             | TVar i,TOption t when nullableResult ->
                 if not (substitutions.ContainsKey i) then collect signature t
             | _ -> collect signature evidence
@@ -735,22 +832,26 @@ module DotNetImports =
         if conflict then Error "Conflicting types for a repeated generic parameter."
         elif substitutions.Count < parameters.Length then Ok choice
         else
-            let arguments = parameters |> Array.choose (fun p -> native substitutions[p.GenericParameterPosition+1])
-            if arguments.Length <> parameters.Length then Error "Generic arguments must be supported scalar or nominal .NET types."
-            elif definition.DeclaringType = typeof<Enum> && not arguments[0].IsEnum then
+            let nativeArgs = parameters |> Array.choose (fun p -> native substitutions[p.GenericParameterPosition+1])
+            if nativeArgs.Length <> parameters.Length then Error "Generic arguments must be supported scalar or nominal .NET types."
+            elif definition.DeclaringType = typeof<Enum> && not nativeArgs[0].IsEnum then
                 Error "System.Enum requires an enum type argument."
             else
                 try
-                    let method = definition.MakeGenericMethod(arguments)
+                    let method = definition.MakeGenericMethod(nativeArgs)
                     let substitute = Types.substitute substitutions
-                    let rec result = function
-                        | TFun(a,b) -> TFun(substitute a,result b)
-                        | t when nullableResult && not method.ReturnType.IsValueType ->
-                            match substitute t with TOption _ as opt -> opt | core -> TOption core
-                        | t -> substitute t
+                    let optional t = match t with TOption _ -> t | _ -> TOption t
+                    let returned = substitute choice.Return
+                    let returned = if nullableResult && not method.ReturnType.IsValueType then optional returned else returned
+                    let outputs = choice.Outputs |> List.map (fun (i,t) ->
+                        let value = substitute t
+                        if optionalOut.Contains i && not (method.GetParameters().[i].ParameterType.GetElementType() |> nonNull).IsValueType then
+                            i,optional value
+                        else i,value)
+                    let result = combinedResult returned outputs
                     let rec close c =
-                        { c with Method = method; Signature = result c.Signature; Return = result c.Return
-                                 Outputs = c.Outputs |> List.map (fun (i,t) -> i,substitute t)
+                        let signature = List.foldBack (fun arg rest -> TFun(substitute arg,rest)) (arguments c.Signature) result
+                        { c with Method = method; Signature = signature; Return = returned; Outputs = outputs
                                  Plan = c.Plan |> Option.map (fun (original,slots) -> close original,slots) }
                     Ok (close choice)
                 with :? ArgumentException -> Error "The inferred type arguments do not satisfy the CLR generic constraints."
@@ -943,6 +1044,24 @@ module DotNetImports =
                         Some(LEnum(enumValue t (f.GetRawConstantValue() |> nonNull)))
                     | _ -> fail span $"Unknown enum constant '{typ}.{field}'."
                 | _ -> None
+              GenericConstructor = fun ns typ arguments supplied span ->
+                let name = ns + "." + typ
+                let scalar = function
+                    | TRName "string" -> typeof<string>
+                    | TRName "bool" -> typeof<bool>
+                    | TRName "int" -> typeof<int64>
+                    | TRName "float" -> typeof<double>
+                    | TRName n when types.ContainsKey n -> types[n]
+                    | _ -> fail span "Dictionary arguments must be supported scalar or imported types."
+                match name,arguments with
+                | "System.Collections.Generic.Dictionary",[key;value] ->
+                    let k = scalar key
+                    if k <> typeof<string> && k <> typeof<int64> && k <> typeof<bool> then
+                        fail span "Dictionary keys must be string, int or bool."
+                    let declaring = dictionary.MakeGenericType(k,scalar value)
+                    add declaring false ".ctor" false supplied span |> fst
+                | "System.Collections.Generic.Dictionary",_ -> fail span "Dictionary requires a key type and a value type."
+                | _ -> report span name (UnsupportedType "Only Dictionary supports explicit generic construction.") [] []
               Member = fun ns typ memberName supplied span ->
                 let typeName = ns + "." + typ
                 let declaring = findType typeName |> Option.defaultWith (fun () -> unknownType span typeName)

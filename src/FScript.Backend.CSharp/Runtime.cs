@@ -24,6 +24,15 @@ public sealed class OrderedMap<K, V>
     public Entry[] Entries { get; }
     public OrderedMap() : this(Array.Empty<Entry>()) { }
     public OrderedMap(Entry[] entries) { Entries = entries; }
+    public static OrderedMap<K,V> Snapshot(IEnumerable<Entry> items)
+    {
+        var entries = items.ToArray();
+        Array.Sort(entries, (a,b) => KeyOrder.Compare(a.Key,b.Key));
+        for (int i=1; i<entries.Length; ++i)
+            if (KeyOrder.Compare(entries[i-1].Key,entries[i].Key)==0)
+                throw new InvalidOperationException("Duplicate key in .NET dictionary snapshot.");
+        return new(entries);
+    }
     public Option<V> Find(K key)
     {
         foreach (var entry in Entries)

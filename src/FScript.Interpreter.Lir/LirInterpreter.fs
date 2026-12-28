@@ -128,6 +128,23 @@ module LirInterpreter =
 
     exception private SupportCallbackFailure of CompilerDiagnostic
 
+    let private toLanguageMap convert entries =
+        Value.VMap(entries |> List.map (fun (key,value) ->
+            let key =
+                match key with
+                | VString x -> MKString x | VInt x -> MKInt x | VBounded(r,x) -> MKBounded(r,x) | VBool x -> MKBool x
+                | VUnion(t,c,None) -> MKUnionCase(t,c)
+                | _ -> invalidOp "Unsupported map key."
+            key,convert value) |> Map.ofList)
+
+    let private fromLanguageMap convert entries =
+        VMap(entries |> Map.toList |> List.map (fun (key,value) ->
+            let key =
+                match key with
+                | MKString x -> VString x | MKInt x -> VInt x | MKBounded(r,x) -> VBounded(r,x) | MKBool x -> VBool x
+                | MKUnionCase(t,c) -> VUnion(t,c,None)
+            key,convert value))
+
     // Adapt only values at the boundary; library callback execution remains owned by LIR.
     let private invokeSupport apply span name arguments =
         let functions = System.Collections.Generic.Dictionary<ExternalFunction,LirValue>(HashIdentity.Reference)
@@ -140,13 +157,7 @@ module LirInterpreter =
             | VOption value -> Value.VOption(Option.map toLanguage value)
             | VUnion(t,c,p) -> Value.VUnionCase(t,c,Option.map toLanguage p)
             | VTypeToken t -> Value.VTypeToken t
-            | VMap entries ->
-                Value.VMap(entries |> List.map (fun (key,value) ->
-                    let key = match key with
-                              | VString x -> MKString x | VInt x -> MKInt x | VBounded(r,x) -> MKBounded(r,x) | VBool x -> MKBool x
-                              | VUnion(t,c,None) -> MKUnionCase(t,c)
-                              | _ -> invalidOp "Unsupported map key."
-                    key,toLanguage value) |> Map.ofList)
+            | VMap entries -> toLanguageMap toLanguage entries
             | value ->
                 let callback : ExternalFunction =
                     { RequiredPermissions = FScript.Language.HostPermissions.None; Name = "<lir callback>"; Arity = 1; Scheme = Forall([],TFun(TUnit,TUnit))
@@ -166,10 +177,7 @@ module LirInterpreter =
             | Value.VOption value -> VOption(Option.map fromLanguage value)
             | Value.VUnionCase(t,c,p) -> VUnion(t,c,Option.map fromLanguage p)
             | Value.VTypeToken t -> VTypeToken t
-            | Value.VMap entries ->
-                VMap(entries |> Map.toList |> List.map (fun (key,value) ->
-                    let key = match key with MKString x -> VString x | MKInt x -> VInt x | MKBounded(r,x) -> VBounded(r,x) | MKBool x -> VBool x | MKUnionCase(t,c) -> VUnion(t,c,None)
-                    key,fromLanguage value))
+            | Value.VMap entries -> fromLanguageMap fromLanguage entries
             | Value.VExternal(callback,[]) when functions.ContainsKey callback -> functions[callback]
             | _ -> invalidOp "Unsupported library result."
         let rec context () : ExternalCallContext =
@@ -987,6 +995,7 @@ module LirInterpreter =
             | VTuple items -> Value.VTuple(List.map toScript items)
             | VOption v -> Value.VOption(Option.map toScript v)
             | VList values -> Value.VList(List.map toScript values)
+            | VMap entries -> toLanguageMap toScript entries
             | _ -> invalidArg "value" "Unsupported .NET argument."
         let rec fromScript = function
             | Value.VUnit -> VUnit
@@ -998,6 +1007,7 @@ module LirInterpreter =
             | Value.VTuple items -> VTuple(List.map fromScript items)
             | Value.VOption v -> VOption(Option.map fromScript v)
             | Value.VList values -> VList(List.map fromScript values)
+            | Value.VMap entries -> fromLanguageMap fromScript entries
             | _ -> invalidArg "value" "Unsupported .NET result."
         // Preserve the actual signature so host validation also applies to
         // callbacks. Each curried application still runs in the LIR evaluator.

@@ -1,11 +1,12 @@
 # Direct .NET imports — BCL compatibility review
 
-With synchronous disposal, **77 of 91 tasks worked on the first attempt**.
-Two more worked after changing how the same member was called, bringing
-the total to **79 of 91 (86.8%)**. One remaining task had indistinguishable
-overloads and 11 hit an unavailable assembly or unsupported signature.
+With HTTP and collection projections, **89 of 99 tasks worked on the first attempt**.
+Five more worked after adjusting the call or using FScript operations on
+the returned collection. That brings the total to **94 of 99 (94.9%)**.
+One remaining task had indistinguishable overloads and four needed unsupported
+signatures.
 
-All 79 successes and two separately tested alternatives returned the expected
+All 94 successes and two separately tested alternatives returned the expected
 results in the AST interpreter, executable serialized LIR, generated C#,
 .NET IL and Native AOT. The largest observed gap was in resolving usable
 signatures. We saw no target-specific failures in this set.
@@ -23,14 +24,14 @@ The HTTP cases only construct or inspect objects. No requests are sent.
 | Text | 9 | 1 | 1 | 11 |
 | Math and parsing | 9 | 1 | 1 | 11 |
 | Dates and times | 7 | 0 | 0 | 7 |
-| Collections | 20 | 0 | 1 | 21 |
-| Regular expressions | 6 | 0 | 1 | 7 |
+| Collections | 27 | 1 | 0 | 28 |
+| Regular expressions | 7 | 1 | 0 | 8 |
 | URIs | 5 | 0 | 0 | 5 |
 | JSON | 3 | 0 | 2 | 5 |
-| HTTP | 0 | 0 | 4 | 4 |
+| HTTP | 4 | 0 | 0 | 4 |
 | Byte conversions and hashing | 5 | 0 | 0 | 5 |
-| Process and environment | 5 | 0 | 1 | 6 |
-| **Total** | **77** | **2** | **12** | **91** |
+| Process and environment | 5 | 1 | 0 | 6 |
+| **Total** | **89** | **5** | **5** | **99** |
 
 The [probe list](../benchmarks/bcl-compatibility/review.py) contains the
 exact expressions and assertions. Successful examples include reading files
@@ -63,7 +64,19 @@ Two additional probes passed directly. One checks that explicit disposal
 closes an alias. The other checks that a nested writer flushes its bytes
 before the underlying stream closes.
 
+On the previous 91 tasks, HTTP and collection projections raised the success
+count from 79 to 86. All four HTTP probes passed directly. The dictionary
+constructor, environment dictionary and regex match collection passed after
+a retry. The eight new tasks passed directly. They exercise dictionary
+creation, lookup, copying, mutation isolation, read-only views and the
+values of individual matches.
+
 ## Calls that needed help
+
+Three probes originally read `.Count` on a projected collection. Use
+`List.length` for `Regex.Matches` and `Map.count` for a constructed dictionary.
+The environment probe now looks up the test variable by key and checks its
+value. All three original attempts remain in the runner.
 
 In `text.Split "," Bcl.StringSplitOptions.None`, the second positional
 argument is a count. The retry uses
@@ -98,7 +111,7 @@ let bytes = (Text.UTF8Encoding()).GetBytes "A" // [65]
 let count = Rx.Regex.Count "ab" "."           // 2
 ```
 
-## Why 12 tasks were blocked
+## Why 5 tasks were blocked
 
 Each row counts a task once by its main obstacle. Several tasks would still
 need additional features after that obstacle was removed. The explanations
@@ -109,23 +122,17 @@ combine observed diagnostics, local .NET 11 metadata and the
 | ---: | --- | --- |
 | 1 | `String.Format` | The tested overload needs boxing an integer as `Object`. FScript interpolation already handles this example. |
 | 1 | `Math.BigMul` returning a single integer | Signed and unsigned 32-bit overloads both project to the same FScript signature. An `int` result annotation cannot distinguish them. |
-| 2 | `Dictionary<string,int>()`, `Environment.GetEnvironmentVariables` | A generic dictionary constructor and a non-generic `IDictionary` return need different projections. Neither is supported. |
-| 1 | `Regex.Matches(...).Count` | `MatchCollection` is a concrete enumerable outside the supported collection shapes. |
 | 2 | `JsonSerializer.Serialize`, `Deserialize` | The reflection-based overloads require dynamic code or unreferenced metadata. The metadata-based overloads require unsupported serializer types. |
-| 4 | `HttpMethod.Get`, `HttpClient`, `HttpRequestMessage`, `StringContent` | The selected assembly set omits `System.Net.Http`. |
 | 1 | `File.ReadAllTextAsync` | Requires a task projection and an omitted cancellation token. |
 
 ## Recommended next steps
 
-1. **Review HTTP assembly support.** The four HTTP probes still require
-   `System.Net.Http`. Evaluate the static property and the three disposable
-   constructors with local tests that never send requests.
-2. **Assess dictionary interoperability.** Evaluate typed dictionary
-   projections separately from the non-generic `IDictionary` returned by
-   `Environment.GetEnvironmentVariables`. Check key equality and snapshot semantics.
-3. **Evaluate concrete collection results.** Check whether `MatchCollection`
-   should retain its CLR identity or project to a list. Include the timing
-   of lazy enumeration in that decision.
+1. Measure the cost of eager snapshots on large inputs and of resolving
+   heavily overloaded members during startup.
+2. Keep the existing FScript alternatives for formatting and JSON in the
+   examples. Any serializer expansion needs a separate Native AOT review.
+3. Evaluate task bridging separately, including cancellation, failure
+   propagation and resource lifetimes.
 
 ## Reproduce
 

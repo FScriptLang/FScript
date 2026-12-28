@@ -1476,6 +1476,13 @@ import dotnet::System.Text as Text
 import dotnet::System.Globalization as Culture
 import dotnet::System.Text.RegularExpressions as Rx
 import dotnet::System.IO as IO
+import dotnet::System.Net.Http as Http
+import dotnet::System.Collections.Generic as Generic
+use request = Http.HttpRequestMessage Http.HttpMethod.Get "https://example.com"
+use content = Http.StringContent "hello"
+let matches = Rx.Regex.Matches "a1b2" "[0-9]"
+let bySize = Linq.Enumerable.ToDictionary ["bb";"a"] String.length
+let collections = (request.Method.Method, List.length matches, Generic.CollectionExtensions.GetValueOrDefault bySize 2 "missing")
 let scoped (stream: IO.MemoryStream) =
     use copy = stream
     use doc = Json.JsonDocument.Parse "42"
@@ -1501,7 +1508,7 @@ let computed = scale (factor => 2, x => answer.GetInt32())
 let (parsed, number) = Bcl.Int32.TryParse (s => "42")
 let (valid, address) = Net.IPAddress.TryParse "bad"
 let parts = (Bcl.DateOnly 2026 12 25).Deconstruct()
-let outputs = (parsed, number, valid, address, parts, computed, scale 2 (factor => 3), dateFromText.Year, bytes, List.length generic, callbacks, primitives, resources)
+let outputs = (parsed, number, valid, address, parts, computed, scale 2 (factor => 3), dateFromText.Year, bytes, List.length generic, callbacks, primitives, resources, collections)
 let (accepted, url) = Bcl.Uri.TryCreate "https://example.com" Bcl.UriKind.Absolute
 let options = Bcl.StringSplitOptions.TrimEntries ||| Bcl.StringSplitOptions.RemoveEmptyEntries
 let enums = (accepted, (options &&& ~Bcl.StringSplitOptions.RemoveEmptyEntries).has Bcl.StringSplitOptions.TrimEntries, (Bcl.DateTime 2026 12 25).DayOfWeek)
@@ -1538,5 +1545,6 @@ let n = Bcl.Math.Abs (List.length Env.Arguments)
         Assert.That(text, Does.Contain("(true, 42, false, None, (2026, 12, 25), 42, 6, 2026, [65], 2, ([2;4], \"[a][b]\"),"))
         Assert.That(text, Does.Contain("([\"a\";\"b\"], \"2A\", 1, \"True\")"))
         Assert.That(text, Does.Contain("((true, 42), false, false)"))
+        Assert.That(text, Does.Contain("""("GET", 2, "bb")"""))
         Assert.That(text, Does.Contain("(true, true, Friday)"))
         Assert.That(text, Does.Contain("hello-standalone").And.Contain("AQIDBA==").And.Contain("Some 7, 4, 1)"))

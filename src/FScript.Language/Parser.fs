@@ -103,7 +103,9 @@ module Parser =
         // cannot shadow the resource in the cleanup call.
         let disposeAfter name span body =
             let result = "#useResult"
-            let at = Ast.spanOfExpr body
+            // Multiple file-level resources share the same final expression.
+            // Include the acquisition site so each generated local is distinct.
+            let at = mkSpanFrom span (Ast.spanOfExpr body)
             let dispose = EFieldGet(EVar(name,span), Ast.disposeMember, span)
             let cleanup = EApply(dispose, EUnit span, span)
             let finish = ELet("_", cleanup, EVar(result,at), false, None, 0, at)

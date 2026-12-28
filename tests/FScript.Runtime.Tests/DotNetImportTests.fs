@@ -26,6 +26,73 @@ type DotNetImportTests() =
 
     let io = prelude + "import dotnet::System.IO as IO\n"
 
+    let collectionImports = genericImports + "import dotnet::System.Collections.Generic as Generic\n"
+
+    [<Test>]
+    member _.``HTTP messages and content can be inspected without sending a request`` () =
+        let source = """import dotnet::System.Net.Http as Http
+use client = Http.HttpClient()
+use request = Http.HttpRequestMessage Http.HttpMethod.Post "https://example.com"
+use content = Http.StringContent "hello"
+let updated = { request with Content = content }
+(request.Method.Method, client.Timeout.TotalSeconds > 0.0, Option.isSome updated.Content)"""
+        Assert.That(run source, Is.EqualTo("""("POST", true, true)"""))
+        Assert.Throws<TypeException>(Action(fun () -> DotNetImports.prepareSource HostInterop.empty [] source |> ignore)) |> ignore
+
+    [<Test>]
+    member _.``Concrete enumerable results become lists with typed elements`` () =
+        let result = run (collectionImports + """import dotnet::System.Text.RegularExpressions as Rx
+let matches = Rx.Regex.Matches "a1b2" "[0-9]"
+let values = matches |> List.map (fun m -> m.Value)
+let items = Generic.CollectionExtensions.AsReadOnly [3;2;1]
+(values,items)""")
+        Assert.That(result, Is.EqualTo("""(["1";"2"], [3;2;1])"""))
+
+    [<Test>]
+    member _.``Dictionary construction and mutation use independent ordered snapshots`` () =
+        let result = run (collectionImports + """let empty = Generic.Dictionary<string,int>()
+let original = { ["z"] = 1; ["A"] = 2 }
+let copy = Generic.Dictionary<string,int> original
+let added = Generic.CollectionExtensions.TryAdd copy "new" 3
+let (ok,removed) = Generic.CollectionExtensions.Remove copy "A"
+let found = Generic.CollectionExtensions.GetValueOrDefault copy "missing" 42
+(Map.count empty, added, ok, removed, found, Map.keys copy, Map.values original)""")
+        Assert.That(result, Is.EqualTo("""(0, true, true, 2, 42, ["A";"z"], [2;1])"""))
+
+    [<Test>]
+    member _.``Nullable map values and missing generic reference outputs retain options`` () =
+        let result = run (collectionImports + """let nullable = Linq.Enumerable.ToDictionary [1;2] (fun n -> n = 1) (fun n -> if n = 1 then Some "yes" else None)
+let view = Generic.CollectionExtensions.AsReadOnly nullable
+let (ok,missing) = Generic.CollectionExtensions.Remove { [1] = "one" } 2
+let (present,found) = Generic.CollectionExtensions.Remove { [1] = "one" } 1
+(Map.values view, ok, missing, present, found)""")
+        Assert.That(result, Is.EqualTo("""([None;Some "yes"], false, None, true, Some "one")"""))
+
+    [<Test>]
+    member _.``Dictionary boundaries check integer widths and detect collapsed keys`` () =
+        let data = VMap(Map.ofList [MKInt 256L,VBool true])
+        Assert.Throws<OverflowException>(Action(fun () ->
+            DotNetImports.argument typeof<Collections.Generic.IDictionary<byte,bool>> data |> ignore)) |> ignore
+        let pairs = Collections.Generic.Dictionary<string,int>(HashIdentity.Reference)
+        pairs.Add(String('x',1),1)
+        pairs.Add(String('x',1),2)
+        Assert.Throws<InvalidOperationException>(Action(fun () ->
+            DotNetImports.decode (TMap(TString,TInt)) pairs |> ignore)) |> ignore
+
+    [<Test>]
+    member _.``ToDictionary preserves duplicate key failures at the call`` () =
+        Assert.Throws<EvalException>(Action(fun () ->
+            run (collectionImports + "Linq.Enumerable.ToDictionary [1;2] (fun n -> 1)") |> ignore)) |> ignore
+
+    [<TestCase("Generic.Dictionary<float,int>()")>]
+    [<TestCase("Generic.List<int>()")>]
+    [<TestCase("Linq.Enumerable.ToDictionary [1;2] (fun n -> 1.0)")>]
+    [<TestCase("Linq.Enumerable.ToDictionary [1;2] (fun n -> Some n)")>]
+    [<TestCase("import dotnet::System.Net.Http as Http\nlet client = Http.HttpClient()\nclient.GetAsync \"https://example.com\"")>]
+    member _.``Unsupported keys generic constructors and HTTP tasks are rejected during preparation`` (body: string) =
+        Assert.Throws<TypeException>(Action(fun () ->
+            DotNetImports.prepareSource trusted [] (collectionImports + body) |> ignore)) |> ignore
+
     [<Test>]
     member _.``Nested use flushes a writer before closing the stream and preserves the body value`` () =
         let result = run (io + """let write (data: IO.MemoryStream) =
@@ -756,11 +823,11 @@ type DotNetDiagnosticTests() =
         detail
 
     [<Test>]
-    member _.``Lookup failures distinguish absent types, assemblies, members and unprojectable signatures`` () =
+    member _.``Lookup failures distinguish absent types, members and unprojectable signatures`` () =
         let issue body = (diagnostic body).Issue
         Assert.That(issue "Bcl.DoesNotExist.Call()", Is.EqualTo(DotNetDiagnostics.UnknownType))
-        Assert.That(issue "import dotnet::System.Net.Http as Http\nHttp.HttpMethod.Get",
-                    Is.EqualTo(DotNetDiagnostics.UnavailableAssembly "System.Net.Http"))
+        Assert.That(issue "import dotnet::System.Net.Http as Http\nHttp.DoesNotExist.Get",
+                    Is.EqualTo(DotNetDiagnostics.UnknownType))
         Assert.That(issue "Bcl.Math.NoSuchMethod()", Is.EqualTo(DotNetDiagnostics.MissingMember "public static method or property"))
         let task = diagnostic "import dotnet::System.IO as IO\nIO.File.ReadAllTextAsync \"never-read\""
         Assert.That(task.Issue, Is.EqualTo(DotNetDiagnostics.UnsupportedSignature))
