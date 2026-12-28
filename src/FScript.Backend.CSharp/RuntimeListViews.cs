@@ -57,6 +57,13 @@ internal readonly struct ListView<T> : IReadOnlyList<T>, ICollection<T>
 internal static partial class FsRuntime
 {
     internal static T[] ListBuffer<T>(ListView<T> values) => values.Buffer;
+    internal static ReadOnlySpan<T> Items<T>(ListView<T> values) =>
+        values.Buffer.AsSpan(values.Offset, values.Length);
+    internal static IEnumerable<T> ReadOnlyInput<T>(ListView<T> values)
+    {
+        if (values.Offset == 0 && values.Length == values.Buffer.Length) return values.Buffer;
+        return (IEnumerable<T>)values;
+    }
     internal static int ListOffset<T>(ListView<T> values) => values.Offset;
     // Two disjoint views share one exact-sized buffer. An immediate append
     // can consume that buffer directly, without copying either partition.

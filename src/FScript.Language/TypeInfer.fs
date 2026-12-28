@@ -683,13 +683,24 @@ module TypeInfer =
         | "string" -> Some TString
         | _ -> None
 
+    // Declarations inline public record fields, whereas an annotation resolves
+    // each nested declared shape to its name. Compare those representations
+    // without widening the required field set or expanding recursive references.
+    let internal matchesDeclaredShape typeDefs (fields: Map<string, Type>) (shape: Map<string, Type>) =
+        fields.Count = shape.Count &&
+        shape |> Map.forall (fun name expected ->
+            match Map.tryFind name fields, expected with
+            | Some (TRecord _ as actual), TNamed _ -> actual = Types.expand typeDefs expected
+            | Some actual, _ -> actual = expected
+            | None, _ -> false)
+
     let private resolveNamedRecordByShape (typeDefs: Map<string, Type>) (shape: Map<string, Type>) (span: Span) : Type =
         let matches =
             typeDefs
             |> Map.toList
             |> List.choose (fun (name, t) ->
                 match t with
-                | TRecord fields when fields = shape -> Some name
+                | TRecord fields when matchesDeclaredShape typeDefs fields shape -> Some name
                 | _ -> None)
 
         match matches with
@@ -1040,6 +1051,8 @@ module TypeInfer =
             let tv = Types.freshVar()
             recordLocalVariableDeclaration telemetry name (Ast.spanOfPattern pat) tv
             Map.ofList [ name, tv ], tv
+        | PFlagExpression(_, span) ->
+            raise (TypeException { Span = span; Message = "Flag patterns require an imported [Flags] enum." })
         | PLiteral (lit, at) ->
             let t =
                 match lit with
@@ -2018,7 +2031,7 @@ module TypeInfer =
             | PLiteral _
             | PNil _
             | PNone _
-            | PTypeRef _ -> acc
+            | PFlagExpression _ | PTypeRef _ -> acc
             | PVar (name, _) -> name :: acc
             | PCons (head, tail, _) -> loop (loop acc head) tail
             | PTuple (items, _) -> items |> List.fold loop acc
@@ -3124,6 +3137,8 @@ module TypeInfer =
             match pattern with
             | PWildcard _ -> make ResolvedWildcard
             | PVar(name, _) -> make (ResolvedPatternBinding(bindingAt PatternBindingSymbol name span expected))
+            | PFlagExpression(_, at) ->
+                raise (TypeException { Span = at; Message = "Flag patterns require an imported [Flags] enum." })
             | PLiteral(value, _) -> make (ResolvedLiteralPattern(resolvedLiteral value))
             | PNil _ -> make ResolvedEmptyList
             | PCons(head, tail, _) ->

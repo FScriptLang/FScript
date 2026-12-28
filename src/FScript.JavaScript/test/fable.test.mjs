@@ -307,3 +307,11 @@ test("bitwise operators preserve signed 64-bit values and precedence", () => {
   assert.equal(run("1 ||| 6 ^^^ 2 &&& 3 = 5").value, true);
   assert.throws(() => run("true ||| false"));
 });
+
+test("match folds constant patterns and rejects runtime operands", () => {
+  const result = run(`match Some 42 with
+    | Some (21 + 21) -> true
+    | _ -> false`);
+  assert.equal(result.value, true);
+  assert.throws(() => run("match 2 with | 1 + x -> true | _ -> false"));
+});

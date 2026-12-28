@@ -184,7 +184,7 @@ The result is `(8080, "https://example.com:8080/manual", 1, 10)`.
 
 | Receiver | What an update does |
 | --- | --- |
-| FScript record | Returns a new record with the requested fields replaced |
+| FScript record | Copies the updated path, including [nested fields](../../samples/nested-records.fss) |
 | CLR class | Sets properties on the same instance and returns it. Every alias sees the changes |
 | CLR struct | Sets properties on a copy and returns the copy. The original retains its value |
 
@@ -381,8 +381,9 @@ preferences across arguments remain ambiguous.
 
 There is no implicit boxing, conversion to `System.Object`, downcast or
 conversion of list elements by inheritance. FScript cannot define derived
-classes or implement interfaces. Generic interfaces outside the supported
-collection shapes remain excluded.
+classes or implement interfaces. [Closed generic interfaces](#closed-generic-classes-and-interfaces)
+can also appear as nominal types. Compatibility with a base or interface at
+an imported call does not introduce subtyping into FScript functions.
 
 ## Enum values and flag extensions
 
@@ -437,6 +438,36 @@ comma-separated flag combinations. Unnamed values without a complete
 symbolic representation print as numbers. Avoid depending on which alias
 is printed. Explicit numeric conversions and enum parsing are out of scope.
 
+### Constant flag patterns
+
+```fsharp
+import dotnet::System.Text.RegularExpressions as Rx
+
+let mask = Rx.RegexOptions.IgnoreCase ||| Rx.RegexOptions.Multiline
+
+let describe (options: Rx.RegexOptions) =
+    match options with
+    | Rx.RegexOptions.IgnoreCase ||| Rx.RegexOptions.Multiline -> "exact"
+    | other when other.has mask -> "both plus extras"
+    | _ -> "missing a flag"
+
+let extra = mask ||| Rx.RegexOptions.Singleline
+(describe mask, describe extra, describe Rx.RegexOptions.IgnoreCase)
+```
+
+This [sample](../../samples/dotnet/flag-patterns.fss) returns
+`("exact", "both plus extras", "missing a flag")`. The first case compares
+the entire bit pattern. Additional bits prevent a match. The guard checks
+whether every requested bit is present, even when other bits are set.
+
+Combine qualified members of one imported `[Flags]` type using `|||`, `&&&`,
+`^^^`, `~` and parentheses. The result may be zero or an unnamed value.
+Complement preserves the underlying width. Aliases of the same type are
+allowed. Mixing types, combining ordinary enum members or using a binding
+or function call as an operand is an error. For a computed mask use
+`| actual when actual = mask -> ...`. A single ordinary enum member remains
+a valid literal pattern. Include an unguarded fallback for uncovered values.
+
 ## Supported signatures
 
 The `dotnet::` resolver looks up public members on visible types in System namespaces. The framework set covers assemblies containing
@@ -486,7 +517,7 @@ arguments round to single precision. Finite values that would become infinity
 fail. NaN and infinities are preserved. There is no implicit conversion between
 `int` and `float`.
 
-Each collection argument gets a fresh copy. Mutations remain local to .NET.
+Collection arguments are isolated from CLR mutations. Calls that can modify or retain a container receive a copy.
 Results are eagerly copied into immutable lists. A lazy sequence runs once,
 including its effects, and its enumerator is disposed even if conversion fails.
 Only use finite results that fit in memory. An unbounded enumerable can exhaust
@@ -593,12 +624,16 @@ up one entry in the snapshot without printing the whole environment.
 
 ### Collection conversion costs
 
-Each list argument crosses the boundary as a fresh CLR container, including
-when the API accepts `IEnumerable<T>`. A method can keep or modify that copy
-without changing the original list. A list result is materialized before the
-call returns to the script. Prefer passing a batch once over passing the same
-large list to a CLR method for every element. Use FScript list operations
-when the data can stay in the script. See the [measurement guide](../../benchmarks/dotnet-interop/README.md).
+An `IEnumerable<T>` argument alone gives no guarantee that the callee
+will only read the list. Unknown methods, including package methods, receive
+a fresh container. A method can keep or modify that copy without changing the
+original list. A list returned to the script is an eager snapshot.
+
+For selected read-only LINQ overloads, [compiled calls](../guides/compiler-optimizations.md#read-only-linq-and-reversal)
+can read existing list storage. For example, `Linq.Enumerable.Sum values`
+can sum an `int list` without copying it. The interpreter retains the ordinary
+conversion. Avoid passing the same large list to a CLR method once per
+element. See the [measurement guide](../../benchmarks/dotnet-interop/README.md).
 
 ### Nullability
 
@@ -679,13 +714,24 @@ pointers and by-reference returns are excluded.
 
 Each occurrence selects its own overload. Prefer a complete application with
 the supplied number of arguments when available. Resolve remaining choices
-using the inferred function signature. For identical projected inputs prefer
-fewer generic collection adaptations (arrays win), then fewer numeric conversions,
-then fewer nullable lifts. When those costs tie and the result type leaves
-both choices available, prefer a method without output parameters.
-An otherwise equal non-generic overload wins over a generic one.
-No choice depends on runtime values or reflection
-order. Conversion failures never retry another method.
+using the inferred function signature. The expected result can constrain
+the choice, including the tuple pattern for [output parameters](#output-parameters).
+See [member selection](./supported-types.md#extension-member-selection) for
+FScript extensions and [interface conversions](#interfaces-and-abstract-classes)
+for compatible receivers and arguments.
+
+For identical projected inputs compare the following criteria in order.
+The first difference decides.
+
+1. Fewer collection adaptations (arrays win over generic collections).
+2. Fewer numeric conversions.
+3. Fewer nullable lifts.
+4. Fewer [inserted defaults](#named-and-optional-arguments).
+5. No output parameters.
+6. A non-generic method.
+
+Runtime values and reflection order never break ties. Conversion failures
+never retry another method.
 
 When type inference leaves a nullable argument unconstrained, prefer the plain
 input form. A partial application prefers the shorter matching prefix if the
@@ -749,8 +795,10 @@ document.RootElement[1].GetInt32()
 
 For an imported object, `value[key]` calls a public instance getter on the
 default indexed property. The key must select a supported overload taking
-one argument. For example, a JSON element accepts an integer array position
-or a string property name. The getter determines the projected result type.
+one argument. A JSON element accepts an integer array position. Use
+`element.GetProperty "name"` for a named JSON property. The
+[NodaTime sample](../../samples/nuget/indexer.fss) shows a string indexer.
+The getter determines the projected result type.
 A missing property or invalid position that throws in .NET fails at the
 access in FScript. List and map snapshots still return options on lookup.
 Index assignments, multi-argument indexers and direct calls to property
@@ -913,7 +961,9 @@ a function. Selecting a member on it can identify the missing required
 parameter. Supply the exponent when calling `power`.
 
 Lookup distinguishes unknown names, missing public members and unsupported
-signatures. Names are resolved only against the known framework metadata.
+signatures. Framework names resolve against the known framework assemblies.
+[NuGet namespaces](#nuget-libraries) expose types from explicitly declared
+library roots. Transitive dependencies alone do not introduce importable names.
 
 Hosts can call `DotNetDiagnostics.tryGet` on a caught `TypeException` to
 retrieve the issue, source span, member, candidates and rejection details

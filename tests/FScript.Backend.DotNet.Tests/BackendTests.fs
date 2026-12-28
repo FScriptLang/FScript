@@ -949,6 +949,41 @@ let readString json : string option = Json.deserialize json
         Assert.That(Harness.execute (Harness.compile source),Is.EqualTo(Harness.legacy source))
 
     [<Test>]
+    member _.``Nested structural projections specialize locals for each layout``() =
+        let source = """let a = {| Home = {| City = "Paris"; Extra = true |} |}
+let b = {| Home = {| City = "London"; Extra = 4 |} |}
+let city (p: {| Home.City: string |}) =
+    let h = p.Home
+    h.City
+let get (p: {| Home.City: string |}) = p.Home
+(city a, city b, (get a).City, (get b).City)"""
+        let expected = """("Paris", "London", "Paris", "London")"""
+        Assert.That(Harness.legacy source, Is.EqualTo(expected))
+        Assert.That(Harness.execute (Harness.compile source), Is.EqualTo(expected))
+
+    [<Test>]
+    member _.``Dotted record patterns and annotations share nested named layouts``() =
+        let source = """type Address = { City: string; Zip: int; Street: string }
+type Person = { Name: string; Home: Address; Age: int }
+let person: Person = { Name = "Ada"; Home = { City = "Paris"; Zip = 75000; Street = "Rue" }; Age = 42 }
+let item = {| Owner = person; Other = true |}
+let describe (p: {| Owner.Home.City: string; Owner.Name: string; Owner.Home.Zip: int |}) =
+    (p.Owner.Name, p.Owner.Home.City, p.Owner.Home.Zip)
+let typed =
+    match item with
+    | {| Owner.Home.City: string; Owner.Home.Zip: int |} -> true
+    | _ -> false
+let found =
+    match item with
+    | { Owner.Home.City = "Lyon" } -> "wrong"
+    | { Owner.Home.City = city; Owner.Name = name; Owner.Home.Zip = zip } when zip = 75000 -> $"{name} {city}"
+    | _ -> "missing"
+(describe item, typed, found)"""
+        let expected = """(("Ada", "Paris", 75000), true, "Ada Paris")"""
+        Assert.That(Harness.legacy source, Is.EqualTo(expected))
+        Assert.That(Harness.execute (Harness.compile source), Is.EqualTo(expected))
+
+    [<Test>]
     member _.``Compiled nested updates evaluate the base once and preserve field order``() =
         let source = """type Pair = { Left: int; Right: int }
 type Box = { Pair: Pair; Other: int }

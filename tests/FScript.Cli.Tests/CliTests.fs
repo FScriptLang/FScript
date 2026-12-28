@@ -1214,16 +1214,21 @@ let upper = String.toUpper snapshot
         let script = Path.Combine(dir,"main.fss")
         let output = Path.Combine(dir,"output")
         let source = """import nuget::FScript.Cli.Tests.Fixtures.Valid as Api
+import dotnet::System.Linq as L
+let xs = [1;2]
+let changed = L.Enumerable.Sum (Api.NestedCollections.Reverse xs)
+let foreign = Api.NestedCollections.Sum (L.Enumerable.Reverse xs)
+let overwritten = Api.NestedCollections.Sum xs
 let row = [1]
 let rows = [row;row]
 let arrays = Api.NestedCollections.Rows rows
 let groups = Api.NestedCollections.Groups rows
 let tables = Api.NestedCollections.Tables { ["z"] = [3]; ["a"] = row }
 let nullable = Api.NestedCollections.NullableRows [None;Some ["hi"]]
-[arrays = [[42];[1]]; groups = [[1;42];[1]]; rows = [[1];[1]]; List.map Map.values tables = [[[42];[3]]]; nullable = [None;Some ["hi"]]]"""
+[changed = 44; foreign = 42; overwritten = 42; xs = [1;2]; arrays = [[42];[1]]; groups = [[1;42];[1]]; rows = [[1];[1]]; List.map Map.values tables = [[[42];[3]]]; nullable = [None;Some ["hi"]]]"""
         File.WriteAllText(script,source)
         let stdout = compiledOutput dir script target output
-        Assert.That(stdout.Trim(),Is.EqualTo("[true;true;true;true;true]"))
+        Assert.That(stdout.Trim(),Is.EqualTo("[true;true;true;true;true;true;true;true;true]"))
 
     [<TestCase("dotnet")>]
     [<TestCase("csharp")>]

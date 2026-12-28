@@ -48,6 +48,25 @@ module CSharpBackend =
             else "global::" + (value.FullName |> nonNull).Replace('+', '.')
         render value
 
+    // Match the exact imported methods, including assembly and closed
+    // generic arguments. Never bypass a similarly named provider method.
+    let private listMethods<'T> () =
+        [ Func<seq<'T>,seq<'T>>(Linq.Enumerable.Reverse<'T>).Method
+          Func<'T[],seq<'T>>(Linq.Enumerable.Reverse<'T>).Method
+          Func<seq<'T>,int>(Linq.Enumerable.Count<'T>).Method
+          Func<seq<'T>,int64>(Linq.Enumerable.LongCount<'T>).Method
+          Func<seq<'T>,bool>(Linq.Enumerable.Any<'T>).Method
+          Func<seq<'T>,'T>(Linq.Enumerable.First<'T>).Method
+          Func<seq<'T>,'T>(Linq.Enumerable.Last<'T>).Method ]
+
+    let private reversePipelineLinks = lazy (
+        [ yield Func<seq<int64>,int64>(Linq.Enumerable.Sum).Method
+          yield! listMethods<int64>()
+          yield! listMethods<double>()
+          yield! listMethods<bool>() ]
+        |> Seq.map (fun m -> ClrBindings.directMethodLink m, m.Name)
+        |> Map.ofSeq)
+
     let private emit externalArities assemblyMode printResult options (program: Lir.Program) =
         let mutable usesTaskRuntime=false
         let rec sdkTransport (typ: System.Type) =
@@ -471,7 +490,8 @@ module CSharpBackend =
                 build (fun a _ ->
                     if clrEquality parameters.[0] then $"Enumerable.Contains({a.[1]}, {a.[0]})"
                     else $"{a.[1]}.Any(item => {equal parameters.[0] a.[0] itemCode})")
-            | "List.rev", _ -> build (fun a _ -> $"{a.[0]}.Reverse().ToArray()")
+            | "List.rev", _ ->
+                build (fun a _ -> $"FsRuntime.ReverseCopy(FsRuntime.Items<{csType (arrayType parameters.Head)}>({a.Head}))")
             | "List.distinct",_ ->
                 build (fun a _ ->
                     let item = arrayType parameters.[0]
@@ -862,14 +882,32 @@ module CSharpBackend =
                         link.DirectImport && declaring = typeof<Collections.Generic.CollectionExtensions> &&
                         memberName = "GetValueOrDefault" &&
                         (match semanticInputs with TMap(_,(TOption _ | TMap _ | TList _))::_ -> false | TMap _::_ -> true | _ -> false)
+                    // Only trusted, callback-free, unary LINQ overloads may see
+                    // existing storage. The closed element type must match exactly.
+                    let readOnlyElement =
+                        match semanticInputs,parameterTypes with
+                        | [TList item],[|native|] when link.DirectImport && declaring = typeof<Linq.Enumerable> &&
+                                                      memberName = "Reverse" && native.IsSZArray &&
+                                                      scalarIdentity item (native.GetElementType() |> nonNull) -> Some item
+                        | [TList item],[|native|] when link.DirectImport && declaring = typeof<Linq.Enumerable> &&
+                                                      native.IsGenericType && native.GetGenericTypeDefinition() = typedefof<seq<_>> &&
+                                                      scalarIdentity item native.GenericTypeArguments[0] ->
+                            match memberName with
+                            | "Sum" | "Average" | "Min" | "Max" | "Count" | "LongCount"
+                            | "Any" | "First" | "Last" | "Single" | "Reverse" -> Some item
+                            | _ -> None
+                        | _ -> None
                     let convert t (native: System.Type) value =
                         if isCallback native then directCallback thread t native value
                         elif link.DirectImport then directArgument t native value
                         elif native.ContainsGenericParameters then value else toClr t native value
                     let converted =
                         let parameters = Array.toList parameterTypes
-                        if directLookup then List.map3 convert semanticInputs.Tail parameters.Tail inputs.Tail
-                        else List.map3 convert semanticInputs parameters inputs
+                        match readOnlyElement with
+                        | Some item when memberName = "Reverse" -> [$"FsRuntime.Items<{csType item}>({inputs.Head})"]
+                        | Some item -> [$"FsRuntime.ReadOnlyInput<{csType item}>({inputs.Head})"]
+                        | None when directLookup -> List.map3 convert semanticInputs.Tail parameters.Tail inputs.Tail
+                        | None -> List.map3 convert semanticInputs parameters inputs
                     let converted =
                         if outputs.Length > 0 then
                             (converted, Array.toList outputs)
@@ -912,6 +950,8 @@ module CSharpBackend =
                         else call
                     if link.DirectImport && declaring = typeof<Activator> && link.GenericArity = 1 && memberName = "CreateInstance" then
                         $"new {csType result}()"
+                    elif memberName = "Reverse" && readOnlyElement.IsSome then
+                        $"FsRuntime.ReverseCopy({converted})"
                     elif setter then call
                     elif link.DirectImport then
                         let message = quote $".NET method '{declaring.FullName}.{memberName}' returned an unexpected null."
@@ -995,6 +1035,17 @@ module CSharpBackend =
             | _ -> None
         let partitionCall source pivot less rest =
             $"FsRuntime.Partition({sym source}, {sym pivot}, false, out var {sym less}, out var {sym rest});"
+        let unary (node:Lir.Expression) =
+            match node.Node with
+            | Lir.CallClosure(fn,arg) | Lir.TailCallClosure(fn,arg)
+            | Lir.PipeClosure(arg,fn) | Lir.TailPipeClosure(arg,fn) -> Some(knownNode fn,arg)
+            | _ -> None
+        let reversedSource node =
+            match unary node with
+            | Some(_,source) when source.Type <> node.Type -> None
+            | Some(Lir.Intrinsic "List.rev",source) -> Some source
+            | Some(Lir.TargetImport(path,"Reverse"),source) when reversePipelineLinks.Value.TryFind path = Some "Reverse" -> Some source
+            | _ -> None
         let rec expression (value: Lir.Expression) =
             let emit = expression
             let directApplication () =
@@ -1043,7 +1094,14 @@ module CSharpBackend =
                         match collectionCallback with
                         | Some(_,_,captures) -> captures |> List.filter (fun id -> not (globalIds.Contains id)) |> List.map (fun id -> id,fresh "callbackCapture")
                         | None -> []
+                    // Evaluate the source at its original argument position,
+                    // then traverse backwards without constructing a reversed list.
+                    let reverseFold =
+                        match collectionCallback with
+                        | Some("List.fold",_,_) -> reversedSource (snd args[2])
+                        | _ -> None
                     let setup=order |> List.map (fun (index,argument) ->
+                        let argument = if index=2 then defaultArg reverseFold argument else argument
                         if index=callbackIndex && collectionCallback.IsSome then
                             callbackCaptures |> List.map (fun (id,name) -> $"{nativeType symbolTypes.[id]} {name}={sym id};") |> String.concat space
                         else $"var {names.[index]}={emit argument};") |> String.concat space
@@ -1097,6 +1155,9 @@ module CSharpBackend =
                                 | "List.init",TList output -> $"if ({source}==0) return System.Array.Empty<{csType output}>(); var {result}=new {csType output}[{source}]; for (int {index}=0; {index}<{result}.Length; {index}++) {{ long {item}={index}; {result}[{index}]={call}; }} return {result};"
                                 | "List.map",TList output -> $"var {result}=new {csType output}[{source}.Length]; for (int {index}=0; {index}<{source}.Length; {index}++) {{ var {item}={source}[{index}]; {result}[{index}]={call}; }} return {result};"
                                 | "List.iter",_ -> $"foreach (var {item} in {source}) {{ _={call}; }} return default;"
+                                | "List.fold",_ when reverseFold.IsSome ->
+                                    let items = fresh "reversedItems"
+                                    $"{csType parameters.[1]} {state}={arguments.[1]}; var {items}=FsRuntime.Items<{csType itemType}>({source}); for (int {index}={items}.Length-1; {index}>=0; --{index}) {{ var {item}={items}[{index}]; {state}={call}; }} return {state};"
                                 | "List.fold",_ -> $"{csType parameters.[1]} {state}={arguments.[1]}; foreach (var {item} in {source}) {{ {state}={call}; }} return {state};"
                                 | "List.exists",_ -> $"foreach (var {item} in {source}) {{ if ({call}) return true; }} return false;"
                                 | "List.tryFind",_ -> $"foreach (var {item} in {source}) {{ if ({call}) return {csType value.Type}.Some({item}); }} return default;"
@@ -1124,7 +1185,24 @@ module CSharpBackend =
                         else setup.Replace($"var {name}=", "_=")) setup
                     Some(wrap (nativeType value.Type) $"{setup} return {result};")
             let code =
-                match (if assemblyMode then directApplication () else None) with
+                let fused =
+                    match unary value with
+                    | Some(Lir.TargetImport(path,("Sum" | "Count" | "LongCount" | "Any" | "First" | "Last" as name)),arg) ->
+                        match arg.Type,reversedSource arg with
+                        | TList item,Some source when reversePipelineLinks.Value.TryFind path = Some name ->
+                            let input = emit source
+                            let items = $"FsRuntime.Items<{csType item}>({input})"
+                            match name with
+                            | "Sum" -> Some $"FsRuntime.SumReversed({items})"
+                            | "Count" | "LongCount" -> Some $"((long){items}.Length)"
+                            | "Any" -> Some $"({items}.Length != 0)"
+                            | _ ->
+                                // Let LINQ report an empty sequence just as in the unfused call.
+                                let opposite = if name = "First" then "Last" else "First"
+                                Some $"global::System.Linq.Enumerable.{opposite}(FsRuntime.ReadOnlyInput<{csType item}>({input}))"
+                        | _ -> None
+                    | _ -> None
+                match fused |> Option.orElseWith (fun () -> if assemblyMode then directApplication () else None) with
                 | Some direct -> direct
                 | None ->
                     match value.Node with

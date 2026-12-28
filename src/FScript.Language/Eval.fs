@@ -317,7 +317,10 @@ module Eval =
             | TRName "bool" -> Some TBool
             | TRName "string" -> Some TString
             | TRName name ->
-                typeDefs |> Map.tryFind name
+                // Keep nominal leaves (notably unions) intact during shape lookup.
+                typeDefs |> Map.tryFind name |> Option.map (function
+                    | TBounded _ as bounded -> bounded
+                    | _ -> TNamed name)
             | TRTuple ts ->
                 resolveTypeList ts |> Option.map TTuple
             | TRFun _ -> None
@@ -343,7 +346,7 @@ module Eval =
                     |> Map.toSeq
                     |> Seq.tryPick (fun (name, t) ->
                         match t with
-                        | TRecord f when f = s -> Some (TNamed name)
+                        | TRecord f when TypeInfer.matchesDeclaredShape typeDefs f s -> Some (TNamed name)
                         | _ -> None)
             | TRStructuralRecord fields ->
                 resolveFieldList fields |> Option.map (Map.ofList >> TRecord)
@@ -384,7 +387,7 @@ module Eval =
                     match values.TryFind name with
                     | Some fv -> valueHasType fv ft
                     | None -> false)
-            | (TApplied _ | THostManaged _), _ -> HostInterop.matches typeDefs t value
+            | (TApplied _ | THostManaged _ | TUnion _), _ -> HostInterop.matches typeDefs t value
             | TRecordShape (_, fields, _), RecordFields values ->
                 fields |> Map.forall (fun name ft -> values.TryFind name |> Option.exists (fun fv -> valueHasType fv ft))
             | TNamed name, v ->

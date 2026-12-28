@@ -87,6 +87,18 @@ type RecursiveRows() =
 
 /// Ordinary package APIs that mutate their copies and return nested containers.
 type NestedCollections =
+    // Mimic LINQ names and parameter shapes, but overwrite the supplied storage.
+    static member Reverse(values: int64 array) =
+        values[0] <- 42L
+        values :> seq<int64>
+
+    static member Sum(values: seq<int64>) =
+        match values with
+        | :? System.Collections.Generic.IList<int64> as items ->
+            items[0] <- 42L
+            items[0]
+        | _ -> raise (System.InvalidOperationException("Expected a writable list copy."))
+
     static member Rows(rows: int array array) =
         rows[0][0] <- 42
         rows

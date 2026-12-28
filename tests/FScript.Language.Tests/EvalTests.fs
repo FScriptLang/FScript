@@ -898,3 +898,65 @@ let next = { state with
     [<TestCase("Inner.Count.Value = 2")>]
     member _.``Nested updates check the complete field path and the replacement type`` fields =
         Assert.Throws<TypeException>(System.Action(fun () -> Helpers.eval ("let p = {| Inner = {| Count = 1 |} |}\n{ p with " + fields + " }") |> ignore)) |> ignore
+
+    [<Test>]
+    member _.``Dotted annotations and patterns allow extra fields and nested payload patterns``() =
+        let source = """let field (r: {| Data.Info.Count: int; Data.Label: string |}) = r.Data.Info.Count
+let row = {| Data = {| Info = {| Count = 2; Value = Some 7 |}; Label = "ok" |}; Other = true |}
+match row with
+| { Data.Info.Value = None } -> 0
+| { Data.Info.Value = Some n; Data.Label = "ok" } -> n + field row
+| _ -> -1"""
+        Helpers.eval source |> assertInt 9L
+
+    [<TestCase("{| A = {| B = true |} |}")>]
+    [<TestCase("{| A = {| C = 3 |} |}")>]
+    [<TestCase("{| A = 3 |}")>]
+    member _.``Dotted annotations check field presence and type`` value =
+        let source = "let get (r: {| A.B: int |}) = r.A.B\nget " + value
+        Assert.Throws<TypeException>(System.Action(fun () -> Helpers.eval source |> ignore)) |> ignore
+
+    [<TestCase("{ Address.City: string; Name: string; Address.Zip: int }")>]
+    [<TestCase("{ Name: string; Address: { City: string; Zip: int } }")>]
+    [<TestCase("{ Name: string; Address: Address }")>]
+    member _.``Nested declared annotations and type patterns resolve the same shape`` (shape: string) =
+        let source = """type Address = { City: string; Zip: int }
+type Person = { Name: string; Address: Address }
+let person: Person = { Name = "Ada"; Address = { City = "Paris"; Zip = 75000 } }
+let city (p: SHAPE) = p.Address.City
+match person with
+| SHAPE -> city person
+| _ -> "missing" """
+        Helpers.eval (source.Replace("SHAPE", shape)) |> Pretty.valueToString |> should equal "\"Paris\""
+
+    [<TestCase("type Address = { City: string; Zip: int }", "No declared")>]
+    [<TestCase("type Address = { City: string }\ntype Other = { City: string }", "Ambiguous")>]
+    [<TestCase("type Address = { City: string }", "No declared")>]
+    member _.``Declared paths require a unique complete shape at every level`` (types: string, issue: string) =
+        for expr in ["let read (p: { Address.City: string }) = p"; "let read p = match p with | { Address.City: string } -> true | _ -> false"] do
+            let source = types + "\ntype Person = { Address: Address; Name: string }\n" + expr
+            let err = Assert.Throws<TypeException>(System.Action(fun () -> Helpers.eval source |> ignore)) |> nonNull
+            Assert.That(err.Message, Does.Contain(issue))
+
+    [<Test>]
+    member _.``Nested declared patterns preserve union field identity``() =
+        let source = """type Role = | User | Admin
+type Info = { Role: Role }
+type Person = { Info: Info }
+let p: Person = { Info = { Role = Admin } }
+match p with
+| { Info.Role: Role } -> true
+| _ -> false"""
+        Helpers.eval source |> assertBool true
+
+    [<Test>]
+    member _.``Constant patterns in nested records and options participate in coverage``() =
+        let source = """let record = {| Data = {| Code = Some 42 |} |}
+let matches =
+    match record with
+    | { Data.Code = Some (21 + 21) } -> true
+    | _ -> false
+match matches with
+| 1 + 1 = 2 && 2 < 3 -> 1
+| false -> 0"""
+        Helpers.eval source |> assertInt 1L

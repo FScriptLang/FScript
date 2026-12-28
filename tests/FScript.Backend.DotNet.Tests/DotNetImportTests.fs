@@ -413,6 +413,53 @@ let xs = Bcl.Environment.GetCommandLineArgs()
         | value -> Assert.Fail(sprintf "Unexpected result %A" value)
         Assert.That(Harness.execute program, Is.EqualTo("""(42, 0.5, "red, blue", true)"""))
 
+    [<TestCase("L.Enumerable.Sum values", 524800L)>]
+    [<TestCase("values |> L.Enumerable.Reverse |> L.Enumerable.Count", 1024L)>]
+    [<TestCase("values |> L.Enumerable.Reverse |> L.Enumerable.First", 1024L)>]
+    [<TestCase("L.Enumerable.Sum (L.Enumerable.Reverse values)", 524800L)>]
+    [<TestCase("values |> List.tail |> L.Enumerable.Reverse |> L.Enumerable.Sum", 524799L)>]
+    [<TestCase("List.fold (fun acc x -> acc + x) 0 (List.rev values)", 524800L)>]
+    [<TestCase("values |> List.tail |> L.Enumerable.Reverse |> List.fold (fun acc x -> acc + x) 0", 524799L)>]
+    member _.``Compiled read only list pipelines run without temporary containers`` (body:string, expected:int64) =
+        let _,program = prepare ("import dotnet::System.Linq as L\nlet values = [1..1024]\nlet measure (n: int) = n + (" + body + ")\nmeasure")
+        let files = Harness.generate Harness.options program
+        let assembly = Reflection.Assembly.Load((files |> List.find (fun f -> f.RelativePath.EndsWith(".dll"))).Content)
+        let target = assembly.GetType("Generated.Program") |> nonNull
+        let run = (target.GetMethod("Run") |> nonNull).Invoke(null,[||]) |> nonNull :?> Func<int64,int64>
+        for i in 1L..100L do run.Invoke i |> ignore
+        let before = GC.GetAllocatedBytesForCurrentThread()
+        let mutable result = 0L
+        for i in 1L..100L do result <- run.Invoke i
+        let allocated = GC.GetAllocatedBytesForCurrentThread() - before
+        Assert.That(result,Is.EqualTo(expected+100L))
+        Assert.That(allocated,Is.Zero)
+
+    [<Test>]
+    member _.``Reverse pipelines respect slices order and empty inputs in both compiled outputs`` () =
+        let _,program = prepare """import dotnet::System.Linq as L
+let xs = [9;1;2;3]
+let part = List.tail xs
+let empty: int list = []
+let digits = part |> List.rev |> List.fold (fun acc x -> 10 * acc + x) 0
+let wide = L.Enumerable.Sum (L.Enumerable.Reverse [4294967296; -1])
+let reversed = L.Enumerable.Reverse part
+let any = L.Enumerable.Any (L.Enumerable.Reverse empty)
+let last = L.Enumerable.Last (L.Enumerable.Reverse [2.0;1.0])
+let count = L.Enumerable.LongCount (L.Enumerable.Reverse [true;false])
+(digits, wide, any, last = 2.0, count, L.Enumerable.Sum part, L.Enumerable.Sum (L.Enumerable.Reverse empty), reversed, xs, List.rev part)"""
+        let expected = "(321, 4294967295, false, true, 2, 6, 0, [3;2;1], [9;1;2;3], [3;2;1])"
+        Assert.That(Harness.execute program,Is.EqualTo(expected))
+        let target = (Harness.csharpAssembly [] program).GetType("Generated.Program") |> nonNull
+        let value = (target.GetMethod("Run") |> nonNull).Invoke(null,[||])
+        Assert.That((target.GetMethod("FormatResult") |> nonNull).Invoke(null,[|value|]),Is.EqualTo(expected))
+
+    [<Test>]
+    member _.``Reverse sum preserves checked overflow for wide integers`` () =
+        let _,program = prepare """import dotnet::System.Linq as L
+L.Enumerable.Sum (L.Enumerable.Reverse [9223372036854775807; 1])"""
+        let error = Assert.Throws<Reflection.TargetInvocationException>(fun () -> Harness.execute program |> ignore) |> nonNull
+        Assert.That(error.GetBaseException(),Is.TypeOf<OverflowException>())
+
     [<Test>]
     member _.``Mutating CLR array calls cannot change a list or its tail`` () =
         let _, program = prepare """import dotnet::System as S
@@ -601,6 +648,28 @@ let matched = Rx.Regex.IsMatch "Hello" "^hello$" toggled
             Assert.That((string a,string b), Is.EqualTo(("Multiline","Friday")))
         | value -> Assert.Fail(sprintf "Unexpected result %A" value)
         let expected = "(true, true, false, true, true, Multiline, Friday, true)"
+        Assert.That(Harness.execute program, Is.EqualTo(expected))
+        let target = (Harness.csharpAssembly [] program).GetType("Generated.Program") |> nonNull
+        let value = (target.GetMethod("Run") |> nonNull).Invoke(null,[||])
+        let formatted = (target.GetMethod("FormatResult") |> nonNull).Invoke(null,[|value|])
+        Assert.That(formatted, Is.EqualTo(expected))
+
+    [<Test>]
+    member _.``Flag patterns lower to exact literals across IR CSharp and IL`` () =
+        let prepared,program = prepare """import dotnet::System.Text.RegularExpressions as Rx
+let classify (regex: Rx.Regex) =
+    match regex.Options with
+    | (Rx.RegexOptions.IgnoreCase ||| Rx.RegexOptions.Multiline) &&& ~Rx.RegexOptions.Singleline -> 1
+    | Rx.RegexOptions.IgnoreCase ^^^ Rx.RegexOptions.IgnoreCase -> 2
+    | _ -> 3
+let both = Rx.RegexOptions.Multiline ||| Rx.RegexOptions.IgnoreCase
+(classify (Rx.Regex "a" both), classify (Rx.Regex "b"), classify (Rx.Regex "c" (Rx.RegexOptions.Multiline ||| Rx.RegexOptions.IgnoreCase ||| Rx.RegexOptions.Singleline)))"""
+        let artifact = System.Text.Encoding.UTF8.GetString(IrArtifact.serialize program)
+        Assert.That(artifact, Does.Not.Contain("Bitwise ").And.Not.Contain("Complement"))
+        match (executeLir HostPermissions.Native prepared program |> unwrap).Value with
+        | VTuple [VInt 1L; VInt 2L; VInt 3L] -> ()
+        | value -> Assert.Fail(sprintf "Unexpected result %A" value)
+        let expected = "(1, 2, 3)"
         Assert.That(Harness.execute program, Is.EqualTo(expected))
         let target = (Harness.csharpAssembly [] program).GetType("Generated.Program") |> nonNull
         let value = (target.GetMethod("Run") |> nonNull).Invoke(null,[||])

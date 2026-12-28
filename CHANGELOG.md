@@ -4,6 +4,10 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Match constant expressions such as `21 + 21` and exact combinations of imported flag enum members.
+- Use dotted paths such as `Address.City` in structural and declared record annotations, type patterns and record matches.
+- Clarify .NET overload resolution, resource lifetimes, nested updates and the limits of imported indexers.
+- Avoid temporary lists in compiled read-only LINQ calls, reversed sums and folds over reversed lists.
 - Reduce CPU time and allocations when passing numeric lists to .NET and NuGet APIs and reading their results.
 - Use closed generic classes and interfaces from .NET and NuGet and read indexers with `value[key]`.
 - Pass nested lists and maps to .NET and NuGet APIs and receive immutable snapshots, including through generic methods and callbacks.
@@ -27,7 +31,7 @@ All notable changes to FScript are documented in this file.
 - Omit optional .NET arguments or override them by name on constructors, static methods and instance methods.
 - Use a space before a Boolean comparison argument, as in `f (x = 42)`. The ambiguous spelling `f(x = 42)` is rejected.
 - See which argument failed in a direct .NET call, why overloads were rejected and when a partial application still needs arguments.
-- Review 67 common .NET interop tasks, their compatibility across execution targets and workarounds for unsupported calls.
+- Review 99 common .NET interop tasks, their compatibility across execution targets and workarounds for unsupported calls.
 - Use `|||`, `&&&`, `^^^` and `~` with integers and .NET flag enums, including in reusable functions with a `bitwise` constraint.
 - Use .NET enum constants in calls and patterns, and combine, remove, toggle or test flags with extension functions.
 - Call .NET methods with `out` parameters directly and unpack their outputs with ordinary tuple patterns.

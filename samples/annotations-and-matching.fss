@@ -62,3 +62,26 @@ Console.writeLine (match_nominal_shape office)
 Console.writeLine (match_nominal_shape contact)
 Console.writeLine (match_structural office)
 Console.writeLine (match_structural contact)
+
+// Dotted paths require only the fields used at each level.
+let location (p: {| Home.City: string; Home.Zip: int |}) =
+    $"{p.Home.City} ({p.Home.Zip})"
+
+let person = {| Name = "Ada"; Home = contact |}
+let greeting =
+    match person with
+    | { Home.City = "Paris"; Home.Zip = zip; Name = name } when zip = 75000 -> $"Bonjour {name}"
+    | _ -> "Hello"
+
+Console.writeLine (location person)
+Console.writeLine greeting
+
+// A named shape must identify one complete declaration at each level.
+type Office = { Address: Address; Name: string }
+let office_city (o: { Address.City: string; Address.Zip: int; Name: string }) =
+    o.Address.City
+
+let branch: Office = { Address = office; Name = "HQ" }
+match branch with
+| { Address.City: string; Name: string; Address.Zip: int } -> Console.writeLine (office_city branch)
+| _ -> Console.writeLine "Unknown office"

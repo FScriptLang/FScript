@@ -31,6 +31,45 @@ type DotNetImportTests() =
     let asyncHost = HostInterop.ofExternsWithPermissions (HostPermissions.Native ||| HostPermissions.Threading) TaskFunctions.all
 
     [<Test>]
+    member _.``Flag patterns respect aliases complement and bitwise precedence``() =
+        let result = run """import dotnet::System.Text.RegularExpressions as Rx
+import dotnet::System.Text.RegularExpressions as Other
+let check value =
+    match value with
+    | Rx.RegexOptions.IgnoreCase ||| Other.RegexOptions.Multiline &&& Rx.RegexOptions.None -> 1
+    | (Rx.RegexOptions.Multiline ||| Rx.RegexOptions.IgnoreCase) &&& ~Rx.RegexOptions.IgnoreCase -> 2
+    | Rx.RegexOptions.IgnoreCase ^^^ Rx.RegexOptions.Multiline -> 3
+    | ~Rx.RegexOptions.None -> 4
+    | _ -> 0
+let a = Rx.RegexOptions.IgnoreCase
+let b = Rx.RegexOptions.Multiline
+(check a, check b, check (a ||| b), check (~Rx.RegexOptions.None), check Rx.RegexOptions.Singleline)"""
+        Assert.That(result, Is.EqualTo("(1, 2, 3, 4, 0)"))
+
+    [<Test>]
+    member _.``Flag patterns nested in option payloads match exact bits including zero``() =
+        let result = run (prelude + """let classify item =
+    match item with
+    | Some (Bcl.StringSplitOptions.TrimEntries ||| Bcl.StringSplitOptions.RemoveEmptyEntries) -> 2
+    | Some (Bcl.StringSplitOptions.TrimEntries ^^^ Bcl.StringSplitOptions.TrimEntries) -> 0
+    | _ -> 1
+let trim = Bcl.StringSplitOptions.TrimEntries
+let both = trim ||| Bcl.StringSplitOptions.RemoveEmptyEntries
+let empty = Bcl.StringSplitOptions.None
+(classify (Some both), classify (Some empty), classify (Some trim), classify None)""")
+        Assert.That(result, Is.EqualTo("(2, 0, 1, 1)"))
+
+    [<TestCase("Bcl.DayOfWeek.Monday ||| Bcl.DayOfWeek.Tuesday", "[Flags]")>]
+    [<TestCase("~Bcl.DayOfWeek.Monday", "[Flags]")>]
+    [<TestCase("Bcl.StringSplitOptions.None ||| Bcl.StringComparison.Ordinal", "[Flags]")>]
+    [<TestCase("Bcl.StringSplitOptions.None ||| Bcl.AttributeTargets.All", "same enum")>]
+    [<TestCase("Bcl.StringSplitOptions.None ||| Bcl.StringSplitOptions.Missing", "Unknown enum constant")>]
+    member _.``Flag patterns reject ordinary mixed and unknown enum members`` (pattern: string, reason: string) =
+        let source = prelude + "match Bcl.StringSplitOptions.None with\n| " + pattern + " -> true\n| _ -> false"
+        let err = Assert.Throws<TypeException>(Action(fun () -> run source |> ignore)) |> nonNull
+        Assert.That(err.Message, Does.Contain(reason))
+
+    [<Test>]
     member _.``Nested generic classes preserve type arguments and collection projections``() =
         let body = """let t: Bcl.Lazy<Bcl.Lazy<int>> = Bcl.Lazy<Bcl.Lazy<int>> (Bcl.Lazy<int> 10)
 let nums = Bcl.Lazy<int list> [1;2]

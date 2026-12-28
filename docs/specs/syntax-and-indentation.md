@@ -82,7 +82,10 @@ Expressions, literal patterns and range endpoints accept decimal digits or a `$`
 - Match:
   - `match expr with | ...`
   - case guards: `| pattern when condition -> expr`
+  - [Constant expressions](#constant-patterns) match their folded literal, for example `| 21 + 21 -> "answer"`.
   - record patterns in cases: `{ Field = pattern; ... }`
+  - Nested record patterns accept dotted paths. `{ Address.City = city; Address.Zip = 75000 }` expands to `{ Address = { City = city; Zip = 75000 } }`. The leaf accepts any ordinary subpattern, including a literal, variable, wildcard or union case. Guard scope and coverage use the expanded pattern.
+  - A structural type pattern such as `{| Address.City: string |}` checks the nested shape without binding a value. A declared type pattern such as `{ Address.City: string; Address.Zip: int; Name: string }` requires unique declared shapes at each level. Include a fallback case.
   - map patterns in cases support keyed lookup and extraction:
     - keyed lookup: `{ ["key"] = v }`
     - multiple keys: `{ ["a"] = x; ["b"] = y }`
@@ -145,6 +148,29 @@ Expressions, literal patterns and range endpoints accept decimal digits or a `$`
   - `typeof Name`
   - `nameof identifier`
   - interpolated strings `$"hello {name}"` (placeholders accept regular expressions, including string literals)
+
+## Constant patterns
+
+Write `match n with | 21 + 21 -> true | _ -> false` to match the integer
+`42`. A constant pattern is folded before type inference and coverage
+checking. The result follows ordinary literal rules, including contextual
+integer bounds. Group a calculation used as a payload, as in `Some (6 * 7)`.
+
+- Integer and float literals support `+`, `-`, `*`, `/` and numeric comparisons.
+  The operands must have the same type. Integer division truncates toward
+  zero. Only integers support `%`.
+- Integer literals and [imported flag constants](direct-dotnet-interop.md#constant-flag-patterns)
+  support `~`, `&&&`, `^^^` and `|||`. Keep operands in one type.
+- `=` compares two integers, floats, strings or Booleans of the same type.
+  `&&` and `||` combine Boolean constants. Both sides must be valid constants.
+- Parentheses and operator precedence follow the expression rules below.
+  Division or remainder by zero, signed division overflow and non-finite
+  float arithmetic results are errors even in unreachable cases.
+
+Calls, variables and other runtime expressions are invalid as operands.
+A lowercase name alone still binds a value. To compare with an existing
+binding, write `| actual when actual = expected -> ...`. Pattern checking
+never calls user code.
 
 ## Operator precedence
 From highest to lowest:
@@ -321,8 +347,12 @@ let ops =
 - Parameter annotations accept inline record types:
   - structural: `let format_address (address: {| City: string; Zip: int |}) = ...`
   - structural lambda: `fun (x: {| Name: string; Tags: string list |}) -> ...`
+  - nested structural fields: `{| Address.City: string; Address.Zip: int |}` is shorthand for `{| Address: {| City: string; Zip: int |} |}`. Each level permits additional fields.
   - declared-type-by-shape: `let say_hello (person: { Name: string }) = ...`
+  - nested declared-type-by-shape: `{ Address.City: string; Name: string; Address.Zip: int }` expands to `{ Address: { City: string; Zip: int }; Name: string }`. The inner shape must resolve first. See [named record resolution](supported-types.md#named-record-declarations).
 - Inline record annotation fields are `;`-separated in single-line form.
+- Inline record annotations, type patterns and record value patterns merge shared path prefixes in first occurrence order, including interleaved siblings. A repeated path or a parent and descendant at the same level is a parse error in either order. Dotted paths apply only through record fields. Use an explicit nested type or subpattern to traverse a container such as `option`.
+- Record declarations and record construction retain simple field names. See [annotations and matching](../../samples/annotations-and-matching.fss).
 - Let-bound function return annotations are supported before `=`:
   - `let f x : int = x + 1`
 

@@ -120,6 +120,8 @@ Angle-bracket map type syntax is not supported.
 - Inline record annotation fields are semicolon-separated in single-line form.
 
 ## Named record declarations
+
+Dotted fields in a declared-type-by-shape annotation or type pattern resolve from the inside out. For `{ Address.City: string; Address.Zip: int; Name: string }`, first find exactly one declaration with just `City: string` and `Zip: int`. Then find exactly one declaration with `Address` of that type and `Name: string`. Missing or ambiguous declarations at either level are type errors. Write `Address: Address` to name the inner type explicitly when its shape is ambiguous. Use `{| Address.City: string |}` for an open shape that permits extra fields at both levels.
 - Top-level record declarations:
   - `type Name = { ... }`
   - `type rec Name = { ... }`

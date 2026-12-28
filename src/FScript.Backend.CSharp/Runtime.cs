@@ -111,6 +111,30 @@ public sealed class OrderedMap<K, V> where K : notnull
 internal static class FsRuntime
 {
     internal static T[] ListBuffer<T>(T[] values) => values;
+    internal static ReadOnlySpan<T> Items<T>(T[] values) => values;
+    internal static IEnumerable<T> ReadOnlyInput<T>(T[] values) => values;
+
+    internal static T[] ReverseCopy<T>(ReadOnlySpan<T> items)
+    {
+        var result = items.ToArray();
+        Array.Reverse(result);
+        return result;
+    }
+
+    internal static long SumReversed(ReadOnlySpan<long> items)
+    {
+        // With at most Int32.MaxValue elements, any grouping of Int32 values
+        // fits in Int64. For wider values preserve LINQ's exact overflow behavior,
+        // including runtimes that accumulate in separate vector lanes.
+        long sum = 0;
+        for (int i = items.Length - 1; i >= 0; --i)
+        {
+            long item = items[i];
+            if (item != unchecked((int)item)) return Enumerable.Sum(ReverseCopy(items));
+            sum += item;
+        }
+        return sum;
+    }
     internal static int ListOffset<T>(T[] values) => 0;
     // Compact selection masks preserve predicate order and avoid growing element buffers.
     public static T[] Filter<T>(Func<T,bool> predicate,T[] source)

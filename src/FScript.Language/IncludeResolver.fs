@@ -296,7 +296,7 @@ module IncludeResolver =
                 match payload with
                 | Some inner -> loop acc inner
                 | None -> acc
-            | PTypeRef _ -> acc
+            | PFlagExpression _ | PTypeRef _ -> acc
         loop Set.empty pattern
 
     let private parseDotted (name: string) = name.Split('.') |> Array.toList
@@ -395,12 +395,33 @@ module IncludeResolver =
                 | _ -> [])
             |> Map.ofList
 
+        let rec resolveFlags (expected: string option) expression : EnumValue =
+            match expression with
+            | FlagMember(qualifier, name, span) ->
+                let parts = parseDotted qualifier
+                let literal =
+                    namespaces.TryFind parts.Head
+                    |> Option.bind (fun (ns, resolver) -> resolver.EnumLiteral ns (String.concat "+" parts.Tail) name span)
+                match literal with
+                | Some (LEnum value) when Types.isFlagsName value.TypeName ->
+                    if expected |> Option.exists ((<>) value.TypeName) then
+                        raise (TypeException { Span = span; Message = "All constants in a flag pattern must belong to the same enum." })
+                    value
+                | _ ->
+                    raise (TypeException { Span = span; Message = "Bitwise patterns require constants from an imported [Flags] enum." })
+            | FlagComplement inner -> (resolveFlags expected inner).Complement()
+            | FlagBinary(op, left, right) ->
+                let a = resolveFlags expected left
+                let b = resolveFlags (Some a.TypeName) right
+                { a with Bits = op.Apply(a.Bits, b.Bits) }
+
         let rec rewritePattern rename (pat: Pattern) : Pattern =
             match pat with
             | PWildcard _
             | PLiteral _
             | PNil _
             | PNone _ -> pat
+            | PFlagExpression(expr, span) -> PLiteral(LEnum(resolveFlags None expr), span)
             | PVar(name, span) -> PVar(rename name, span)
             | PCons (head, tail, span) ->
                 PCons(rewritePattern rename head, rewritePattern rename tail, span)

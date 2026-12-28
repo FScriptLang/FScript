@@ -89,7 +89,16 @@ pass. Signed and unsigned arrays can satisfy the same CLR sequence cast, so
 the fast path verifies the actual array element type before reading integers.
 Other shapes use recursive projection with checked conversions.
 
-Generated calls copy lists of matching Int64, Double and Boolean elements
+The C# emitter recognizes [read-only LINQ overloads](../guides/compiler-optimizations.md#read-only-linq-and-reversal)
+by declaring type, method, arity and closed parameter shape. A full view can
+lend its array to a synchronous reader. Slices expose only their own range.
+Reversal fusion checks the serialized method binding against exact closed BCL
+methods. No name-based purity rule extends to other libraries. The assembly
+emitter substitutes the original source at its evaluation position when a
+known fold consumes an immediate reversal. Its typed loop indexes a read-only
+span backwards. Serialized LIR and interpreter semantics are unchanged.
+
+Other generated calls copy lists of matching Int64, Double and Boolean elements
 with the static `Enumerable.ToList` or `Enumerable.ToArray` methods. Calling
 `ListView.ToArray` directly could expose the original buffer to a mutating
 callee. Elements requiring narrowing, null checks or nested conversions keep
@@ -185,6 +194,13 @@ Rejected projections remain separate from the ranked candidates. Runtime
 attaches a `DotNetDiagnostics.Diagnostic` to the original `TypeException`
 via its data dictionary and formats the same detail for CLI clients. These
 observations are local to preparation and never enter typed IR.
+
+The parser reduces scalar pattern operations directly to `PLiteral`, using
+the same operator precedence as expressions. Qualified enum operands need
+the import environment. The parser retains only their constant expression
+tree in `PFlagExpression`. Include resolution checks each member's nominal
+flag type and folds the bits to `PLiteral(LEnum ...)` before inference.
+Neither path emits arithmetic or bitwise operations for the pattern.
 
 Enum constants and patterns share a typed literal. Runtime resolves public
 literal fields by exact name, including nested CLR types. Reserved nominal
@@ -319,6 +335,17 @@ The pipeline is resolved inference, HIR lowering and validation, LIR lowering, `
 Validation checks IDs, references, types, schemes, spans, closure captures, call signatures, branches, pattern projections, aggregates, primitives, and import linkage. Artifact loading and every execution/generation entry point validate caller-provided LIR. Canonical debug printers normalize type variables, paths, source locations, and ordering; snapshots protect determinism.
 
 ## Native specialization and assembly optimization
+
+The parser expands dotted structural fields and match patterns into nested
+`TRStructuralRecord`, `TRRecord` and `PRecord` nodes before inference.
+Inference and evaluation compare a nested declared name against its expanded
+public record layout when looking up an exact shape. Union leaves retain
+their nominal identity. No new IR node is
+needed. When a helper reads an intermediate field such as `p.Address` in
+`p.Address.City`, specialization resolves the field against the concrete
+receiver layout. This also supplies the type for a local bound to that
+projection, so reading a nested record once preserves its full layout and
+does not require cloning the binding.
 
 `NativeSpecialization`, `LirMonomorphization`, and `LirSimplification` are shared by the C# and .NET backends. They instantiate reachable polymorphic declarations, functions, local bindings, and captures at concrete use types. Keys combine source identity and normalized concrete types, and recursive bodies are memoized before traversal. Unused pure generalized declarations may disappear; effectful generalized initializers cannot be cloned. Bottom expressions do not need an invented storage representation.
 

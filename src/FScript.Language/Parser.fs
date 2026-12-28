@@ -39,6 +39,26 @@ module Parser =
 
     let private mkSpanFrom a b = Span.merge a b
 
+    // A dotted field is shorthand for nested shapes or patterns. Merge siblings
+    // before lowering so a shared prefix is checked just once.
+    let private expandFields context nest (fields: ((string * Span) list * 'a) list) =
+        let rec expand prefix entries =
+            entries
+            |> List.groupBy (fun (path,_) -> fst (List.head path))
+            |> List.map (fun (name, group) ->
+                let path, value = List.head group
+                let fullName = prefix + name
+                let leaf = List.isEmpty path.Tail
+                for other,_ in group.Tail do
+                    if leaf || List.isEmpty other.Tail then
+                        let issue = if leaf && List.isEmpty other.Tail then "Duplicate" else "Overlapping"
+                        raise (ParseException { Message = $"{issue} field '{fullName}' in {context}"; Span = snd other.Head })
+                if leaf then name, value
+                else
+                    let children = group |> List.map (fun (parts,v) -> parts.Tail,v)
+                    name, nest (snd path.Head) (expand (fullName + ".") children))
+        expand "" fields
+
     type private UnionParameter =
         { CaseName: string
           Binding: string
@@ -78,8 +98,74 @@ module Parser =
 
     let private isStartPatternAtom (k: TokenKind) =
         match k with
-        | Ident _ | IntLit _ | FloatLit _ | StringLit _ | BoolLit _ | LBracket | LParen | LBrace -> true
+        | Ident _ | IntLit _ | FloatLit _ | StringLit _ | BoolLit _ | LBracket | LParen | LBrace | Tilde -> true
         | _ -> false
+
+    // Scalar operators share precedence with expressions. Collection operators
+    // and pipelines cannot produce literal patterns. Cons has its own grammar.
+    let private constantPrecedence = function
+        | Star | Slash | Percent -> 10
+        | Plus | Minus -> 9
+        | BitAnd -> 8
+        | BitXor -> 7
+        | BitOr -> 6
+        | Equals | Less | Greater | LessEqual | GreaterEqual -> 3
+        | AndAnd -> 2
+        | OrOr -> 1
+        | _ -> -1
+
+    let private flagOperand = function
+        | PUnionCase(Some qualifier, name, None, span) -> FlagMember(qualifier, name, span)
+        | PFlagExpression(expr, _) -> expr
+        | other ->
+            raise (ParseException { Message = "Expected an integer literal or a qualified flag enum constant"; Span = Ast.spanOfPattern other })
+
+    // Fold before inference so bounded integer checks and exhaustiveness see
+    // the same literal as if it had been written directly. Never evaluate code.
+    let private constantPattern (op: Token) left right span =
+        let literal value = PLiteral(value, span)
+        let invalid message = raise (ParseException { Message = message; Span = op.Span })
+        let compareNumbers a b =
+            match op.Kind with
+            | Less -> literal (LBool(a < b))
+            | Greater -> literal (LBool(a > b))
+            | LessEqual -> literal (LBool(a <= b))
+            | GreaterEqual -> literal (LBool(a >= b))
+            | _ -> invalid "Invalid operator for numeric pattern constants"
+        match op.Kind, left, right with
+        | (BitAnd | BitOr | BitXor), _, _ ->
+            let operation = match op.Kind with BitAnd -> AndBits | BitXor -> XorBits | _ -> OrBits
+            match left, right with
+            | PLiteral(LInt a,_), PLiteral(LInt b,_) -> literal (LInt(operation.Apply(a,b)))
+            | _ -> PFlagExpression(FlagBinary(operation, flagOperand left, flagOperand right), span)
+        | Equals, PLiteral(a,_), PLiteral(b,_) ->
+            match a,b with
+            | LInt _,LInt _ | LFloat _,LFloat _ | LString _,LString _ | LBool _,LBool _ -> literal (LBool(a = b))
+            | _ -> invalid "Equality in a constant pattern requires literals of the same type"
+        | AndAnd, PLiteral(LBool a,_), PLiteral(LBool b,_) -> literal (LBool(a && b))
+        | OrOr, PLiteral(LBool a,_), PLiteral(LBool b,_) -> literal (LBool(a || b))
+        | kind, PLiteral(LInt a,_), PLiteral(LInt b,_) ->
+            match kind with
+            | Plus -> literal (LInt(a + b))
+            | Minus -> literal (LInt(a - b))
+            | Star -> literal (LInt(a * b))
+            | Slash | Percent when b = 0L -> invalid "Division by zero in constant pattern"
+            | Slash | Percent when a = System.Int64.MinValue && b = -1L -> invalid "Integer division overflow in constant pattern"
+            | Slash -> literal (LInt(a / b))
+            | Percent -> literal (LInt(a % b))
+            | _ -> compareNumbers a b
+        | kind, PLiteral(LFloat a,_), PLiteral(LFloat b,_) ->
+            let number n =
+                if System.Double.IsInfinity n || System.Double.IsNaN n then invalid "Expected a finite float in constant pattern"
+                literal (LFloat n)
+            match kind with
+            | Plus -> number (a + b)
+            | Minus -> number (a - b)
+            | Star -> number (a * b)
+            | Slash when b = 0.0 -> invalid "Division by zero in constant pattern"
+            | Slash -> number (a / b)
+            | _ -> compareNumbers a b
+        | _ -> invalid "Pattern operators require compatible literal constants. Use a guard for runtime values."
 
     let private parseLiteral (t: Token) =
         match t.Kind with
@@ -111,7 +197,7 @@ module Parser =
             let finish = ELet("_", cleanup, EVar(result,at), false, None, 0, at)
             ELet(result, body, finish, false, None, 0, at)
 
-        let updatePath message =
+        let fieldPath message =
             let rec loop acc =
                 let token = stream.ExpectIdent message
                 let name = match token.Kind with Ident n -> n | _ -> failwith "Expected identifier"
@@ -387,34 +473,14 @@ module Parser =
             | LBrace ->
                 stream.Next() |> ignore
                 let isStructural = stream.Match(Bar)
-                let fields = ResizeArray<string * TypeRef>()
-                let seen = System.Collections.Generic.HashSet<string>()
-                let parseField () =
-                    let nameTok = stream.ExpectIdent("Expected field name in inline record type")
-                    let fieldName =
-                        match nameTok.Kind with
-                        | Ident n -> n
-                        | _ -> ""
-                    if not (seen.Add fieldName) then
-                        raise (ParseException { Message = $"Duplicate field '{fieldName}' in inline record type"; Span = nameTok.Span })
-                    stream.Expect(Colon, "Expected ':' after inline record type field name") |> ignore
-                    let fieldType = parseTypeRef()
-                    fields.Add(fieldName, fieldType)
-                if (isStructural && stream.Peek().Kind = Bar)
-                   || (not isStructural && stream.Peek().Kind = RBrace) then
-                    raise (ParseException { Message = "Inline record type must define at least one field"; Span = stream.Peek().Span })
-                parseField()
-                while stream.Match(Semicolon) do
-                    if (isStructural && stream.Peek().Kind <> Bar)
-                       || ((not isStructural) && stream.Peek().Kind <> RBrace) then
-                        parseField()
+                let fields = parseInlineFields isStructural false "inline record type"
                 if isStructural then
                     stream.Expect(Bar, "Expected '|' in structural record type") |> ignore
                 stream.Expect(RBrace, "Expected '}' in inline record type") |> ignore
                 if isStructural then
-                    TRStructuralRecord (fields |> Seq.toList)
+                    TRStructuralRecord fields
                 else
-                    TRRecord (fields |> Seq.toList)
+                    TRRecord fields
             | LParen ->
                 stream.Next() |> ignore
                 let first = parseTypeRef()
@@ -469,6 +535,23 @@ module Parser =
                 TRFun(left, right)
             else
                 left
+
+        and parseInlineFields structural allowLayout context =
+            let closing = if structural then Bar else RBrace
+            if stream.Peek().Kind = closing then
+                raise (ParseException { Message = "Inline record type must define at least one field"; Span = stream.Peek().Span })
+            let parseField () =
+                if allowLayout then stream.SkipNewlines()
+                let path = fieldPath $"Expected field name in {context}"
+                if allowLayout then stream.SkipNewlines()
+                stream.Expect(Colon, $"Expected ':' after {context} field name") |> ignore
+                path, parseTypeRef()
+            let fields = ResizeArray<_>()
+            fields.Add(parseField())
+            while stream.Match(Semicolon) do
+                if stream.Peek().Kind <> closing then fields.Add(parseField())
+            let record = if structural then TRStructuralRecord else TRRecord
+            expandFields context (fun _ -> record) (List.ofSeq fields)
 
         and parseParam (receiver: (Span -> unit) option) : Param * UnionParameter option =
             stream.SkipNewlines()
@@ -690,6 +773,19 @@ module Parser =
             stream.SkipNewlines()
             let t = stream.Peek()
             match t.Kind with
+            | Tilde ->
+                stream.Next() |> ignore
+                let operand = parsePattern()
+                let span = mkSpanFrom t.Span (stream.PeekAt(-1).Span)
+                match operand with
+                | PLiteral(LInt n,_) -> PLiteral(LInt(~~~n), span)
+                | _ -> PFlagExpression(FlagComplement(flagOperand operand), span)
+            | Minus when (match stream.PeekAt(1).Kind with FloatLit _ -> true | _ -> false) ->
+                stream.Next() |> ignore
+                let value = stream.Next()
+                match value.Kind with
+                | FloatLit n -> PLiteral(LFloat(-n), mkSpanFrom t.Span value.Span)
+                | _ -> failwith "Expected float"
             | Minus | MinIntMagnitude ->
                 let n, span = signedInteger ()
                 PLiteral(LInt n, span)
@@ -778,29 +874,13 @@ module Parser =
                 elif stream.Peek().Kind = Bar then
                     // Type-ref pattern: {| Field: type; ... |}
                     stream.Next() |> ignore
-                    let fields = ResizeArray<string * TypeRef>()
-                    let seen = System.Collections.Generic.HashSet<string>()
-                    let parseTypeField () =
-                        let nameTok = stream.ExpectIdent("Expected field name in structural record type pattern")
-                        let fieldName =
-                            match nameTok.Kind with
-                            | Ident n -> n
-                            | _ -> ""
-                        if not (seen.Add fieldName) then
-                            raise (ParseException { Message = $"Duplicate field '{fieldName}' in structural record type pattern"; Span = nameTok.Span })
-                        stream.Expect(Colon, "Expected ':' in structural record type pattern") |> ignore
-                        let fieldType = parseTypeRef()
-                        fields.Add(fieldName, fieldType)
-                    parseTypeField()
-                    while stream.Match(Semicolon) do
-                        if stream.Peek().Kind <> Bar then
-                            parseTypeField()
+                    let fields = parseInlineFields true false "structural record type pattern"
                     stream.Expect(Bar, "Expected '|' in structural record type pattern") |> ignore
                     let rbIndex = stream.Index
                     let rb = stream.Expect(RBrace, "Expected '}' in structural record type pattern")
                     if not (hasNonLayoutTokenBeforeOnSameLine rbIndex rb.Span.Start.Line) then
                         raise (ParseException { Message = "Closing '}' cannot be on its own line; keep it with the last entry"; Span = rb.Span })
-                    PTypeRef(TRStructuralRecord(fields |> Seq.toList), mkSpanFrom lb.Span rb.Span)
+                    PTypeRef(TRStructuralRecord fields, mkSpanFrom lb.Span rb.Span)
                 elif stream.Peek().Kind = LBracket then
                     let clauses = ResizeArray<Pattern * Pattern>()
                     let parseClause () =
@@ -851,56 +931,27 @@ module Parser =
                     PMap(clauses |> Seq.toList, tailPattern, mkSpanFrom lb.Span rb.Span)
                 else
                     let mark = stream.Mark()
-                    let isTypeRefPattern =
-                        try
-                            let _ = stream.ExpectIdent("Expected field name in record type pattern")
-                            stream.SkipNewlines()
-                            stream.Match(Colon)
-                        with _ ->
-                            false
+                    fieldPath "Expected field name in record pattern" |> ignore
+                    stream.SkipNewlines()
+                    let isTypeRefPattern = stream.Peek().Kind = Colon
                     stream.Restore(mark)
 
                     if isTypeRefPattern then
-                        let fields = ResizeArray<string * TypeRef>()
-                        let seen = System.Collections.Generic.HashSet<string>()
-                        let parseTypeField () =
-                            stream.SkipNewlines()
-                            let nameTok = stream.ExpectIdent("Expected field name in record type pattern")
-                            let name =
-                                match nameTok.Kind with
-                                | Ident n -> n
-                                | _ -> ""
-                            if not (seen.Add name) then
-                                raise (ParseException { Message = $"Duplicate field '{name}' in record type pattern"; Span = nameTok.Span })
-                            stream.SkipNewlines()
-                            stream.Expect(Colon, "Expected ':' in record type pattern field") |> ignore
-                            let t = parseTypeRef()
-                            fields.Add(name, t)
-                        parseTypeField()
-                        while stream.Match(Semicolon) do
-                            if stream.Peek().Kind <> RBrace then
-                                parseTypeField()
+                        let fields = parseInlineFields false true "record type pattern"
                         let rbIndex = stream.Index
                         let rb = stream.Expect(RBrace, "Expected '}' in record type pattern")
                         if not (hasNonLayoutTokenBeforeOnSameLine rbIndex rb.Span.Start.Line) then
                             raise (ParseException { Message = "Closing '}' cannot be on its own line; keep it with the last field"; Span = rb.Span })
-                        PTypeRef(TRRecord(fields |> Seq.toList), mkSpanFrom lb.Span rb.Span)
+                        PTypeRef(TRRecord fields, mkSpanFrom lb.Span rb.Span)
                     else
-                        let fields = ResizeArray<string * Pattern>()
-                        let seen = System.Collections.Generic.HashSet<string>()
+                        let fields = ResizeArray<_>()
                         let parseField () =
                             stream.SkipNewlines()
-                            let nameTok = stream.ExpectIdent("Expected field name in record pattern")
-                            let name =
-                                match nameTok.Kind with
-                                | Ident n -> n
-                                | _ -> ""
-                            if not (seen.Add name) then
-                                raise (ParseException { Message = $"Duplicate field '{name}' in record pattern"; Span = nameTok.Span })
+                            let path = fieldPath "Expected field name in record pattern"
                             stream.SkipNewlines()
                             stream.Expect(Equals, "Expected '=' in record pattern field") |> ignore
                             let p = parsePatternCons()
-                            fields.Add(name, p)
+                            fields.Add(path, p)
                         parseField()
                         while stream.Match(Semicolon) do
                             if stream.Peek().Kind <> RBrace then
@@ -909,11 +960,24 @@ module Parser =
                         let rb = stream.Expect(RBrace, "Expected '}' in record pattern")
                         if not (hasNonLayoutTokenBeforeOnSameLine rbIndex rb.Span.Start.Line) then
                             raise (ParseException { Message = "Closing '}' cannot be on its own line; keep it with the last field"; Span = rb.Span })
-                        PRecord(fields |> Seq.toList, mkSpanFrom lb.Span rb.Span)
+                        let nest start children =
+                            let last = children |> List.last |> snd |> Ast.spanOfPattern
+                            PRecord(children, mkSpanFrom start last)
+                        PRecord(expandFields "record pattern" nest (List.ofSeq fields), mkSpanFrom lb.Span rb.Span)
             | _ -> raise (ParseException { Message = "Unexpected token in pattern"; Span = t.Span })
 
+        and parseConstantPattern minPrecedence =
+            stream.SkipNewlines()
+            let start = stream.Peek().Span
+            let mutable left = parsePattern()
+            while constantPrecedence (stream.Peek().Kind) >= minPrecedence do
+                let token = stream.Next()
+                let right = parseConstantPattern (constantPrecedence token.Kind + 1)
+                left <- constantPattern token left right (mkSpanFrom start (stream.PeekAt(-1).Span))
+            left
+
         and parsePatternCons () : Pattern =
-            let left = parsePattern()
+            let left = parseConstantPattern 0
             if stream.Match(Cons) then
                 let right = parsePatternCons()
                 PCons(left, right, mkSpanFrom (Ast.spanOfPattern left) (Ast.spanOfPattern right))
@@ -1038,7 +1102,7 @@ module Parser =
                                 consumeLayoutSeparators() |> ignore
                                 let updates = ResizeArray<(string * Span) list * Expr>()
                                 let parseUpdateField () =
-                                    let name = updatePath "Expected field name in structural record update"
+                                    let name = fieldPath "Expected field name in structural record update"
                                     stream.SkipNewlines()
                                     stream.Expect(Equals, "Expected '=' in structural record update field") |> ignore
                                     let value = parseEntryExpr()
@@ -1148,7 +1212,7 @@ module Parser =
                                 consumeLayoutSeparators() |> ignore
                                 let updates = ResizeArray<(string * Span) list * Expr>()
                                 let parseUpdateField () =
-                                    let name = updatePath "Expected field name in record update"
+                                    let name = fieldPath "Expected field name in record update"
                                     stream.SkipNewlines()
                                     stream.Expect(Equals, "Expected '=' in record update field") |> ignore
                                     let value = parseEntryExpr()
@@ -1377,18 +1441,10 @@ module Parser =
             let mutable left = parseApplication()
             let precedence op =
                 match op with
-                | Star | Slash | Percent -> 10
-                | Plus | Minus -> 9
-                | BitAnd -> 8
-                | BitXor -> 7
-                | BitOr -> 6
                 | Append -> 5
                 | Cons -> 4
-                | Equals | Less | Greater | LessEqual | GreaterEqual -> 3
-                | AndAnd -> 2
-                | OrOr -> 1
                 | PipeForward -> 0
-                | _ -> -1
+                | _ -> constantPrecedence op
             let opToString op =
                 match op with
                 | Plus -> "+"
@@ -1581,7 +1637,7 @@ module Parser =
             let letTok = stream.Expect(Let, "Expected 'let'")
             let isRec = stream.Match(Rec)
             let parseTupleLetPattern () =
-                let pattern = parsePatternCons()
+                let pattern = parsePattern()
                 match pattern with
                 | PTuple _ -> pattern
                 | _ ->
@@ -1828,7 +1884,7 @@ module Parser =
                         items.Add { Name = Ast.receiverAttribute; Arguments = [name]; Metadata = None; Span = Span.merge nameSpan span })
                 parseParamsAligned receiver
             let parseTupleLetPattern () =
-                let pattern = parsePatternCons()
+                let pattern = parsePattern()
                 match pattern with
                 | PTuple _ -> pattern
                 | _ ->

@@ -107,6 +107,13 @@ type Attribute =
       Metadata: StaticData option
       Span: Span }
 
+/// Only qualified enum members can appear in a constant flag pattern.
+/// Import resolution folds this tree to a single LEnum before inference.
+type FlagPattern =
+    | FlagMember of qualifier: string * memberName: string * Span
+    | FlagComplement of FlagPattern
+    | FlagBinary of BitwiseOperator * FlagPattern * FlagPattern
+
 type Pattern =
     | PWildcard of Span
     | PVar of string * Span
@@ -120,6 +127,7 @@ type Pattern =
     | PNone of Span
     | PUnionCase of string option * string * Pattern option * Span
     | PTypeRef of TypeRef * Span
+    | PFlagExpression of FlagPattern * Span
 
 and Param =
     { Name: string
@@ -279,7 +287,7 @@ module Ast =
         | PSome (_, s) -> s
         | PNone s -> s
         | PUnionCase (_, _, _, s) -> s
-        | PTypeRef (_, s) -> s
+        | PTypeRef (_, s) | PFlagExpression (_, s) -> s
 
     let rec spanOfExpr expr =
         match expr with
