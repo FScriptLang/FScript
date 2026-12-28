@@ -92,6 +92,16 @@ When callback inference reveals a primitive receiver late, a typed local
 binding preserves single evaluation and lets extension lookup run again
 before CLR lookup.
 
+The parser lowers each `use` to a binding and a saved result followed by
+a compiler-only member call. The resource reference lies outside the body
+so shadowing cannot redirect cleanup. Top-level bindings capture a hidden
+alias and wrap the file result in reverse acquisition order. The import
+resolver checks the static receiver and binds the call to
+`System.IDisposable.Dispose`, including explicit interface implementations.
+The regular effectful import path preserves the ordering through optimization,
+serialization and code generation. This is normal-return sequencing with
+no exception unwinding or runtime resource registry.
+
 During direct import preparation the optional call observer in
 `TypeInfer.prepareMemberCallsWithReceiverHints` records argument spans, inferred input types,
 failed applications and member selections. A selection on an unresolved

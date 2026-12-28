@@ -191,6 +191,11 @@ module Ast =
     // Internal syntax markers use names that cannot be spelled as source attributes.
     [<Literal>]
     let receiverAttribute = "#this"
+
+    // Compiler-only member for the synchronous IDisposable contract.
+    [<Literal>]
+    let disposeMember = "#dispose"
+
     [<Literal>]
     let internal importedByAttribute = "#importedBy"
 

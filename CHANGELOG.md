@@ -4,6 +4,7 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Manage disposable .NET objects with scoped `use` bindings or call `.Dispose()` explicitly on a `let` binding.
 - Import `System` to call .NET instance methods and read properties on `string`, `int`, `float` and `bool` values.
 - Pass FScript functions as synchronous .NET callbacks to methods such as `Enumerable.Select`, `Array.Exists` and `Regex.Replace`.
 - Call generic .NET methods such as `Enumerable.Distinct` and `Enumerable.Empty` with type arguments inferred from inputs and result annotations.

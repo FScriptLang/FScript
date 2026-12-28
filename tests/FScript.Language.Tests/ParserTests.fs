@@ -7,6 +7,15 @@ open FScript.Language
 [<TestFixture>]
 type ParserTests () =
     [<Test>]
+    member _.``Use is contextual and a block binding requires a final expression`` () =
+        match Helpers.parse "let use x = x\nuse 42" with
+        | [SLet("use",_,_,_,_,_,_); SExpr(EApply(EVar("use",_),_,_))] -> ()
+        | _ -> Assert.Fail("Expected a regular identifier")
+        let error = Assert.Throws<ParseException>(System.Action(fun () ->
+            Helpers.parse "let f () =\n    use stream = openStream()" |> ignore)) |> nonNull
+        Assert.That(error.Message, Does.Contain("use binding"))
+
+    [<Test>]
     member _.``Parses top-level let binding`` () =
         let program = Helpers.parse "let x = 1"
         program.Length |> should equal 1

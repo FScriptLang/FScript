@@ -1,11 +1,11 @@
 # Direct .NET imports — BCL compatibility review
 
-With primitive instance members, **71 of 89 tasks worked on the first attempt**.
+With synchronous disposal, **77 of 91 tasks worked on the first attempt**.
 Two more worked after changing how the same member was called, bringing
-the total to **73 of 89 (82.0%)**. One remaining task had indistinguishable
-overloads and 15 hit an unsupported type or signature.
+the total to **79 of 91 (86.8%)**. One remaining task had indistinguishable
+overloads and 11 hit an unavailable assembly or unsupported signature.
 
-All 73 successes and two separately tested alternatives returned the expected
+All 79 successes and two separately tested alternatives returned the expected
 results in the AST interpreter, executable serialized LIR, generated C#,
 .NET IL and Native AOT. The largest observed gap was in resolving usable
 signatures. We saw no target-specific failures in this set.
@@ -19,18 +19,18 @@ The HTTP cases only construct or inspect objects. No requests are sent.
 
 | Area | Direct | After retry | Blocked | Total |
 | --- | ---: | ---: | ---: | ---: |
-| Files and paths | 5 | 0 | 2 | 7 |
+| Files and paths | 8 | 0 | 1 | 9 |
 | Text | 9 | 1 | 1 | 11 |
 | Math and parsing | 9 | 1 | 1 | 11 |
 | Dates and times | 7 | 0 | 0 | 7 |
 | Collections | 20 | 0 | 1 | 21 |
 | Regular expressions | 6 | 0 | 1 | 7 |
 | URIs | 5 | 0 | 0 | 5 |
-| JSON | 2 | 0 | 3 | 5 |
+| JSON | 3 | 0 | 2 | 5 |
 | HTTP | 0 | 0 | 4 | 4 |
-| Byte conversions and hashing | 4 | 0 | 1 | 5 |
-| Process and environment | 4 | 0 | 2 | 6 |
-| **Total** | **71** | **2** | **16** | **89** |
+| Byte conversions and hashing | 5 | 0 | 0 | 5 |
+| Process and environment | 5 | 0 | 1 | 6 |
+| **Total** | **77** | **2** | **12** | **91** |
 
 The [probe list](../benchmarks/bcl-compatibility/review.py) contains the
 exact expressions and assertions. Successful examples include reading files
@@ -55,6 +55,13 @@ from 63 to 65. `String.Trim` works directly and `String.Split` works with
 a named option. All eight new probes passed directly. They cover casing,
 length, substring extraction, prefix testing, numeric and Boolean formatting,
 and a comparison beyond the 32-bit integer range.
+
+On the previous 89 tasks, synchronous disposal raised the success count
+from 73 to 77. The probes for `File.OpenRead`, `JsonDocument.Parse`,
+`SHA256.Create` and `Process.GetCurrentProcess` now use scoped bindings.
+Two additional probes passed directly. One checks that explicit disposal
+closes an alias. The other checks that a nested writer flushes its bytes
+before the underlying stream closes.
 
 ## Calls that needed help
 
@@ -91,7 +98,7 @@ let bytes = (Text.UTF8Encoding()).GetBytes "A" // [65]
 let count = Rx.Regex.Count "ab" "."           // 2
 ```
 
-## Why 16 tasks were blocked
+## Why 12 tasks were blocked
 
 Each row counts a task once by its main obstacle. Several tasks would still
 need additional features after that obstacle was removed. The explanations
@@ -105,21 +112,20 @@ combine observed diagnostics, local .NET 11 metadata and the
 | 2 | `Dictionary<string,int>()`, `Environment.GetEnvironmentVariables` | A generic dictionary constructor and a non-generic `IDictionary` return need different projections. Neither is supported. |
 | 1 | `Regex.Matches(...).Count` | `MatchCollection` is a concrete enumerable outside the supported collection shapes. |
 | 2 | `JsonSerializer.Serialize`, `Deserialize` | The reflection-based overloads require dynamic code or unreferenced metadata. The metadata-based overloads require unsupported serializer types. |
-| 4 | `HttpMethod.Get`, `HttpClient`, `HttpRequestMessage`, `StringContent` | The selected assembly set omits `System.Net.Http`. Only the first case avoids disposable objects. |
-| 4 | `File.OpenRead`, `JsonDocument.Parse`, `SHA256.Create`, `Process.GetCurrentProcess` | The results implement `IDisposable`. |
+| 4 | `HttpMethod.Get`, `HttpClient`, `HttpRequestMessage`, `StringContent` | The selected assembly set omits `System.Net.Http`. |
 | 1 | `File.ReadAllTextAsync` | Requires a task projection and an omitted cancellation token. |
 
 ## Recommended next steps
 
-1. **Review the trusted assembly set.** Evaluate `HttpMethod.Get` separately
-   before adding HTTP assemblies. Keep resource lifetime decisions explicit.
+1. **Review HTTP assembly support.** The four HTTP probes still require
+   `System.Net.Http`. Evaluate the static property and the three disposable
+   constructors with local tests that never send requests.
 2. **Assess dictionary interoperability.** Evaluate typed dictionary
    projections separately from the non-generic `IDictionary` returned by
    `Environment.GetEnvironmentVariables`. Check key equality and snapshot semantics.
-3. **Review resource lifetime before HTTP or stream support.** Seven blocked
-   tasks involve disposable objects, including three HTTP types. Adding
-   assemblies alone would leave those cases blocked. Keep asynchronous callbacks, task
-   bridging and resource management separate from the initial changes.
+3. **Evaluate concrete collection results.** Check whether `MatchCollection`
+   should retain its CLR identity or project to a list. Include the timing
+   of lazy enumeration in that decision.
 
 ## Reproduce
 

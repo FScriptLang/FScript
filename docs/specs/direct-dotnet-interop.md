@@ -147,6 +147,77 @@ must carry readonly metadata on the struct or method. A getter on a struct
 operates on a copy. Constructors, property accesses and method calls are
 effectful even when their results are discarded.
 
+## Disposable objects
+
+Use `use` when a block owns a synchronous .NET resource. The initializer
+runs once. FScript computes the block result, calls `IDisposable.Dispose()`
+on the original value, then returns the saved result. A top-level `use`
+lasts until that file finishes evaluating, including its final expression.
+
+```fsharp
+import dotnet::System.IO as IO
+import dotnet::System.Text.Json as Json
+
+let readSize (path: string) =
+    use stream = IO.File.OpenRead path
+    stream.Length
+
+let countItems (text: string) =
+    use document = Json.JsonDocument.Parse text
+    document.RootElement.GetArrayLength()
+
+countItems "[10,20,30]"  // 3
+```
+
+Nested bindings dispose in reverse order. For example, the writer below
+flushes its buffered text while the stream is still open. Cleanup calls the
+CLR interface directly, even if a script defines a `Dispose` extension or
+shadows the resource name later in the block.
+
+```fsharp
+import dotnet::System.IO as IO
+
+let write (data: IO.MemoryStream) =
+    use stream = data
+    use writer = IO.StreamWriter stream
+    writer.Write "ok"
+    stream.Length
+
+let data = IO.MemoryStream()
+let during = write data
+(during, data.CanRead, data.ToArray())  // (0, false, [111;107])
+```
+
+Choose `let` when the caller controls the lifetime. FScript schedules no
+cleanup for `let`. Call `.Dispose()` explicitly when finished. Class aliases
+refer to the same object and observe the change immediately.
+
+```fsharp
+import dotnet::System.IO as IO
+
+let stream = IO.MemoryStream()
+let alias = stream
+let before = alias.CanRead
+stream.Dispose()
+(before, alias.CanRead)  // (true, false)
+```
+
+There is no ownership or escape analysis. Returning an alias or capturing
+one in a closure does not extend its lifetime. Read data that depends on a
+resource before leaving its scope. For instance, extract the count above
+while the JSON document is open. Calling `.Dispose()` inside a `use` scope
+does not cancel the scheduled call.
+
+Cleanup runs on normal completion. FScript remains fail-fast. If acquisition,
+the body or disposal fails, execution stops and pending cleanup calls are
+not guaranteed. There is no exception handler or unwinding construct.
+
+The static type must implement `System.IDisposable`. Unwrap an option before
+binding its contents. Types that also implement `IAsyncDisposable` use the
+synchronous contract. Async-only resources, tasks and `DisposeAsync` remain
+outside the supported projections. The usual framework, signature and
+`Native` permission checks apply.
+
 ## Interfaces and abstract classes
 
 Use a public interface or abstract class in an annotation or receive it from
@@ -179,8 +250,8 @@ preferences across arguments remain ambiguous.
 
 There is no implicit boxing, conversion to `System.Object`, downcast or
 conversion of list elements by inheritance. FScript cannot define derived
-classes or implement interfaces. The exclusions for disposable types and
-generic interfaces outside the supported collection shapes still apply.
+classes or implement interfaces. Generic interfaces outside the supported
+collection shapes remain excluded.
 
 ## Enum values and flag extensions
 
@@ -385,7 +456,7 @@ result to a single `int` leaves the Int32 and UInt32 overloads tied.
 
 Parameter arrays require an explicit list. Object projection covers public, non-nested, non-generic
 classes, interfaces and structs from the framework set. The scalar and collection rules
-above take precedence. Disposable and async-disposable objects, standalone delegate values,
+above take precedence. Async-only disposable objects, standalone delegate values,
 arbitrary enumerable types, byref-like types and additional numeric
 types are excluded. Fields other than enum constants, indexers, nested
 collections, dictionaries, tasks and NuGet discovery are outside

@@ -19,6 +19,39 @@ type DotNetImportTests() =
         prepared, IrArtifact.deserialize (IrArtifact.serialize program) |> unwrap
 
     [<Test>]
+    member _.``Use and manual disposal preserve identity order and results across serialized and compiled targets`` () =
+        let prepared,program = prepare """import dotnet::System.IO as IO
+import dotnet::System.Text.Json as Json
+let write (data: IO.MemoryStream) =
+    use stream = data
+    use writer = IO.StreamWriter stream
+    writer.Write "ok"
+    stream.Length
+let read () =
+    use doc = Json.JsonDocument.Parse "42"
+    doc.RootElement.GetInt32()
+let data = IO.MemoryStream()
+let during = write data
+let manual = IO.MemoryStream()
+let alias = manual
+let before = alias.CanRead
+manual.Dispose()
+use outer = IO.MemoryStream()
+[during = 0; data.CanRead = false; data.ToArray() = [111;107]; before;
+ alias.CanRead = false; outer.CanRead; read() = 42]"""
+        let context = { ScriptName = None; Arguments = [] }
+        let bindings = prepared.Bindings |> List.map (fun b -> b.Function, b.Method)
+        match (LirInterpreter.executeWithDotNetImports context HostPermissions.Native bindings program |> unwrap).Value with
+        | VList values -> Assert.That(values, Is.EqualTo(List.replicate 7 (VBool true)))
+        | value -> Assert.Fail(sprintf "Unexpected result %A" value)
+        let expected = "[true;true;true;true;true;true;true]"
+        Assert.That(Harness.execute program, Is.EqualTo(expected))
+        let target = (Harness.csharpAssembly [] program).GetType("Generated.Program") |> nonNull
+        let value = (target.GetMethod("Run") |> nonNull).Invoke(null,[||])
+        let formatted = (target.GetMethod("FormatResult") |> nonNull).Invoke(null,[|value|])
+        Assert.That(formatted, Is.EqualTo(expected))
+
+    [<Test>]
     member _.``Primitive receivers retain their representation and precedence in compiled and serialized calls`` () =
         let prepared,program = prepare """import dotnet::System as Bcl
 import dotnet::System.Linq as Linq

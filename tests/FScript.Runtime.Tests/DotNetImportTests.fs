@@ -24,6 +24,77 @@ type DotNetImportTests() =
 
     let genericImports = prelude + "import dotnet::System.Linq as Linq\n"
 
+    let io = prelude + "import dotnet::System.IO as IO\n"
+
+    [<Test>]
+    member _.``Nested use flushes a writer before closing the stream and preserves the body value`` () =
+        let result = run (io + """let write (data: IO.MemoryStream) =
+    use stream: IO.MemoryStream = data
+    use writer = IO.StreamWriter stream
+    writer.Write "ok"
+    stream.Length
+let data = IO.MemoryStream()
+let during = write data
+(during, data.CanRead, data.ToArray())""")
+        Assert.That(result, Is.EqualTo("(0, false, [111;107])"))
+
+    [<Test>]
+    member _.``Use disposes the original even with shadowing and a Dispose extension`` () =
+        let result = run (io + """let Dispose (this value: IO.MemoryStream) = ()
+let first = IO.MemoryStream()
+let second = IO.MemoryStream()
+let read () =
+    use stream = first
+    let stream = second
+    stream.CanRead
+let before = read()
+(before, first.CanRead, second.CanRead)""")
+        Assert.That(result, Is.EqualTo("(true, false, true)"))
+
+    [<Test>]
+    member _.``Let keeps aliases open until explicit Dispose and use supports IDisposable`` () =
+        let result = run (io + """let close (stream: IO.Stream) = stream.Dispose()
+let closeInterface (item: Bcl.IDisposable) =
+    use _ = item
+    ()
+let stream = IO.MemoryStream()
+let alias = stream
+let before = alias.CanRead
+stream.Dispose()
+(before,alias.CanRead)""")
+        Assert.That(result, Is.EqualTo("(true, false)"))
+
+    [<Test>]
+    member _.``Top level use cleans up after computing the script result`` () =
+        let host = ScriptHost.loadSourceWithDotNetImports trusted (io + """use stream = IO.MemoryStream()
+(stream.CanRead,stream)""")
+        match host.LastValue with
+        | VTuple [VBool true; VHostManaged value] -> Assert.That((value.Payload :?> MemoryStream).CanRead, Is.False)
+        | value -> Assert.Fail(sprintf "Unexpected value %A" value)
+
+    [<Test>]
+    member _.``Use evaluates the initializer once and a captured alias observes disposal`` () =
+        let result = run (io + """let counter = IO.MemoryStream()
+let acquire () =
+    counter.WriteByte 1
+    IO.MemoryStream()
+let create () =
+    use stream =
+        acquire()
+    fun () -> stream.CanRead
+let after = create()
+let count = counter.Length
+counter.Dispose()
+(count, after())""")
+        Assert.That(result, Is.EqualTo("(1, false)"))
+
+    [<TestCase("use n = 1")>]
+    [<TestCase("use uri = Bcl.UriBuilder()")>]
+    [<TestCase("use stream = Some (IO.MemoryStream())")>]
+    member _.``Use requires a synchronous disposable object`` (source: string) =
+        let error = Assert.Throws<TypeException>(Action(fun () -> run (io + source) |> ignore)) |> nonNull
+        Assert.That(error.Message, Does.Contain("IDisposable"))
+
     [<Test>]
     member _.``A System import alone enables primitive properties and methods with canonical widths`` () =
         let source = """import dotnet::System as Framework
@@ -261,8 +332,8 @@ match Threading.Thread.CurrentPrincipal with
 
     [<TestCase("Bcl.IFormatProvider()")>]
     [<TestCase("Text.Encoding()")>]
-    [<TestCase("let f (s: IO.Stream) = 42\n42")>]
-    [<TestCase("let f (s: Bcl.IDisposable) = 42\n42")>]
+    [<TestCase("let f (s: Bcl.IAsyncDisposable) = 42\n42")>]
+    [<TestCase("import dotnet::System.Threading.Tasks as Tasks\nlet f (s: Tasks.Task) = 42\n42")>]
     [<TestCase("let f (s: Text.Encoding) = 42\nf (Text.UTF8Encoding())")>]
     [<TestCase("let x: Text.UTF8Encoding = Text.Encoding.UTF8\nx")>]
     [<TestCase("let f: Text.UTF8Encoding -> Text.Encoding -> int list -> int list = Text.Encoding.Convert\n42")>]
@@ -512,7 +583,7 @@ let numbers = days |> List.map (fun d -> d.Day)
     [<TestCase("let u = Bcl.UriBuilder()\nu.set_Port 3", "instance")>]
     [<TestCase("let u = Bcl.UriBuilder()\nu = u", "equality")>]
     [<TestCase("let u = Bcl.UriBuilder()\nu.DoesNotExist", "instance")>]
-    [<TestCase("import dotnet::System.IO as IO\nIO.MemoryStream()", "constructor")>]
+    [<TestCase("import dotnet::System.IO as IO\nIO.Stream()", "constructor")>]
     [<TestCase("import dotnet::System.Drawing as Drawing\nlet p = Drawing.Point 1 2\np.Offset 1 2", "signature")>]
     member _.``Unsupported native object operations are diagnosed before execution`` (body: string, reason: string) =
         let error = Assert.Throws<TypeException>(Action(fun () -> run (prelude + body) |> ignore)) |> nonNull
@@ -691,9 +762,9 @@ type DotNetDiagnosticTests() =
         Assert.That(issue "import dotnet::System.Net.Http as Http\nHttp.HttpMethod.Get",
                     Is.EqualTo(DotNetDiagnostics.UnavailableAssembly "System.Net.Http"))
         Assert.That(issue "Bcl.Math.NoSuchMethod()", Is.EqualTo(DotNetDiagnostics.MissingMember "public static method or property"))
-        let stream = diagnostic "import dotnet::System.IO as IO\nIO.File.OpenRead \"never-read\""
-        Assert.That(stream.Issue, Is.EqualTo(DotNetDiagnostics.UnsupportedSignature))
-        Assert.That(stream.Rejected.Head.Reason, Does.Contain("System.IO.FileStream").And.Contain("disposable"))
+        let task = diagnostic "import dotnet::System.IO as IO\nIO.File.ReadAllTextAsync \"never-read\""
+        Assert.That(task.Issue, Is.EqualTo(DotNetDiagnostics.UnsupportedSignature))
+        Assert.That(task.Rejected.Head.Reason, Does.Contain("asynchronous task"))
 
     [<Test>]
     member _.``Advice distinguishes ambiguous references from identical projections`` () =

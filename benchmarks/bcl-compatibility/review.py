@@ -32,7 +32,9 @@ GROUPS = {
         ("GetFiles", 'List.length (IO.Directory.GetFiles "." "*.txt" IO.SearchOption.TopDirectoryOnly) > 0'),
         ("FileInfo.Length", '(IO.FileInfo "input.txt").Length = 9'),
         ("ReadAllTextAsync", 'let task = IO.File.ReadAllTextAsync "input.txt"\ntrue'),
-        ("OpenRead", 'let stream = IO.File.OpenRead "input.txt"\nstream.Length = 9'),
+        ("Manual disposal", 'let stream = IO.MemoryStream()\nlet alias = stream\nstream.Dispose()\nalias.CanRead = false'),
+        ("Nested disposal", 'let data = IO.MemoryStream()\nlet write () =\n    use stream = data\n    use writer = IO.StreamWriter stream\n    writer.Write "ok"\n    stream.Length\nlet size = write()\n(size, data.CanRead, data.ToArray()) = (0, false, [111;107])'),
+        ("OpenRead", 'use stream = IO.File.OpenRead "input.txt"\nstream.Length = 9'),
     ],
     "Text": [
         ("String.Join", 'Bcl.String.Join "-" ["a";"b"] = "a-b"'),
@@ -112,7 +114,7 @@ GROUPS = {
     "JSON": [
         ("Serialize", 'Json.JsonSerializer.Serialize [1;2] = "[1,2]"'),
         ("Deserialize", 'let values: int list = Json.JsonSerializer.Deserialize "[1,2]"\nvalues = [1;2]'),
-        ("JsonDocument.Parse", 'let doc = Json.JsonDocument.Parse "42"\ndoc.RootElement.GetInt32() = 42'),
+        ("JsonDocument.Parse", 'use doc = Json.JsonDocument.Parse "42"\ndoc.RootElement.GetInt32() = 42'),
         ("JsonElement.Parse", 'let value = Json.JsonElement.Parse "42"\nvalue.GetInt32() = 42', 'let value = Json.JsonElement.Parse "42" (options => Json.JsonDocumentOptions())\nvalue.GetInt32() = 42'),
         ("JsonSerializerOptions", 'let options = Json.JsonSerializerOptions()\nlet pretty = { options with WriteIndented = true }\npretty.WriteIndented'),
     ],
@@ -127,7 +129,7 @@ GROUPS = {
         ("Hex", 'Bcl.Convert.ToHexString [65;66] = "4142"'),
         ("SHA256.HashData", 'List.length (Crypto.SHA256.HashData [65;66]) = 32'),
         ("RandomNumberGenerator.GetBytes", 'List.length (Crypto.RandomNumberGenerator.GetBytes 8) = 8'),
-        ("SHA256.Create", 'let hash = Crypto.SHA256.Create()\nhash.HashSize = 256'),
+        ("SHA256.Create", 'use hash = Crypto.SHA256.Create()\nhash.HashSize = 256'),
     ],
     "Process": [
         ("Command line", 'List.length (Bcl.Environment.GetCommandLineArgs()) > 0'),
@@ -135,7 +137,7 @@ GROUPS = {
         ("Environment variables", 'Bcl.Environment.GetEnvironmentVariable "FSCRIPT_BCL_PROBE" = Some "ok"'),
         ("Environment dictionary", 'let variables = Bcl.Environment.GetEnvironmentVariables()\nvariables.Count > 0'),
         ("StartInfo", 'let info = D.ProcessStartInfo "demo"\nlet updated = { info with UseShellExecute = false }\nupdated.FileName = "demo"'),
-        ("Current process", 'let proc = D.Process.GetCurrentProcess()\nproc.Id > 0'),
+        ("Current process", 'use proc = D.Process.GetCurrentProcess()\nproc.Id > 0'),
     ],
 }
 

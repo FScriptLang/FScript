@@ -123,7 +123,15 @@ module DotNetImports =
     let private descriptor name : HostTypeDescriptor =
         { Name = name; Fields = Map.empty; HostManaged = true; TypeParameters = [] }
 
-    // Keep resources, delegates, generic containers and alternative numeric
+    let private disposable (t: System.Type) = typeof<IDisposable>.IsAssignableFrom t
+
+    // Streams often implement both interfaces. Only synchronous disposal
+    // is available, and Task must stay excluded even though it is disposable.
+    let private unsupportedLifetime (t: System.Type) =
+        typeof<Threading.Tasks.Task>.IsAssignableFrom t ||
+        (typeof<IAsyncDisposable>.IsAssignableFrom t && not (disposable t))
+
+    // Keep delegates, generic containers and alternative numeric
     // representations out of the object fallback.
     let private objectType (t: System.Type) =
         t.IsVisible && not (t.IsNested || (t.IsAbstract && t.IsSealed) || t.IsGenericType || t.IsPrimitive ||
@@ -131,8 +139,7 @@ module DotNetImports =
         t <> typeof<ValueType> && t <> typeof<Enum> &&
         t <> typeof<Threading.Tasks.ValueTask> && t <> typeof<obj> && t <> typeof<string> && t <> typeof<Void> && t <> typeof<decimal> &&
         not (List.contains t.FullName ["System.Int128"; "System.UInt128"; "System.Half"; "System.Numerics.BFloat16"]) &&
-        not (typeof<Delegate>.IsAssignableFrom t || typeof<IDisposable>.IsAssignableFrom t ||
-             typeof<IAsyncDisposable>.IsAssignableFrom t || typeof<Collections.IEnumerable>.IsAssignableFrom t) &&
+        not (typeof<Delegate>.IsAssignableFrom t || unsupportedLifetime t || typeof<Collections.IEnumerable>.IsAssignableFrom t) &&
         List.contains t.Assembly framework.Value
 
     // Use the canonical FScript widths for receivers. Narrow numeric
@@ -189,7 +196,7 @@ module DotNetImports =
             elif t.IsByRefLike then "byref-like type"
             elif typeof<Delegate>.IsAssignableFrom t then "delegate"
             elif typeof<Threading.Tasks.Task>.IsAssignableFrom t then "asynchronous task"
-            elif typeof<IDisposable>.IsAssignableFrom t || typeof<IAsyncDisposable>.IsAssignableFrom t then "disposable type"
+            elif unsupportedLifetime t then "asynchronous disposal only"
             elif typeof<Collections.IEnumerable>.IsAssignableFrom t && t <> typeof<string> then "unsupported collection shape"
             elif t.IsGenericType then "generic type"
             elif t.IsInterface then "interface"
@@ -354,7 +361,10 @@ module DotNetImports =
                 Array.append [|declaring|] (declaring.GetInterfaces() |> Array.filter objectType)
             else [|declaring|]
         let methods =
-            if memberName = ".ctor" then
+            if instance && memberName = Ast.disposeMember then
+                // Bind the contract even for explicit interface implementations.
+                [| (typeof<IDisposable>.GetMethod("Dispose") |> nonNull) :> MethodBase |]
+            elif memberName = ".ctor" then
                 if declaring.IsAbstract || not (objectType declaring) then report span name (UnsupportedType (unsupported declaring)) [] []
                 let constructors = declaring.GetConstructors() |> Array.map (fun c -> c :> MethodBase)
                 if declaring.IsValueType && not (constructors |> Array.exists (fun c -> c.GetParameters().Length = 0)) then
@@ -959,6 +969,8 @@ module DotNetImports =
             match owner with
             | Some declaring ->
                 match expr with
+                | EFieldGet(_,field,span) when field = Ast.disposeMember && not (disposable declaring) ->
+                    fail span $"A 'use' binding requires System.IDisposable, but {declaring.FullName} does not implement it."
                 | EFieldGet(target,field,span) when declaring.IsEnum ->
                     let name = nativeName declaring
                     match FlagOperation.TryParse field with
@@ -969,7 +981,11 @@ module DotNetImports =
                     | _ -> fail span $"Unknown enum member '{field}'. Only [Flags] enums support combine, remove, toggle and has."
                 | ERecordUpdate(_,_,span) when declaring.IsEnum -> fail span "Enums have no writable properties."
                 | EFieldGet(target,field,span) ->
-                    let fn, choices = add declaring true field false supplied span
+                    let memberName =
+                        match field,supplied with
+                        | "Dispose", ([] | [EUnit _]) when disposable declaring -> Ast.disposeMember
+                        | _ -> field
+                    let fn, choices = add declaring true memberName false supplied span
                     let (Forall(vars,signature)) = (provisional (flexible types 1) "" choices).Scheme
                     match signature with
                     | TFun(_,result) -> Some(TypeInfer.MemberExpression(EApply(fn,target,span)),Forall(vars,result))

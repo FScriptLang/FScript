@@ -13,8 +13,11 @@ let processArgs: string list = Bcl.Environment.GetCommandLineArgs()
 let names = ["reports"; "2026"; "sales.csv"]
 let relativePath = IO.Path.Combine names
 // Parse supplies the CLR default for options. Use (options => ...) to override it.
-let number = Json.JsonElement.Parse (json => "-42")
-let magnitude = Bcl.Math.Abs (number.GetInt32())
+// Read the number before use disposes the document at the end of the block.
+let readNumber (text: string) =
+    use document = Json.JsonDocument.Parse (json => text)
+    document.RootElement.GetInt32()
+let magnitude = Bcl.Math.Abs (readNumber "-42")
 let scale = Bcl.Math.Abs (0.0 - 0.5)
 // Importing System enables instance members on strings, integers, floats and booleans.
 let raw = " red,red, blue ".Trim()
