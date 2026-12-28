@@ -85,6 +85,7 @@ let text = Bcl.String.Join None [Some "a"; None; Some "b"]
 
     [<TestCase("Bcl.Convert.ToBase64String [256]")>]
     [<TestCase("Bcl.UInt64.Parse \"18446744073709551615\"")>]
+    [<TestCase("Bcl.UInt64.TryParse \"18446744073709551615\"")>]
     member _.``Compiled conversions check both sides of the call`` (body: string) =
         let _, program = prepare ("import dotnet::System as Bcl\n" + body)
         let error = Assert.Throws<Reflection.TargetInvocationException>(fun () -> Harness.execute program |> ignore) |> nonNull
@@ -127,3 +128,54 @@ let path = (home.MakeRelativeUri page).ToString()
         let value = (target.GetMethod("Run") |> nonNull).Invoke(null,[||])
         let formatted = (target.GetMethod("FormatResult") |> nonNull).Invoke(null,[|value|])
         Assert.That(formatted, Is.EqualTo(expected))
+
+    [<Test>]
+    member _.``Direct output calls preserve positions nullable objects and tuple overloads in linked programs`` () =
+        let prepared,program = prepare """import dotnet::System as Bcl
+import dotnet::System.Net as Net
+import dotnet::System.Diagnostics.Tracing as Trace
+let builder = Bcl.UriBuilder "https://example.com"
+let input () =
+    let ignored = { builder with Port = builder.Port + 1 }
+    "42"
+let parsed = Bcl.Int32.TryParse (input())
+let date = Bcl.DateOnly 2026 12 25
+let time = Bcl.TimeOnly 14 30 55
+let (h, m) = time.Deconstruct()
+let (hh, mm, ss) = time.Deconstruct()
+let (ok, ip) = Net.IPAddress.TryParse "127.0.0.1"
+let address =
+    match ip with
+    | Some value -> value.ToString()
+    | None -> "missing"
+let current = Trace.EventSource.CurrentThreadActivityId
+let previous: Bcl.Guid = Trace.EventSource.SetCurrentThreadActivityId current
+(parsed, builder.Port, Bcl.Math.DivRem 17 5, date.Deconstruct(), h, m, ss, ok, address, Net.IPAddress.TryParse "bad", previous.Equals current)"""
+        let context = { ScriptName = None; Arguments = [] }
+        let bindings = prepared.Bindings |> List.map (fun b -> b.Function, b.Method)
+        match (LirInterpreter.executeWithDotNetImports context HostPermissions.Native bindings program |> unwrap).Value with
+        | VTuple [ VTuple [VBool true; VInt 42L]; VInt 444L; VTuple [VInt 3L; VInt 2L]
+                   VTuple [VInt 2026L; VInt 12L; VInt 25L]; VInt 14L; VInt 30L; VInt 55L
+                   VBool true; VString "127.0.0.1"; VTuple [VBool false; VOption None]; VBool true ] -> ()
+        | value -> Assert.Fail(sprintf "Unexpected result %A" value)
+        let expected = """((true, 42), 444, (3, 2), (2026, 12, 25), 14, 30, 55, true, "127.0.0.1", (false, None), true)"""
+        Assert.That(Harness.execute program, Is.EqualTo(expected))
+        let target = (Harness.csharpAssembly [] program).GetType("Generated.Program") |> nonNull
+        let value = (target.GetMethod("Run") |> nonNull).Invoke(null,[||])
+        let formatted = (target.GetMethod("FormatResult") |> nonNull).Invoke(null,[|value|])
+        Assert.That(formatted, Is.EqualTo(expected))
+
+    [<Test>]
+    member _.``Only direct imports allow pure outputs and ref is still rejected`` () =
+        let parse = typeof<Int32>.GetMethod("TryParse",[|typeof<string>; typeof<int>.MakeByRefType()|]) |> nonNull
+        let increment = typeof<Threading.Interlocked>.GetMethod("Increment",[|typeof<int>.MakeByRefType()|]) |> nonNull
+        Assert.Throws<ArgumentException>(fun () -> ClrBindings.methodLink parse |> ignore) |> ignore
+        Assert.Throws<ArgumentException>(fun () -> ClrBindings.directMethodLink increment |> ignore) |> ignore
+        let link = ClrBindings.directMethodLink parse |> ClrBindings.tryMethodLink |> Option.get
+        Assert.That(link.Parameters[1], Is.EqualTo(typeof<int>.MakeByRefType().AssemblyQualifiedName))
+
+    [<Test>]
+    member _.``Unused output calls remain effectful after optimization`` () =
+        let _, program = prepare "import dotnet::System as Bcl\nlet ignored = Bcl.Math.DivRem 7 0\n42"
+        let error = Assert.Throws<Reflection.TargetInvocationException>(fun () -> Harness.execute program |> ignore) |> nonNull
+        Assert.That(error.GetBaseException(), Is.TypeOf<DivideByZeroException>())

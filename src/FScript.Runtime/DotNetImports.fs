@@ -19,6 +19,8 @@ module DotNetImports =
     type private Candidate =
         { Method: MethodBase
           Signature: FScript.Language.Type
+          Return: FScript.Language.Type
+          Outputs: (int * FScript.Language.Type) list
           Rank: int * int * int
           Arity: int }
 
@@ -132,7 +134,16 @@ module DotNetImports =
            (instance && declaring.IsValueType && not (getter || setter ||
                 readonlyMember declaring.CustomAttributes || readonlyMember method.CustomAttributes)) then []
         else
-            let parameters = method.GetParameters() |> Array.toList
+            // Only pure out parameters disappear from the script's inputs.
+            // ref, in and mixed [In, Out] byrefs have no input projection.
+            let outputs, parameters =
+                method.GetParameters() |> Array.toList |> List.partition (fun p ->
+                    p.ParameterType.IsByRef && p.IsOut && not p.IsIn && not method.IsConstructor)
+            let projectedOutputs =
+                outputs |> List.choose (fun p ->
+                    match project register false (read p) (p.ParameterType.GetElementType() |> nonNull) with
+                    | [value] -> Some(p.Position, value.Script)
+                    | _ -> None)
             let inputs = parameters |> List.map (fun p -> project register true (read p) p.ParameterType)
             let result, attributes =
                 match method with
@@ -141,7 +152,7 @@ module DotNetImports =
                     output, m.ReturnParameter.CustomAttributes
                 | _ -> [plain (TNamed(register declaring))], Seq.empty
             match result with
-            | [output] when not (List.exists List.isEmpty inputs) ->
+            | [output] when projectedOutputs.Length = outputs.Length && not (List.exists List.isEmpty inputs) ->
                 let conditions =
                     attributes
                     |> Seq.choose (fun a ->
@@ -153,15 +164,26 @@ module DotNetImports =
                     let guaranteed =
                         List.exists2 (fun (p: ParameterInfo) a ->
                             conditions.Contains(p.Name |> nonNull) && (match a.Script with TOption _ -> false | _ -> true)) parameters args
-                    let resultType = match output.Script with TOption t when guaranteed -> t | t -> t
+                    let returnType = match output.Script with TOption t when guaranteed -> t | t -> t
+                    let resultType =
+                        match returnType, List.map snd projectedOutputs with
+                        | t, [] -> t
+                        | TUnit, [t] -> t
+                        | TUnit, items -> TTuple items
+                        | t, items -> TTuple(t :: items)
                     let types = if args.IsEmpty && not (getter && instance) then [TUnit] else List.map _.Script args
                     let types = if instance then TNamed(register declaring) :: types else types
-                    yield { Method = method; Arity = types.Length
+                    yield { Method = method; Arity = types.Length; Return = returnType; Outputs = projectedOutputs
                             Rank = (List.sumBy _.CollectionCost args, List.sumBy _.Numeric args, List.sumBy _.Lift args)
                             Signature = List.foldBack (fun arg rest -> TFun(arg, rest)) types resultType } ]
             | _ -> []
 
     let rec private arguments = function TFun(a,b) -> a :: arguments b | _ -> []
+
+    let private bestRanks choices =
+        let rank c = c.Rank, not c.Outputs.IsEmpty
+        let best = choices |> List.map rank |> List.min
+        choices |> List.filter (fun c -> rank c = best)
 
     let private findType typeName =
         framework.Value
@@ -205,8 +227,11 @@ module DotNetImports =
             methods |> Array.toList |> List.collect (candidate register read declaring)
             |> List.groupBy (fun c -> arguments c.Signature)
             |> List.collect (fun (_,group) ->
-                let best = group |> List.map _.Rank |> List.min
-                group |> List.filter (fun c -> c.Rank = best))
+                // Keep distinct output shapes until tuple patterns and result
+                // annotations have constrained the application.
+                if group |> List.exists (fun c -> not c.Outputs.IsEmpty) then
+                    group |> List.groupBy _.Signature |> List.collect (snd >> bestRanks)
+                else bestRanks group)
         if choices.IsEmpty then fail span $"No supported signature for '{name}'. Expected supported scalars, .NET objects, nullable values or collections."
         choices
 
@@ -256,8 +281,7 @@ module DotNetImports =
         let method = choice.Method
         let parameters = method.GetParameters() |> Array.map _.ParameterType
         let display = (method.DeclaringType |> nonNull).FullName + "." + method.Name
-        let rec result = function TFun(_,t) -> result t | t -> t
-        let output = result choice.Signature
+        let inputSlots = parameters |> Array.indexed |> Array.filter (fun (_,t) -> not t.IsByRef)
         let invoke (context: ExternalCallContext) args =
             context.CheckPermissions HostPermissions.Native
             try
@@ -269,14 +293,24 @@ module DotNetImports =
                             // A setter or getter on a boxed struct must never change the original box.
                             System.Runtime.CompilerServices.RuntimeHelpers.GetObjectValue(host.Payload), rest
                         | _ -> invalidOp "Expected a .NET receiver."
-                let inputs = if parameters.Length = 0 then [||] else Array.map2 argument parameters (List.toArray args)
+                let inputs = Array.zeroCreate<obj | null> parameters.Length
+                if inputSlots.Length > 0 then
+                    Array.iter2 (fun (index,t) arg -> inputs[index] <- argument t arg) inputSlots (List.toArray args)
                 let value =
                     match method with
                     | :? ConstructorInfo as ctor -> ctor.Invoke(inputs)
                     | _ ->
                         let value = method.Invoke(target, inputs)
                         if accessor method "set_" then target else value
-                decode output value
+                let returned = decode choice.Return value
+                match choice.Outputs with
+                | [] -> returned
+                | slots ->
+                    let outputs = slots |> List.map (fun (index,t) -> decode t inputs[index])
+                    match returned, outputs with
+                    | VUnit, [item] -> item
+                    | VUnit, items -> VTuple items
+                    | _ -> VTuple(returned :: outputs)
             with ex ->
                 let reason = ex.GetBaseException().Message
                 raise (EvalException { Span = span; Message = $"{display}: {reason}" })
@@ -310,6 +344,7 @@ module DotNetImports =
         | TIntegerLiteral _, TInt -> true
         | TFun(a,b), TFun(x,y) -> matches a x && matches b y
         | TList a, TList b | TOption a, TOption b -> matches a b
+        | TTuple xs, TTuple ys -> xs.Length = ys.Length && List.forall2 matches xs ys
         | _ -> inferred = concrete
 
     let private prepare forInference (registration: ExtensionRegistration) prelude parse =
@@ -400,7 +435,8 @@ module DotNetImports =
                 // Default unconstrained arguments (e.g. empty lists) to ordinary
                 // values only after all available type evidence has propagated.
                 let defaults = narrowed |> List.map (fun (name,span,choices) ->
-                    let preferred = choices |> List.groupBy _.Method |> List.collect (fun (_,group) ->
+                    let ranked = choices |> List.groupBy (fun c -> arguments c.Signature) |> List.collect (snd >> bestRanks)
+                    let preferred = ranked |> List.groupBy _.Method |> List.collect (fun (_,group) ->
                         let lift c = let _,_,n = c.Rank in n
                         let maximum = group |> List.map lift |> List.max
                         group |> List.filter (fun c -> lift c = maximum))

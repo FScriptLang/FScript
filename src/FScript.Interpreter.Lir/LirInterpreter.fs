@@ -967,6 +967,7 @@ module LirInterpreter =
             | VFloat x -> Value.VFloat x
             | VString s -> Value.VString s
             | VNative(d,v) -> Value.VHostManaged { Descriptor = d; Fields = Map.empty; Payload = v }
+            | VTuple items -> Value.VTuple(List.map toScript items)
             | VOption v -> Value.VOption(Option.map toScript v)
             | VList values -> Value.VList(List.map toScript values)
             | _ -> invalidArg "value" "Unsupported .NET argument."
@@ -977,6 +978,7 @@ module LirInterpreter =
             | Value.VFloat x -> VFloat x
             | Value.VString s -> VString s
             | Value.VHostManaged v -> VNative(v.Descriptor,v.Payload)
+            | Value.VTuple items -> VTuple(List.map fromScript items)
             | Value.VOption v -> VOption(Option.map fromScript v)
             | Value.VList values -> VList(List.map fromScript values)
             | _ -> invalidArg "value" "Unsupported .NET result."

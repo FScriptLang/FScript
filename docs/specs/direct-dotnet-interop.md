@@ -179,28 +179,91 @@ a value for the selected argument type. With the IO alias above,
 An unexpected null in a non-nullable result or element fails at the boundary.
 References without usable nullability metadata follow this same strict rule.
 
+### Output parameters
+
+Leave pure .NET `out` parameters out of the argument list. FScript returns
+their values in declaration order, after the ordinary result when there is
+one. Supply `()` if no input parameters remain.
+
+| CLR method | FScript call | Result |
+| --- | --- | --- |
+| `R M(A, out B)` | `M a` | `R * B` |
+| `R M(out B, A, out C)` | `M a` | `R * B * C` |
+| `void M(out B)` | `M()` | `B` |
+| `void M(out B, out C)` | `M()` | `B * C` |
+| `void M()` | `M()` | `unit` |
+
+```fsharp
+import dotnet::System as Bcl
+import dotnet::System.Net as Net
+
+let parseNumber text =
+    match Bcl.Int32.TryParse text with
+    | (true, value) -> Some value
+    | _ -> None
+
+let parsed = ["42"; "bad"] |> List.map parseNumber
+let (quotient, remainder) = Bcl.Math.DivRem 17 5
+let (year, month, day) = (Bcl.DateOnly 2026 12 25).Deconstruct()
+let (valid, address) = Net.IPAddress.TryParse "invalid"
+
+(parsed, quotient, remainder, year, month, day, valid, address)
+```
+
+This returns `([Some 42;None], 3, 2, 2026, 12, 25, false, None)`.
+A false return still carries the outputs supplied by .NET. For example,
+`Bcl.Int32.TryParse "bad"` returns `(false, 0)`. The wrapper above chooses
+to convert that pair to `None`. A nullable reference with a conditional
+`NotNullWhen(true)` contract remains an option in the tuple.
+
+Outputs follow the same numeric, nullability, object and collection conversion
+rules as ordinary results. An overflow fails the call. Inputs are evaluated
+once in order, and the method runs once even when the script ignores the
+result. If it throws, no tuple is produced.
+
+Tuple patterns and return annotations can select overloads with the same
+inputs. For example, these two calls select different methods.
+
+```fsharp
+import dotnet::System as Bcl
+
+let time = Bcl.TimeOnly 14 30 55
+let (hour, minute) = time.Deconstruct()
+let (h, m, second) = time.Deconstruct()
+
+(hour, minute, second)
+```
+
+Without a result constraint, `time.Deconstruct()` is ambiguous. Only pure
+output parameters on methods are supported. Constructors with by-reference
+parameters, `ref`, explicit `in` references, mixed input/output references,
+pointers and by-reference returns are excluded.
+
 ### Overloads
 
 Each occurrence selects its own overload. Prefer a complete application with
 the supplied number of arguments when available. Resolve remaining choices
 using the inferred function signature. For identical projected inputs prefer
 fewer generic collection adaptations (arrays win), then fewer numeric conversions,
-then fewer nullable lifts. No choice depends on runtime values or reflection
+then fewer nullable lifts. When those costs tie and the result type leaves
+both choices available, prefer a method without output parameters.
+No choice depends on runtime values or reflection
 order. Conversion failures never retry another method.
 
 When type inference leaves a nullable argument unconstrained, prefer the plain
 input form. A partial application prefers the shorter matching prefix if the
 extra arguments remain unconstrained. A bare overloaded reference may need an
 annotation, such as `let abs (x: int) = Bcl.Math.Abs x`. Equally ranked matches
-fail before evaluation. For example, `Bcl.Math.BigMul 1 2` cannot distinguish
-Int32 from UInt32.
+fail before evaluation. For example, `Bcl.Math.BigMul 1 2` selects the exact
+Int64 inputs and returns the high and low halves `(0, 2)`. Constraining the
+result to a single `int` leaves the Int32 and UInt32 overloads tied.
 
 Parameter arrays require an explicit list. Optional arguments require explicit
 values. Object projection covers public, concrete, non-nested, non-generic
 classes and structs from the framework set. The scalar and collection rules
 above take precedence. Disposable and async-disposable objects, delegates,
 arbitrary enumerable types, enums, byref-like types and additional numeric
-types are excluded. Fields, indexers, by-reference parameters, generic
+types are excluded. Fields, indexers, generic
 methods, nested collections, dictionaries, callbacks, tasks and NuGet
 discovery are outside this milestone.
 

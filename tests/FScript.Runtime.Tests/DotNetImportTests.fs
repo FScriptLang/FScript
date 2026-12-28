@@ -43,7 +43,7 @@ lines |> List.map Bcl.String.IsNullOrEmpty""")
         Assert.Throws<EvalException>(Action(fun () -> Eval.invokeValue Map.empty (VExternal(fn, [])) [VInt 42L] |> ignore)) |> ignore
 
     [<TestCase("Bcl.Math.Abs", "Ambiguous")>]
-    [<TestCase("Bcl.Int32.TryParse \"42\"", "signature")>]
+    [<TestCase("Bcl.Int32.TryParse \"42\" 0", "mismatch")>]
     [<TestCase("Bcl.Unknown.Method()", "type")>]
     [<TestCase("let missing (x: Bcl.Unknown) = x", "type")>]
     [<TestCase("Bcl.Environment.Missing()", "static method")>]
@@ -76,7 +76,8 @@ lines |> List.map Bcl.String.IsNullOrEmpty""")
 
     [<Test>]
     member _.``Conversion errors and exceptions fail at the call without reflection wrappers`` () =
-        for body in ["Bcl.Convert.ToBase64String [256]"; "Bcl.Convert.ToBase64String [-1]"; "Bcl.UInt64.Parse \"18446744073709551615\""; "Bcl.Int64.Parse \"bad\""] do
+        for body in ["Bcl.Convert.ToBase64String [256]"; "Bcl.Convert.ToBase64String [-1]"; "Bcl.UInt64.Parse \"18446744073709551615\""
+                     "Bcl.UInt64.TryParse \"18446744073709551615\""; "Bcl.Int64.Parse \"bad\""] do
             try
                 run (prelude + body) |> ignore
                 Assert.Fail("Expected call failure")
@@ -114,7 +115,7 @@ let text = Bcl.String.Join None [Some "a"; None; Some "b"]
         Assert.That(parameters "Bcl.Math.Abs 1", Is.EqualTo([|typeof<int64> |]))
         Assert.That(parameters "Bcl.String.Join None [Some \"a\"]", Is.EqualTo([|typeof<string>; typeof<string[]> |]))
         try
-            methodFor "Bcl.Math.BigMul 1 2" |> ignore
+            methodFor "let n: int = Bcl.Math.BigMul 1 2\nn" |> ignore
             Assert.Fail("Expected an ambiguous call")
         with TypeException error ->
             Assert.That(error.Message, Does.Contain("Ambiguous").And.Contain("Int32").And.Contain("UInt32"))
@@ -217,3 +218,47 @@ let numbers = days |> List.map (fun d -> d.Day)
         for body in ["Bcl.DateTime 2026 2 30"; "{ Bcl.UriBuilder() with Port = 100000 }"] do
             let error = Assert.Throws<EvalException>(Action(fun () -> run (prelude + body) |> ignore)) |> nonNull
             Assert.That(error.Message, Does.Contain("System."))
+
+    [<Test>]
+    member _.``Pure out parameters preserve ordinary return values defaults and nullable objects`` () =
+        let result = run (prelude + """import dotnet::System.Net as Net
+let parseNumber text =
+    match Bcl.Int32.TryParse text with
+    | (true, value) -> Some value
+    | _ -> None
+let numbers = ["42"; "bad"; "666"] |> List.map parseNumber
+let (ok, address) = Net.IPAddress.TryParse "127.0.0.1"
+let (valid, date) = Bcl.DateTime.TryParse "2026-12-25"
+(numbers, Bcl.Int32.TryParse None, ok, address, Net.IPAddress.TryParse "bad", valid, date.Year)""")
+        Assert.That(result, Is.EqualTo("([Some 42;None;Some 666], (false, 0), true, Some <System.Net.IPAddress>, (false, None), true, 2026)"))
+
+    [<Test>]
+    member _.``Tuple patterns select output arity while unconstrained shapes remain ambiguous`` () =
+        let source = prelude + "let time = Bcl.TimeOnly 14 30 55 123\n"
+        let result = run (source + """let (h, m) = time.Deconstruct()
+let (hh, mm, ss) = time.Deconstruct()
+let (a, b, c, ms) = time.Deconstruct()
+(h, m, ss, ms, Bcl.Math.DivRem 17 5, Bcl.Math.BigMul 1 2)""")
+        Assert.That(result, Is.EqualTo("(14, 30, 55, 123, (3, 2), (0, 2))"))
+        let error = Assert.Throws<TypeException>(Action(fun () -> run (source + "time.Deconstruct()") |> ignore)) |> nonNull
+        Assert.That(error.Message, Does.Contain("Ambiguous").And.Contain("Deconstruct"))
+
+    [<Test>]
+    member _.``Void plus one output projects the value while the ordinary overload wins by default`` () =
+        let source = prelude + """import dotnet::System.Diagnostics.Tracing as Trace
+let current = Trace.EventSource.CurrentThreadActivityId
+"""
+        let call = "Trace.EventSource.SetCurrentThreadActivityId current"
+        Assert.That(run (source + call), Is.EqualTo("()"))
+        Assert.That(run (source + "let old: Bcl.Guid = " + call + "\nold.Equals current"), Is.EqualTo("true"))
+
+    [<Test>]
+    member _.``Reference inputs and readonly references remain unsupported`` () =
+        for source in [ "import dotnet::System.Threading as Threading\nThreading.Interlocked.Increment 1"
+                        prelude + "Bcl.Uri.TryCreate \"https://example.com\"" ] do
+            Assert.Throws<TypeException>(Action(fun () -> run source |> ignore)) |> ignore
+
+    [<Test>]
+    member _.``Failed calls propagate even when an output tuple is unused`` () =
+        let error = Assert.Throws<EvalException>(Action(fun () -> run (prelude + "let ignored = Bcl.Math.DivRem 7 0\n42") |> ignore)) |> nonNull
+        Assert.That(error.Message, Does.Contain("DivRem"))

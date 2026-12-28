@@ -32,6 +32,17 @@ assignments directly. An implicit value-type constructor uses a closed
 parameterless factory in the interpreter and native construction in generated
 code. No public getter or setter functions are introduced.
 
+For a method parameter with a by-reference type, only `IsOut && !IsIn`
+qualifies for output projection. The binder records the original CLR slot
+and projected element type separately from the input signature. It keeps
+distinct output shapes until inference has considered the result type.
+The interpreter allocates a fresh argument array per call and decodes output
+slots only after invocation succeeds. The exact by-reference type identities
+survive serialization. Executable LIR transports the projected tuple through
+the supplied descriptor. Compiled targets reconstruct the positions from
+the selected method, emit typed `out` locals and assemble the result from a
+single invocation. Ordinary provider linkage continues to reject byrefs.
+
 HIR and optimization see effectful host externals. After optimization,
 `ClrBindings.bindDotNetImports` replaces reachable declarations with exact
 CLR target imports. The selected CLR overload together with the typed

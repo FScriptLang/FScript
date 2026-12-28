@@ -95,15 +95,26 @@ module ClrBindings =
     let private typeName (value: System.Type) =
         match value.AssemblyQualifiedName with null -> invalidArg "value" "CLR types must have assembly-qualified names." | name -> name
 
-    let private describeMethod schedulesWorker (method: MethodBase) =
+    let private describeMethod direct schedulesWorker (method: MethodBase) =
         let declaring = method.DeclaringType |> nonNull
         let generic = method.IsGenericMethodDefinition
         if not method.IsPublic || not declaring.IsVisible || declaring.ContainsGenericParameters
            || (method.ContainsGenericParameters && not generic) || (generic && not method.IsStatic) then
             invalidArg "method" "Compiled FFI requires a public closed member or a public static generic method on a public closed CLR type."
-        let parameters = method.GetParameters() |> Array.map _.ParameterType
-        if parameters |> Array.exists (fun parameter -> parameter.IsByRef || parameter.IsPointer) then
-            invalidArg "method" "Compiled FFI does not accept by-reference or pointer parameters."
+        let metadata = method.GetParameters()
+        let parameters = metadata |> Array.map _.ParameterType
+        let unsupported (t: System.Type) = t.IsPointer || t.IsFunctionPointer || t.IsByRefLike
+        for p in metadata do
+            let t = p.ParameterType
+            if t.IsByRef then
+                if not direct || method.IsConstructor || not p.IsOut || p.IsIn || unsupported (t.GetElementType() |> nonNull) then
+                    invalidArg "method" "Only direct .NET methods support pure out parameters."
+            elif t.IsPointer || (direct && unsupported t) then
+                invalidArg "method" "Unsupported CLR pointer or byref-like parameter."
+        match method with
+        | :? MethodInfo as m when direct && (m.ReturnType.IsByRef || unsupported m.ReturnType) ->
+            invalidArg "method" "Direct .NET imports cannot return references or pointers."
+        | _ -> ()
         if schedulesWorker && (not method.IsStatic || parameters |> Array.tryLast <> Some typeof<Action<Action>>) then
             invalidArg "method" "A compiled worker binding requires a static method with a final Action<Action> parameter."
         { DeclaringType = typeName declaring
@@ -114,11 +125,11 @@ module ClrBindings =
           Inline = false
           GenericArity = if generic then method.GetGenericArguments().Length else 0
           SchedulesWorker = schedulesWorker
-          DirectImport = false }
+          DirectImport = direct }
 
     let private serializeMethod link = "clr:" + JsonSerializer.Serialize<ClrMethodLink>(link)
 
-    let methodLink method = describeMethod false method |> serializeMethod
+    let methodLink method = describeMethod false false method |> serializeMethod
 
     let directMethodLink (method: MethodBase) =
         let method =
@@ -126,7 +137,7 @@ module ClrBindings =
             | :? MethodInfo as m when m.IsGenericMethod && m.DeclaringType = typeof<Activator> && m.Name = "CreateInstance" ->
                 m.GetGenericMethodDefinition() :> MethodBase
             | _ -> method
-        serializeMethod { describeMethod false method with DirectImport = true }
+        describeMethod true false method |> serializeMethod
 
     let tryMethodLink (path: string) : ClrMethodLink option =
         if path.StartsWith("clr:{", StringComparison.Ordinal) then
@@ -140,7 +151,7 @@ module ClrBindings =
     /// Bind an existing host-external declaration to an exact CLR overload.
     /// Instance methods take their receiver as the first curried FScript argument.
     let private bindMethodWithScheduler schedulesWorker name (method: MethodBase) (program: Lir.Program) =
-        let link = describeMethod schedulesWorker method |> serializeMethod
+        let link = describeMethod false schedulesWorker method |> serializeMethod
         let mutable found = false
         let declarations = program.Declarations |> List.map (fun declaration ->
             if declaration.Name = name then

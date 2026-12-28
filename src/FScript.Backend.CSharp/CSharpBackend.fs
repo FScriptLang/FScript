@@ -560,12 +560,7 @@ module CSharpBackend =
             | TUnit -> wrap "Unit" $"{code}; return default;"
             | TOption t ->
                 let v = fresh "returned"
-                let core, value =
-                    match Nullable.GetUnderlyingType(native) |> Option.ofObj with
-                    | Some t -> t, valueMember v
-                    | None -> native, v
-                let converted = directResult message core t value
-                wrap (csType semantic) $"var {v} = {code}; return {v} is null ? default : {csType semantic}.Some({converted});"
+                wrap (csType semantic) $"var {v} = {code}; return {directOptional message native t v};"
             | TList t ->
                 let item = fresh "element"
                 let converted = directResult message (directElement native) t item
@@ -575,6 +570,15 @@ module CSharpBackend =
             | TInt -> $"checked((long)({code}))"
             | TFloat -> $"((double)({code}))"
             | _ -> code
+        // A stored out value can be tested and read in the call's own block.
+        // This keeps nullable flow analysis intact when native blocks are lifted.
+        and directOptional message native t local =
+            let core, value =
+                match Nullable.GetUnderlyingType(native) |> Option.ofObj with
+                | Some core -> core, valueMember local
+                | None -> native, local
+            let converted = directResult message core t value
+            $"({local} is null ? default : {csType (TOption t)}.Some({converted}))"
         let rec toClr semantic (native: System.Type) code =
             if native.FullName = "FScript.Extensibility.ScriptValue" then $"{encName semantic}({code})"
             elif native = typeof<Void> then code
@@ -724,9 +728,19 @@ module CSharpBackend =
                 if isNull method then fail "FSC6006" $"Cannot resolve exact CLR overload '{declaring.FullName}.{memberName}'." (Some span)
                 let method = nonNull method
                 if method.IsStatic <> link.IsStatic || not method.IsPublic then fail "FSC6006" "CLR linkage accessibility or calling convention is invalid." (Some span)
-                let parameters = method.GetParameters() |> Array.map _.ParameterType
+                let metadata = method.GetParameters()
+                let parameters = metadata |> Array.map _.ParameterType
+                // The serialized parameter identities retain the original CLR
+                // positions. Revalidate direction before emitting any out locals.
+                let outputs =
+                    metadata |> Array.choose (fun p ->
+                        if not p.ParameterType.IsByRef then None
+                        elif link.DirectImport && p.IsOut && not p.IsIn && not link.IsConstructor then
+                            Some(p.Position, p.ParameterType.GetElementType() |> nonNull, fresh "output")
+                        else fail "FSC6006" "Only direct .NET methods support pure out parameters." (Some span))
                 let parameterTypes =
-                    if link.SchedulesWorker then
+                    if outputs.Length > 0 then parameters |> Array.filter (fun t -> not t.IsByRef)
+                    elif link.SchedulesWorker then
                         if not link.IsStatic || link.Inline || (parameters |> Array.tryLast) <> Some typeof<Action<Action>> then
                             fail "FSC6006" "Invalid compiled worker linkage." (Some span)
                         usesTaskRuntime <- true
@@ -749,7 +763,15 @@ module CSharpBackend =
                     let converted = List.map3 (fun t (native: System.Type) value ->
                         if link.DirectImport then directArgument t native value
                         elif native.ContainsGenericParameters then value else toClr t native value) semanticInputs (Array.toList parameterTypes) inputs
-                    let converted = (if link.SchedulesWorker then converted @ ["FsTasks.SpawnWorker"] else converted) |> String.concat comma
+                    let converted =
+                        if outputs.Length > 0 then
+                            (converted, Array.toList outputs)
+                            ||> List.fold (fun args (position, native, name) ->
+                                let suffix = if native.IsValueType then "" else "?"
+                                List.insertAt position $"out {typeName native}{suffix} {name}" args)
+                        elif link.SchedulesWorker then converted @ ["FsTasks.SpawnWorker"]
+                        else converted
+                        |> String.concat comma
                     let setter = link.DirectImport && method.IsSpecialName && memberName.StartsWith("set_",StringComparison.Ordinal)
                     let call =
                         if link.IsConstructor then $"new {typeName declaring}({converted})"
@@ -783,7 +805,27 @@ module CSharpBackend =
                     elif setter then call
                     elif link.DirectImport then
                         let message = quote $".NET method '{declaring.FullName}.{memberName}' returned an unexpected null."
-                        directResult message returnType result call
+                        if outputs.Length = 0 then directResult message returnType result call
+                        else
+                            let returned = fresh "returned"
+                            let slots = outputs |> Array.toList |> List.map (fun (_,t,name) -> t,name)
+                            let statement, values =
+                                if returnType = typeof<Void> then $"{call};", slots
+                                else $"var {returned} = {call};", (returnType,returned)::slots
+                            let project t (native,value) =
+                                match t with
+                                | TOption item -> directOptional message native item value
+                                | _ -> directResult message native t value
+                            let projection =
+                                match result, values with
+                                | TTuple items, _ when items.Length = values.Length ->
+                                    let fields =
+                                        List.map2 project items values
+                                        |> String.concat comma
+                                    $"new {csType result}({fields})"
+                                | _, [slot] -> project result slot
+                                | _ -> fail "FSC6006" "Incorrect .NET output tuple shape." (Some span)
+                            wrap (csType result) $"{statement} return {projection};"
                     elif returnType.ContainsGenericParameters then call else fromClr returnType result call)
         for declaration in program.Declarations do knownBindings.[declaration.Id] <- declaration.Value
         let mutable recursiveClosureEnvironment: Map<Lir.SymbolId,string> option=None

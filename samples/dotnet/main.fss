@@ -2,6 +2,7 @@ import dotnet::System as Bcl
 import dotnet::System.IO as IO
 import dotnet::System.Linq as Linq
 import dotnet::System.Drawing as Drawing
+import dotnet::System.Net as Net
 
 // The process arguments include the launcher. Env.Arguments contains only script arguments.
 let processArgs: string list = Bcl.Environment.GetCommandLineArgs()
@@ -35,8 +36,20 @@ let moved = { point with X = 10 }
 let date = Bcl.DateTime 2026 12 25
 let tomorrow = date.AddDays 1.0
 
+// Omit out parameters. The return value comes first, followed by each output.
+let parseNumber text =
+    match Bcl.Int32.TryParse text with
+    | (true, value) -> Some value
+    | _ -> None
+
+let parsed = ["42"; "invalid"; "666"] |> List.map parseNumber
+let (quotient, remainder) = Bcl.Math.DivRem 17 5
+let (year, month, day) = (Bcl.DateOnly 2026 12 25).Deconstruct()
+let (valid, address) = Net.IPAddress.TryParse "127.0.0.1"
+let outputs = (parsed, quotient, remainder, year, month, day, valid, Option.isSome address)
+
 let basics = (List.length processArgs > 0, IO.Path.GetFileName relativePath, magnitude, scale, summary)
 let conversions = (decoded, largest, hasHome)
 let objects = (builder.Port, destination, point.X, moved.X, tomorrow.Day)
 
-(basics, conversions, objects)
+(basics, conversions, objects, outputs)
