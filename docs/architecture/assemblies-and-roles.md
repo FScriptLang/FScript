@@ -261,7 +261,11 @@ Only managed assemblies belonging to library roots contribute namespace entries.
 Their dependency closure supplies signature types. The library catalog is
 scoped to the loaded environment and is separate from the SDK registration.
 The Language layer only parses and routes the alias. It has no NuGet dependency.
-Editor support for `nuget::` requires separate adoption by the language server.
+The independent language server can use `DotNetImports.prepareDocument` for
+source overlays and `DotNetImports.EditorCatalog` for projected member metadata.
+The catalog shares the importer's discovery rules and caches members for the
+lifetime of one loaded environment. The framework index is process-wide.
+NuGet library staging also copies adjacent XML documentation for offline lookup.
 
 CLI and LSP share the provider pipeline. LSP invokes it only after workspace trust, exposes resolved packages through environment-info and the configuration tooltip, and watches staged DLLs using existing restart handling. Failed restoration never exposes a partial registration. One non-collectible `ExtensionLoadContext` owns the complete resolved NuGet environment, with SDK and FSharp.Core types unified to the host. All package providers share one copy of their numerical core dependencies, while host implementation dependencies remain separate. Consumers can reference an owner’s script descriptor in their schemes without registering it twice. Explicit and transitive provider references are deduplicated. Local DLL injection retains `Assembly.LoadFrom`. This follows the [shared-contract plugin model](https://learn.microsoft.com/en-us/dotnet/core/tutorials/creating-app-with-plugin-support). Runtime owns all NuGet dependencies; Language/Fable and the independent Extensibility SDK remain unchanged.
 

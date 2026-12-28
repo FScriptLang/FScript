@@ -814,7 +814,7 @@ module IncludeResolver =
     let parseFileWithClr resolver root entry = parseFile (Some resolver) root entry
     let parseFileWithDotNet resolver root entry = parseFileWithClr (resolver,None) root entry
 
-    let private parseProgramFromSourceWithIncludesCore
+    let private parseProgramFromSourceWithIncludesCore dotnet
         (parseSource: string option -> string -> Program)
         (rootDirectory: string)
         (entryFile: string)
@@ -880,13 +880,13 @@ module IncludeResolver =
 #endif
                 let program = parseSource (Some sandboxedPath) source
                 let loadRef = ref loadFile
-                expandProgram None sites rootDirectoryWithSeparator fileSpan getOrCreatePrefix loadRef (sandboxedPath :: stack) isMainFile sandboxedPath prefix program
+                expandProgram dotnet sites rootDirectoryWithSeparator fileSpan getOrCreatePrefix loadRef (sandboxedPath :: stack) isMainFile sandboxedPath prefix program
 
         let program = loadFile [] true entrySandboxedPath None |> attachImportSites sites
         program, (pathPrefixes |> Seq.map (fun pair -> pair.Key,pair.Value) |> Map.ofSeq)
 
     let parseProgramFromSourceWithIncludes (rootDirectory: string) (entryFile: string) (entrySource: string) : Program =
-        parseProgramFromSourceWithIncludesCore Parser.parseProgramWithSourceName rootDirectory entryFile entrySource None |> fst
+        parseProgramFromSourceWithIncludesCore None Parser.parseProgramWithSourceName rootDirectory entryFile entrySource None |> fst
 
     let parseProgramFromSourceWithIncludesResolver
         (rootDirectory: string)
@@ -894,11 +894,11 @@ module IncludeResolver =
         (entrySource: string)
         (resolveImportedSource: string -> string option)
         : Program =
-        parseProgramFromSourceWithIncludesCore Parser.parseProgramWithSourceName rootDirectory entryFile entrySource (Some resolveImportedSource) |> fst
+        parseProgramFromSourceWithIncludesCore None Parser.parseProgramWithSourceName rootDirectory entryFile entrySource (Some resolveImportedSource) |> fst
 
     /// Includes source-module identities for tools which need to display original aliases.
     let parseProgramFromSourceWithIncludesResolverAndMetadata rootDirectory entryFile entrySource resolveImportedSource =
-        parseProgramFromSourceWithIncludesCore Parser.parseProgramWithSourceName rootDirectory entryFile entrySource (Some resolveImportedSource)
+        parseProgramFromSourceWithIncludesCore None Parser.parseProgramWithSourceName rootDirectory entryFile entrySource (Some resolveImportedSource)
 
     let parseProgramFromSourceWithIncludesAndRecordFieldLabels rootDirectory entryFile entrySource =
         let labels = ResizeArray<Span * Token list>()
@@ -906,5 +906,16 @@ module IncludeResolver =
             let program, fields = Parser.parseProgramWithRecordFieldLabels sourceName source
             labels.AddRange(Map.toSeq fields)
             program
-        let program, _ = parseProgramFromSourceWithIncludesCore parse rootDirectory entryFile entrySource None
+        let program, _ = parseProgramFromSourceWithIncludesCore None parse rootDirectory entryFile entrySource None
         program, Map.ofSeq labels
+
+    /// Resolve a source snapshot and its overlays using the same scoped imports as a file.
+    let parseDocumentWithClr resolver root entry source resolveImportedSource =
+        let labels = ResizeArray<Span * Token list>()
+        let parse name text =
+            let program, fields = Parser.parseProgramWithRecordFieldLabels name text
+            labels.AddRange(Map.toSeq fields)
+            program
+        let program, prefixes =
+            parseProgramFromSourceWithIncludesCore (Some resolver) parse root entry source (Some resolveImportedSource)
+        program, Map.ofSeq labels, prefixes

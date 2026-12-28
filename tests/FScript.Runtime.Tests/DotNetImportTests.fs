@@ -936,3 +936,31 @@ type DotNetDiagnosticTests() =
         let setter = diagnostic "let u = Bcl.UriBuilder()\n{ u with Port = \"bad\" }"
         Assert.That(setter.Span.Start.Column, Is.EqualTo(17))
         Assert.That(setter.Issue, Is.EqualTo(DotNetDiagnostics.ArgumentMismatch(1,TString,[TInt])))
+
+    [<Test>]
+    member _.``Document resolution respects overlays and preserves import locations without invoking members``() =
+        let root = Path.GetTempPath()
+        let child = Path.Combine(root,"other.fss")
+        let path = Path.Combine(root,"entry.fss")
+        let read (file:string) =
+            Assert.That(file,Is.EqualTo child)
+            Some "import dotnet::System.IO as IO\nlet lines = IO.File.ReadAllLines \"missing.fss\""
+        let prepared,_,aliases =
+            DotNetImports.prepareDocument None trusted [] (Some root) path "import \"other.fss\" as Other\nOther.lines" read
+        Assert.That(aliases.ContainsKey child,Is.True)
+        Assert.That(prepared.Bindings |> List.exists (fun b -> b.Method.Name = "ReadAllLines"),Is.True)
+        Assert.That(prepared.Program |> List.exists (fun s -> (Ast.spanOfStmt s).Start.File = Some child),Is.True)
+        Assert.Throws<ParseException>(Action(fun () ->
+            DotNetImports.prepareDocument None trusted [] None path "import \"other.fss\" as Other\nOther.lines" read |> ignore)) |> ignore
+
+    [<Test>]
+    member _.``Editor catalog projects consumable signatures and excludes non-importable members``() =
+        let catalog = DotNetImports.EditorCatalog(None)
+        Assert.That(catalog.Namespaces true,Is.Empty)
+        Assert.That(catalog.Types false "System.IO",Does.Contain "File")
+        let members = catalog.Static false "System.IO" "File"
+        Assert.That(members |> List.exists (fun m -> m.Name = "ReadAllLines" && m.Signature = TFun(TString,TList TString)),Is.True)
+        Assert.That(members |> List.exists (fun m -> m.Name = "ReadAllBytes" && m.Signature = TFun(TString,TList TInt)),Is.True)
+        Assert.That(members |> List.exists (fun m -> m.Name.StartsWith("get_")),Is.False)
+        Assert.That(catalog.Instance false [] TString,Is.Empty)
+        Assert.That(catalog.Instance true [] TString |> List.exists (fun m -> m.Name = "Length" && m.Property && m.Signature = TInt),Is.True)

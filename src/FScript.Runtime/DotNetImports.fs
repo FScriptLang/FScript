@@ -993,15 +993,17 @@ module DotNetImports =
             | _ -> ()
         | _ -> ()
 
+    let private isAvailable (libraries: NuGetLibraries) (assembly: Assembly) =
+        List.contains assembly framework.Value ||
+        (not libraries.Paths.IsEmpty && not assembly.IsDynamic && libraries.Paths.Contains assembly.Location)
+
     let private prepare (libraries: NuGetLibraries) forInference (registration: ExtensionRegistration) prelude parse =
         let uses = ResizeArray<_>()
         let partial = Collections.Generic.HashSet<string>()
         let cache = Collections.Generic.Dictionary<System.Type * bool * string * bool, Candidate list * Rejection list>()
         let sites = Collections.Generic.Dictionary<string,Site>()
         let types = Collections.Generic.Dictionary<string,System.Type>()
-        let available (assembly: Assembly) =
-            List.contains assembly framework.Value ||
-            (not libraries.Paths.IsEmpty && not assembly.IsDynamic && libraries.Paths.Contains assembly.Location)
+        let available = isAvailable libraries
         let lookupLibraryType span (name: string) =
             let ns = name.Substring(0,name.LastIndexOf('.'))
             match libraries.Namespaces.Value.TryFind ns |> Option.bind (Map.tryFind name) with
@@ -1356,3 +1358,115 @@ module DotNetImports =
 
     let prepareSource registration prelude source =
         prepareSourceWithLibraries noLibraries registration prelude source
+
+    /// The caller supplies file access. In-memory documents without a root
+    /// retain source-only import semantics. No imported member is invoked.
+    let prepareDocument libraries registration prelude root entry source resolveSource =
+        let mutable labels = Map.empty
+        let mutable prefixes = Map.empty
+        let parse resolver =
+            match root with
+            | Some directory ->
+                let program, fields, aliases =
+                    IncludeResolver.parseDocumentWithClr resolver directory entry source resolveSource
+                labels <- fields
+                prefixes <- aliases
+                program
+            | None ->
+                let program, fields = Parser.parseProgramWithRecordFieldLabels (Some entry) source
+                labels <- fields
+                IncludeResolver.resolveClrImports resolver program
+        let result = prepare (defaultArg libraries noLibraries) id registration prelude parse
+        { result with Program = List.skip prelude.Length result.Program }, labels, prefixes
+
+    type MemberDescription =
+        { Name: string
+          Signature: FScript.Language.Type
+          Parameters: (string * bool) list
+          Property: bool
+          Method: MethodBase option }
+
+    let private frameworkNamespaces = lazy (
+        framework.Value |> Seq.collect _.GetExportedTypes()
+        |> Seq.filter (fun t -> not t.IsNested && not (isNull t.Namespace) &&
+                                (t.Namespace = "System" || t.Namespace.StartsWith("System.", StringComparison.Ordinal)))
+        |> Seq.groupBy (fun t -> nonNull t.Namespace)
+        |> Seq.map (fun (ns,ts) -> ns, ts |> List.ofSeq |> List.groupBy (fun t -> nonNull t.FullName) |> Map.ofList)
+        |> Map.ofSeq)
+
+    /// One catalog per loaded environment. Project signatures through discover
+    /// so the editor never offers a rejected CLR overload or runs a getter.
+    type EditorCatalog(libraries: NuGetLibraries option) =
+        let libraries = defaultArg libraries noLibraries
+        let available = isAvailable libraries
+        let index library = if library then libraries.Namespaces.Value else frameworkNamespaces.Value
+        let types library ns = (index library).TryFind ns |> Option.defaultValue Map.empty
+        let cache = Collections.Concurrent.ConcurrentDictionary<System.Type * bool, MemberDescription list>()
+        let visibleTypes = Collections.Concurrent.ConcurrentDictionary<bool * string,string list>()
+        let describe (t: System.Type) instance =
+            let pos = Span.posInFile "<metadata>" 1 1
+            let span = Span.mk pos pos
+            let projectMember name =
+                try
+                    let choices,_ = discover available nativeName span t instance name false
+                    choices |> List.map (fun c ->
+                        let property = accessor c.Method "get_"
+                        let signature =
+                            match c.Signature with
+                            | TFun(_,result) when instance || property -> result
+                            | other -> other
+                        { Name = if name = ".ctor" then t.Name else name
+                          Property = property
+                          Signature = signature
+                          Parameters = inputParameters c |> List.mapi (fun i p ->
+                              defaultArg (Option.ofObj p.Name) $"arg{i+1}", p.IsOptional)
+                          Method = Some c.Method })
+                with TypeException _ | :? System.IO.FileNotFoundException | :? TypeLoadException -> []
+            if enumType available t then
+                let typ = TNamed(nativeName t)
+                if instance then
+                    [ if Types.isFlagsName (nativeName t) then
+                        for name in ["combine";"remove";"toggle";"has"] do
+                            yield { Name = name; Property = false; Parameters = ["flags",false]; Method = None
+                                    Signature = TFun(typ, if name = "has" then TBool else typ) } ]
+                else
+                    [ for name in Enum.GetNames t ->
+                        { Name = name; Property = true; Parameters = []; Method = None; Signature = typ } ]
+            else
+                let flags = BindingFlags.Public ||| (if instance then BindingFlags.Instance else BindingFlags.Static ||| BindingFlags.DeclaredOnly)
+                let owners = if instance && t.IsInterface then t :: List.ofArray(t.GetInterfaces()) else [t]
+                [ if not instance && not t.IsAbstract && objectType available t then yield ".ctor"
+                  for owner in owners do
+                      for p in owner.GetProperties flags do
+                          if p.GetIndexParameters().Length = 0 && p.GetGetMethod() <> null then yield p.Name
+                      for m in owner.GetMethods flags do
+                          if not m.IsSpecialName then yield m.Name
+                  if instance && disposable t then yield Ast.disposeMember ]
+                |> List.distinct |> List.collect projectMember
+                |> List.map (fun m -> if m.Name = Ast.disposeMember then { m with Name = "Dispose" } else m)
+                |> List.distinctBy (fun m -> m.Name,m.Parameters,m.Signature)
+        let members instance t =
+            cache.GetOrAdd((t,instance),fun _ ->
+                // A missing optional dependency can leave an otherwise usable
+                // namespace only partially reflectable.
+                try describe t instance
+                with :? System.IO.FileNotFoundException | :? System.IO.FileLoadException | :? TypeLoadException -> [])
+        let listTypes library ns =
+            types library ns |> Map.toList |> List.choose (function
+                | _,[t] when t = dictionary && not library -> Some "Dictionary"
+                | _,[t] when not t.IsNested && not t.ContainsGenericParameters &&
+                             (objectType available t || enumType available t || not (members false t).IsEmpty) -> Some t.Name
+                | _ -> None)
+        member _.Namespaces library = index library |> Map.toList |> List.map fst
+        member _.Types library ns =
+            visibleTypes.GetOrAdd((library,ns),fun _ -> listTypes library ns)
+        member _.Static library ns name =
+            match (types library ns).TryFind (ns + "." + name) with
+            | Some [t] when not t.IsNested && not t.ContainsGenericParameters -> members false t
+            | _ -> []
+        member _.Instance systemImported (nativeTypes: (string * System.Type) list) receiver =
+            match receiver with
+            | TNamed n | THostManaged(n,_) -> nativeTypes |> List.tryPick (fun (key,t) -> if key = n && available t.Assembly then Some t else None)
+            | t when systemImported -> primitiveReceivers |> List.tryPick (fun (key,v) -> if key = t then Some v else None)
+            | _ -> None
+            |> Option.map (members true) |> Option.defaultValue []

@@ -4,6 +4,7 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Let editors resolve .NET and NuGet imports in unsaved files and inspect supported signatures without invoking imported functions.
 - Import .NET libraries from NuGet with `import nuget::Namespace as Alias` and `mode = "library"` in `fscript.toml`.
 - Await .NET async APIs as FScript tasks, including file and HTTP operations with omitted cancellation tokens.
 - Speed up compiled map lookups and .NET dictionary reads while preserving immutable updates and deterministic key order.

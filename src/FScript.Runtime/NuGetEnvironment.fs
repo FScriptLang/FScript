@@ -147,6 +147,10 @@ module internal NuGetEnvironment =
                     // Also retain RID-native paths for providers that locate assets explicitly.
                     if library.NativeLibraries.Contains asset then copy source (Path.Combine(stage, asset.Path))
                     if library.RuntimeAssemblies.Contains asset then
+                        // Keep adjacent XML summaries available to editor metadata queries.
+                        let xml = Path.ChangeExtension(source, ".xml")
+                        if libraries.Contains library.Name && File.Exists xml then
+                            copy xml (Path.ChangeExtension(destination, ".xml"))
                         assemblyPaths.Add destination
                         if providers.Contains library.Name then providerPaths.Add destination
                         if libraries.Contains library.Name then libraryPaths.Add destination

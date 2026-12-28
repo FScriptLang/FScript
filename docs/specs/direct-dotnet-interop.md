@@ -849,3 +849,23 @@ authorizes a call. To reconstruct the descriptors for package imports, pass the
 same environment's `Libraries` and `Registration` to
 `DotNetImports.prepareFileWithLibraries` or `prepareSourceWithLibraries`.
 Use the same pinned package graph for compilation and execution.
+
+## Editor integration
+
+`DotNetImports.prepareDocument` accepts a source snapshot, optional library
+catalog, registration, prelude, optional root, entry name and an imported-source
+callback. It returns the prepared program and bindings, record label spans
+and file prefix map. A prelude participates in overload inference and is omitted
+from the returned program. Supply the same prelude during final inference.
+With a root, the callback supplies each imported file after the usual path and
+cycle checks. Without a root, file imports are rejected. The callback decides
+whether to use unsaved buffers or files on disk.
+
+Create one `DotNetImports.EditorCatalog` per loaded environment. Its namespace
+and type lists distinguish framework imports from manifest libraries. Member
+descriptions include script signatures, parameter names, optionality and
+reflection metadata for documentation. Instance lookup uses the prepared
+program's native type identities and the file's System import status. The
+editor must filter metadata by permissions. Preparing a document does not
+execute the script or call its imported methods. Trusted provider registration
+still occurs during environment loading.
