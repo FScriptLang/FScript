@@ -28,6 +28,59 @@ type DotNetImportTests() =
 
     let collectionImports = genericImports + "import dotnet::System.Collections.Generic as Generic\n"
 
+    let asyncHost = HostInterop.ofExternsWithPermissions (HostPermissions.Native ||| HostPermissions.Threading) TaskFunctions.all
+
+    [<Test>]
+    member _.``Async imports support default tokens and preserve nullable results and collection projections``() =
+        let source = """import dotnet::System.IO as IO
+import dotnet::System.Net.Http as Http
+import dotnet::System.Threading.Tasks as Tasks
+use content = Http.StringContent "hello"
+use reader = IO.StringReader ""
+use stream = IO.MemoryStream()
+let flushed = stream.FlushAsync() |> Task.await
+let eof = reader.ReadLineAsync() |> Task.await
+let text = content.ReadAsStringAsync() |> Task.continueWith String.length
+let bytes = content.ReadAsByteArrayAsync() |> Task.await
+let results = Task.awaitAll [text; Tasks.Task.FromResult 42]
+[flushed = (); eof = None; results = [5;42]; bytes = [104;101;108;108;111]]
+"""
+        let result = ScriptHost.loadSourceWithDotNetImports asyncHost source
+        Assert.That(Pretty.valueToString result.LastValue, Is.EqualTo("[true;true;true;true]"))
+
+    [<Test>]
+    member _.``Async HTTP calls type check without sending a request``() =
+        let source = """import dotnet::System.Net.Http as Http
+let read (client: Http.HttpClient) (url: string) =
+    use response = client.GetAsync url |> Task.await
+    response.Content.ReadAsStringAsync() |> Task.await
+let get (client: Http.HttpClient) (url: string) = client.GetStringAsync url
+42"""
+        Assert.That((ScriptHost.loadSourceWithDotNetImports asyncHost source).LastValue |> Pretty.valueToString,Is.EqualTo("42"))
+
+    [<Test>]
+    member _.``Async calls require Threading before starting any I/O``() =
+        let error = Assert.Throws<TypeException>(Action(fun () ->
+            run (io + "IO.File.ReadAllTextAsync \"never-read\"") |> ignore)) |> nonNull
+        Assert.That(error.Message, Does.Contain("Threading"))
+
+    [<TestCase("import dotnet::System.Threading as Th\nIO.File.ReadAllTextAsync \"x\" (cancellationToken => Th.CancellationToken.None)")>]
+    [<TestCase("import dotnet::System.Threading.Tasks as Tasks\nTasks.Task.Run (fun () -> 1)")>]
+    [<TestCase("let stream = IO.MemoryStream()\nstream.DisposeAsync()")>]
+    [<TestCase("IO.File.ReadLinesAsync \"x\"")>]
+    member _.``Explicit tokens async delegates ValueTask and async enumerables stay unsupported``(body:string) =
+        Assert.Throws<TypeException>(Action(fun () -> DotNetImports.prepareSource asyncHost [] (io+body) |> ignore)) |> ignore
+
+    [<TestCase("Task.await pending")>]
+    [<TestCase("42")>]
+    member _.``Failed async reads surface at await or scope exit``(finish:string) =
+        let name = "missing-" + Guid.NewGuid().ToString("N")
+        let source = io + $"let pending = IO.File.ReadAllTextAsync \"{name}\"\n{finish}"
+        let error = Assert.Throws<EvalException>(Action(fun () -> ScriptHost.loadSourceWithDotNetImports asyncHost source |> ignore)) |> nonNull
+        match error :> exn with
+        | EvalException e -> Assert.That(e.Message,Does.Contain(name).And.Contain("ReadAllTextAsync"))
+        | _ -> Assert.Fail()
+
     [<Test>]
     member _.``HTTP messages and content can be inspected without sending a request`` () =
         let source = """import dotnet::System.Net.Http as Http
@@ -88,8 +141,7 @@ let (present,found) = Generic.CollectionExtensions.Remove { [1] = "one" } 1
     [<TestCase("Generic.List<int>()")>]
     [<TestCase("Linq.Enumerable.ToDictionary [1;2] (fun n -> 1.0)")>]
     [<TestCase("Linq.Enumerable.ToDictionary [1;2] (fun n -> Some n)")>]
-    [<TestCase("import dotnet::System.Net.Http as Http\nlet client = Http.HttpClient()\nclient.GetAsync \"https://example.com\"")>]
-    member _.``Unsupported keys generic constructors and HTTP tasks are rejected during preparation`` (body: string) =
+    member _.``Unsupported keys generic constructors are rejected during preparation`` (body: string) =
         Assert.Throws<TypeException>(Action(fun () ->
             DotNetImports.prepareSource trusted [] (collectionImports + body) |> ignore)) |> ignore
 
@@ -829,9 +881,8 @@ type DotNetDiagnosticTests() =
         Assert.That(issue "import dotnet::System.Net.Http as Http\nHttp.DoesNotExist.Get",
                     Is.EqualTo(DotNetDiagnostics.UnknownType))
         Assert.That(issue "Bcl.Math.NoSuchMethod()", Is.EqualTo(DotNetDiagnostics.MissingMember "public static method or property"))
-        let task = diagnostic "import dotnet::System.IO as IO\nIO.File.ReadAllTextAsync \"never-read\""
+        let task = diagnostic "import dotnet::System.Threading.Tasks as Tasks\nTasks.Task.WhenAll []"
         Assert.That(task.Issue, Is.EqualTo(DotNetDiagnostics.UnsupportedSignature))
-        Assert.That(task.Rejected.Head.Reason, Does.Contain("asynchronous task"))
 
     [<Test>]
     member _.``Advice distinguishes ambiguous references from identical projections`` () =

@@ -1,12 +1,12 @@
 # Direct .NET imports — BCL compatibility review
 
-With HTTP and collection projections, **89 of 99 tasks worked on the first attempt**.
+With asynchronous imports, **90 of 99 tasks worked on the first attempt**.
 Five more worked after adjusting the call or using FScript operations on
-the returned collection. That brings the total to **94 of 99 (94.9%)**.
-One remaining task had indistinguishable overloads and four needed unsupported
+the returned collection. That brings the total to **95 of 99 (96.0%)**.
+One remaining task had indistinguishable overloads and three needed unsupported
 signatures.
 
-All 94 successes and two separately tested alternatives returned the expected
+All 95 successes and five supplementary checks returned the expected
 results in the AST interpreter, executable serialized LIR, generated C#,
 .NET IL and Native AOT. The largest observed gap was in resolving usable
 signatures. We saw no target-specific failures in this set.
@@ -20,7 +20,7 @@ The HTTP cases only construct or inspect objects. No requests are sent.
 
 | Area | Direct | After retry | Blocked | Total |
 | --- | ---: | ---: | ---: | ---: |
-| Files and paths | 8 | 0 | 1 | 9 |
+| Files and paths | 9 | 0 | 0 | 9 |
 | Text | 9 | 1 | 1 | 11 |
 | Math and parsing | 9 | 1 | 1 | 11 |
 | Dates and times | 7 | 0 | 0 | 7 |
@@ -31,7 +31,7 @@ The HTTP cases only construct or inspect objects. No requests are sent.
 | HTTP | 4 | 0 | 0 | 4 |
 | Byte conversions and hashing | 5 | 0 | 0 | 5 |
 | Process and environment | 5 | 1 | 0 | 6 |
-| **Total** | **89** | **5** | **5** | **99** |
+| **Total** | **90** | **5** | **4** | **99** |
 
 The [probe list](../benchmarks/bcl-compatibility/review.py) contains the
 exact expressions and assertions. Successful examples include reading files
@@ -70,6 +70,11 @@ constructor, environment dictionary and regex match collection passed after
 a retry. The eight new tasks passed directly. They exercise dictionary
 creation, lookup, copying, mutation isolation, read-only views and the
 values of individual matches.
+
+Async imports brought the total to 95. The `File.ReadAllTextAsync` probe
+now awaits the task and checks the exact file contents. Separate checks cover
+an async file write and list read, a continuation over HTTP content in memory,
+and an optional result at the end of a string reader.
 
 ## Calls that needed help
 
@@ -111,7 +116,7 @@ let bytes = (Text.UTF8Encoding()).GetBytes "A" // [65]
 let count = Rx.Regex.Count "ab" "."           // 2
 ```
 
-## Why 5 tasks were blocked
+## Why 4 tasks were blocked
 
 Each row counts a task once by its main obstacle. Several tasks would still
 need additional features after that obstacle was removed. The explanations
@@ -123,7 +128,6 @@ combine observed diagnostics, local .NET 11 metadata and the
 | 1 | `String.Format` | The tested overload needs boxing an integer as `Object`. FScript interpolation already handles this example. |
 | 1 | `Math.BigMul` returning a single integer | Signed and unsigned 32-bit overloads both project to the same FScript signature. An `int` result annotation cannot distinguish them. |
 | 2 | `JsonSerializer.Serialize`, `Deserialize` | The reflection-based overloads require dynamic code or unreferenced metadata. The metadata-based overloads require unsupported serializer types. |
-| 1 | `File.ReadAllTextAsync` | Requires a task projection and an omitted cancellation token. |
 
 ## Recommended next steps
 
@@ -131,8 +135,7 @@ combine observed diagnostics, local .NET 11 metadata and the
    heavily overloaded members during startup.
 2. Keep the existing FScript alternatives for formatting and JSON in the
    examples. Any serializer expansion needs a separate Native AOT review.
-3. Evaluate task bridging separately, including cancellation, failure
-   propagation and resource lifetimes.
+3. Evaluate explicit cancellation separately from the current optional token default.
 
 ## Reproduce
 
@@ -144,7 +147,7 @@ dotnet build FScript.sln -c Release
 python3 benchmarks/bcl-compatibility/review.py
 ```
 
-The runner invokes the trusted CLI with `Native` in temporary directories.
+The runner invokes the trusted CLI with `Native,Threading` in temporary directories.
 It reports each case and its first diagnostic, then combines successful
 checks into one program for the five targets. The [LIR runner](../benchmarks/bcl-compatibility/execute-ir.fsx)
 reconstructs trusted descriptors from the same source. A type rejection

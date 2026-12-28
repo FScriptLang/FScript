@@ -224,6 +224,14 @@ module DotNetImports =
                 scalar (Nullability.element native.IsArray info) t
                 |> List.map (fun p -> { p with Script = TList p.Script; CollectionCost = if native.IsArray then 0 else 1 })
 
+    // Only the outer return may be a task. Reuse ordinary projections for T.
+    let private projectReturn register info (native: System.Type) =
+        if native = typeof<Threading.Tasks.Task> then [plain (TTask TUnit)]
+        elif native.IsGenericType && native.GetGenericTypeDefinition() = typedefof<Threading.Tasks.Task<_>> then
+            project register false (Nullability.generic 0 info) native.GenericTypeArguments[0]
+            |> List.map (fun p -> { p with Script = TTask p.Script })
+        else project register false info native
+
     let private accessor (m: MethodBase) prefix = m.IsSpecialName && m.Name.StartsWith(prefix, StringComparison.Ordinal)
 
     let private unsupported (t: System.Type) =
@@ -335,12 +343,15 @@ module DotNetImports =
                         // IDictionary signature. Never infer object projections.
                         elif declaring = typeof<Environment> && m.Name = "GetEnvironmentVariables" && m.ReturnType = typeof<Collections.IDictionary> then
                             [plain (TMap(TString,TString))]
-                        else project register false (read m.ReturnParameter) m.ReturnType
+                        else projectReturn register (read m.ReturnParameter) m.ReturnType
                     output, m.ReturnParameter.CustomAttributes
                 | _ when method.IsConstructor && dictionaryShape false declaring ->
                     project register false None declaring, Seq.empty
                 | _ -> [plain (TNamed(register declaring))], Seq.empty
             match result with
+            | [{ Script = TTask _ }] when not outputs.IsEmpty || parameters |> List.exists (fun p ->
+                    isDelegate p.ParameterType || (p.ParameterType = typeof<Threading.CancellationToken> && not p.IsOptional)) ->
+                reject "Async imports cannot take callbacks, out parameters or required cancellation tokens"
             | [output] when projectedOutputs.Length = outputs.Length && not (List.exists List.isEmpty inputs) ->
                 let conditions =
                     attributes
@@ -521,6 +532,8 @@ module DotNetImports =
                     | [] -> Ok(List.rev acc)
                     | (p: ParameterInfo)::tail ->
                         match List.tryFindIndex ((=) i) indices with
+                        | Some _ when p.ParameterType = typeof<Threading.CancellationToken> && (match c.Return with TTask _ -> true | _ -> false) ->
+                            Error(span,"Omit the cancellation token for asynchronous .NET imports.")
                         | Some j -> plan (i+1) (Supplied(j+offset)::acc) tail
                         | None when not p.IsOptional -> Error(span,$"Missing required parameter '{p.Name}'")
                         | None ->
@@ -668,8 +681,16 @@ module DotNetImports =
                 inputSlots |> Array.mapi (fun i (_,t) ->
                     if isDelegate t then Some(lazy (callbackFactory t types[i+offset])) else None)
             else [||]
+        let taskResult =
+            match choice.Return,method with
+            | TTask t, (:? MethodInfo as m) ->
+                let result = if t = TUnit then None else Some(m.ReturnType.GetProperty("Result") |> nonNull)
+                Some(t,result)
+            | _ -> None
+        let permissions =
+            if taskResult.IsSome then HostPermissions.Native ||| HostPermissions.Threading else HostPermissions.Native
         let invoke (context: ExternalCallContext) args =
-            context.CheckPermissions HostPermissions.Native
+            context.CheckPermissions permissions
             try
                 let target, args =
                     if method.IsStatic || method.IsConstructor then null, args
@@ -699,7 +720,20 @@ module DotNetImports =
                     | _ ->
                         let value = method.Invoke(target, inputs)
                         if accessor method "set_" then target else value
-                let returned = decode choice.Return value
+                let returned =
+                    match taskResult with
+                    | None -> decode choice.Return value
+                    | Some(t,result) ->
+                        let pending = nonNull value :?> Threading.Tasks.Task
+                        HostInterop.startTask context (fun _ -> task {
+                            try
+                                do! pending.ConfigureAwait(false)
+                                match result with
+                                | None -> return VUnit
+                                | Some property -> return decode t (property.GetValue pending)
+                            with error ->
+                                return raise (EvalException { Span = span; Message = $"{display}: {error.Message}" })
+                        })
                 match choice.Outputs with
                 | [] -> returned
                 | slots ->
@@ -714,7 +748,7 @@ module DotNetImports =
                 | :? OperationCanceledException as canceled -> raise canceled
                 | error -> raise (EvalException { Span = span; Message = $"{display}: {error.Message}" })
         { Method = method
-          Function = { Name = name; RequiredPermissions = HostPermissions.Native
+          Function = { Name = name; RequiredPermissions = permissions
                        Scheme = Forall([], choice.Signature); Arity = choice.Arity; Impl = invoke } }
 
     // NullabilityInfo reports unconstrained T and T? alike. For a bare
@@ -783,7 +817,7 @@ module DotNetImports =
         | TIntegerLiteral _, TInt -> true
         | TMap(a,b), TMap(x,y)
         | TFun(a,b), TFun(x,y) -> matches a x && matches b y
-        | TList a, TList b | TOption a, TOption b -> matches a b
+        | TTask a, TTask b | TList a, TList b | TOption a, TOption b -> matches a b
         | TTuple xs, TTuple ys -> xs.Length = ys.Length && List.forall2 matches xs ys
         | _ -> inferred = concrete
 
@@ -807,7 +841,7 @@ module DotNetImports =
                 | Some previous -> if previous <> t then conflict <- true
             | TMap(a,b),TMap(x,y)
             | TFun(a,b),TFun(x,y) -> collect a x; collect b y
-            | TOption t,TOption v | TList t,TList v -> collect t v
+            | TTask t,TTask v | TOption t,TOption v | TList t,TList v -> collect t v
             | TTuple ts,TTuple vs when ts.Length = vs.Length -> List.iter2 collect ts vs
             | _ -> ()
         let scalar = function
@@ -1256,6 +1290,10 @@ module DotNetImports =
             EApply(EVar(name,span),EUnit span,span)
         let pending = uses |> Seq.map (fun (name,span) -> name,span,sites[name].Choices) |> List.ofSeq
         for name,span,c in resolve true pending do
+            match c.Return with
+            | TTask _ when not (HostInterop.allows registration.Permissions HostPermissions.Threading) ->
+                fail span "Asynchronous .NET imports require Threading permission in addition to Native."
+            | _ -> ()
             match c.Plan with
             | None -> bindings.Add(bind name span c)
             | Some(original,slots) ->

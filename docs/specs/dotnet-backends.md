@@ -205,6 +205,8 @@ Materialized `List.filter` operations in both compiled targets record selection 
 Predicates run exactly once per element in source order, including effectful predicates. A failing predicate stops the operation immediately. The second traversal only copies accepted values and does not invoke the predicate again. These are private backend bit operations; no bit-operation syntax or public IR change is introduced. Pure pipeline fusion can still eliminate materialized filters entirely.
 
 
+Imported `Task` and `Task<T>` results use the same execution scope as script tasks. Generated C#, IL and Native AOT calls await the operation without blocking a worker and apply the result projection once on completion. A non-generic task produces unit. Faults and cancellations are observed at await or scope exit.
+
 Task composition uses typed BCL-only helpers with per-Run scopes. Each scope joins every tracked worker, including recursively created tasks, before returning or throwing. Unobserved tasks are permitted. Independent siblings continue after a background failure; all distinct foreground/background exception instances are reported together after joining (AggregateException for multiple failures). Generic task results may themselves be tasks, collections, or functions. Compiler external-call currying stops at the declared external arity, retained across inlining/specialization; a function-valued result is returned as a value rather than treated as another external argument. SDK task conversion wrappers preserve completed state and alias observation back to their source task.
 
 A polymorphic tuple can contain a concrete effectful element alongside a generic

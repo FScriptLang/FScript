@@ -214,8 +214,8 @@ not guaranteed. There is no exception handler or unwinding construct.
 
 The static type must implement `System.IDisposable`. Unwrap an option before
 binding its contents. Types that also implement `IAsyncDisposable` use the
-synchronous contract. Async-only resources, tasks and `DisposeAsync` remain
-outside the supported projections. The usual framework, signature and
+synchronous contract. Async-only resources and `DisposeAsync` remain
+unsupported. Await a task before binding a disposable result with `use`. The usual framework, signature and
 `Native` permission checks apply.
 
 ## Synchronous HTTP
@@ -247,10 +247,53 @@ let readText (client: Http.HttpClient) (url: string) =
 ```
 
 Reuse the client across calls and dispose it when finished. Synchronous
-calls block the executing thread. Task-returning methods such as `GetAsync`
-remain unsupported. Direct imports require `Native` and can use the host's
+calls block the executing thread. Direct imports require `Native` and can use the host's
 network access even without the standard library's `Network` permission.
 See [trust and targets](#trust-and-targets) before enabling them.
+
+## Asynchronous calls
+
+Use `fscript --permissions Native,Threading script.fss` for trusted scripts
+that call asynchronous .NET methods. An imported `Task` returns a `unit task`.
+A `Task<T>` returns a task of the usual FScript projection of `T`. For example,
+`Task<string[]>` produces a `string list task` and `Task<string?>` produces
+a `string option task`. Start an operation by calling the method. Use
+`Task.await` where the result is needed.
+
+```fsharp
+import dotnet::System.IO as IO
+
+let readBoth (left: string) (right: string) =
+    let first = IO.File.ReadAllTextAsync left
+    let second = IO.File.ReadAllTextAsync right
+    Task.awaitAll [first; second]
+```
+
+Both reads can make progress before the script waits. Results follow input
+order. You can also use `Task.continueWith`, `Task.whenAll` and `Task.whenAny`.
+An omitted optional `CancellationToken` receives `CancellationToken.None`.
+The caller cannot provide a token to an imported async method.
+
+Keep resources alive until the operation finishes. A `use` binding still
+disposes its value on normal scope exit, even if a pending task refers to it.
+
+```fsharp
+import dotnet::System.Net.Http as Http
+
+let fetch (client: Http.HttpClient) (url: string) =
+    use response = client.GetAsync url |> Task.await
+    response.Content.ReadAsStringAsync() |> Task.await
+```
+
+A synchronous exception starting the call fails immediately. After a
+task is returned, conversion happens on completion. Faults, cancellation
+and conversion errors surface when awaited and fail the script even if
+the result is ignored. The execution scope joins outstanding tasks before
+it returns. These calls need no extra `Task.spawn`.
+
+Only the outer return type can be `Task` or `Task<T>`. Nested tasks,
+task inputs, required cancellation tokens, `ValueTask`, async enumerables,
+asynchronous delegates and async methods with output parameters are unsupported.
 
 ## Interfaces and abstract classes
 
@@ -557,7 +600,7 @@ classes, interfaces and structs from the framework set. The scalar and collectio
 above take precedence. Async-only disposable objects, standalone delegate values,
 enumerables outside the supported shapes, byref-like types and additional numeric
 types are excluded. Fields other than enum constants, indexers, nested
-collections, tasks and NuGet discovery are outside
+collections, task arguments and NuGet discovery are outside
 this milestone.
 
 ### Generic methods
@@ -733,6 +776,9 @@ produce a program that calls these methods without a permission check.
 
 Hosts opt in with `ScriptHost.loadFileWithDotNetImports` or
 `ScriptHost.loadSourceWithDotNetImports`, using a registration with `Native`.
+For async imports also grant `Threading` and register the task operations
+used by the script. A minimal registration is
+`HostInterop.ofExternsWithPermissions (HostPermissions.Native ||| HostPermissions.Threading) TaskFunctions.all`.
 The ordinary loading functions keep their existing behavior. Source-only loading
 does not read other files. The JavaScript target, REPL and debugger do not
 provide a .NET resolver in this experiment.

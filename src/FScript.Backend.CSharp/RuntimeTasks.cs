@@ -33,7 +33,13 @@ internal static class FsTasks
                 foreach(var task in Pending.Keys.Concat(Aliases.Keys))
                 {
                     if(task.IsFaulted) Add(task.Exception!);
-                    else if(task.IsCanceled) Add(new TaskCanceledException(task));
+                    else if(task.IsCanceled)
+                    {
+                        // Await may already have surfaced this cancellation.
+                        // Preserve its exception identity when joining the scope.
+                        try { task.GetAwaiter().GetResult(); }
+                        catch(OperationCanceledException canceled) { Add(canceled); }
+                    }
                 }
             return errors.ToArray();
         }
@@ -93,6 +99,24 @@ internal static class FsTasks
         try { pending=operation(CancellationToken.None) ?? throw new InvalidOperationException("Async provider returned no task."); }
         catch(Exception error) { pending=Task.FromException<T>(error); }
         return Track(pending);
+    }
+
+    // Await the original operation without scheduling a worker. Track the
+    // projection so decoding failures belong to the same script scope.
+    public static Task<Unit> Import(Task operation)
+    {
+        static async Task<Unit> Complete(Task pending)
+        {
+            await pending.ConfigureAwait(false);
+            return default;
+        }
+        return Track(Complete(operation));
+    }
+    public static Task<R> Import<T,R>(Task<T> operation, Func<T,R> project)
+    {
+        static async Task<R> Complete(Task<T> pending, Func<T,R> convert)
+            => convert(await pending.ConfigureAwait(false));
+        return Track(Complete(operation,project));
     }
 
     public static Task<T> Spawn<T>(Func<Unit,T> callback)

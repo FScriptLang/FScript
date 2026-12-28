@@ -10,13 +10,83 @@ open NUnit.Framework
 [<TestFixture>]
 type DotNetImportTests() =
     let unwrap = function Ok value -> value | Error errors -> failwithf "%A" errors
-    let prepare source =
-        let registration = HostInterop.withPermissions HostPermissions.Native HostInterop.empty
+    let prepareWith registration source =
         let prepared = DotNetImports.prepareSource registration [] source
         let compiled = Compiler.compileWithRegistration prepared.Registration { Program = prepared.Program; Externs = [] } |> unwrap
         let methods = prepared.Bindings |> List.map (fun b -> b.Function.Name, b.Method)
         let program = ClrBindings.bindDotNetImports prepared.NativeTypes methods compiled.Lir
         prepared, IrArtifact.deserialize (IrArtifact.serialize program) |> unwrap
+
+    let prepare = prepareWith (HostInterop.withPermissions HostPermissions.Native HostInterop.empty)
+    let permissions = HostPermissions.Native ||| HostPermissions.Threading
+    let prepareAsync = prepareWith (HostInterop.ofExternsWithPermissions permissions TaskFunctions.all)
+    let executeLir grants (prepared: DotNetImports.Prepared) program =
+        let bindings = prepared.Bindings |> List.map (fun b -> b.Function, b.Method)
+        LirInterpreter.executeWithDotNetImports { ScriptName = None; Arguments = [] } grants bindings program
+
+    [<Test>]
+    member _.``Async projections compose with task operations after serialization and compilation``() =
+        let prepared,program = prepareAsync """import dotnet::System.IO as IO
+import dotnet::System.Net.Http as Http
+import dotnet::System.Threading.Tasks as Tasks
+use content = Http.StringContent "hello"
+use reader = IO.StringReader ""
+use stream = IO.MemoryStream()
+let flushed = stream.FlushAsync() |> Task.await
+let eof = reader.ReadLineAsync() |> Task.await
+let text = content.ReadAsStringAsync() |> Task.continueWith String.length
+let bytes = content.ReadAsByteArrayAsync() |> Task.await
+let results = Task.awaitAll [text; Tasks.Task.FromResult 42]
+[flushed = (); eof = None; results = [5;42]; bytes = [104;101;108;108;111]]
+"""
+        Assert.That((executeLir HostPermissions.Native prepared program).IsError,Is.True)
+        match (executeLir permissions prepared program |> unwrap).Value with
+        | VList values -> Assert.That(values, Is.EqualTo(List.replicate 4 (VBool true)))
+        | value -> Assert.Fail(sprintf "Unexpected result %A" value)
+        let expected = "[true;true;true;true]"
+        Assert.That(Harness.execute program,Is.EqualTo(expected))
+        let target = (Harness.csharpAssembly [] program).GetType("Generated.Program") |> nonNull
+        let result = (target.GetMethod("Run") |> nonNull).Invoke(null,[||])
+        Assert.That((target.GetMethod("FormatResult") |> nonNull).Invoke(null,[|result|]),Is.EqualTo(expected))
+
+    [<Test>]
+    member _.``Pending HTTP imports allow cancellation before await and report one failure``() =
+        // No response is sent. CancelPendingRequests must run while the call is pending.
+        use listener = new Net.Sockets.TcpListener(Net.IPAddress.Loopback,0)
+        listener.Start()
+        let port = (listener.LocalEndpoint :?> Net.IPEndPoint).Port
+        let source = $"""import dotnet::System.Net.Http as Net
+import dotnet::System as Bcl
+let handler = {{ Net.HttpClientHandler() with UseProxy = false }}
+use client = {{ Net.HttpClient handler with Timeout = Bcl.TimeSpan.FromSeconds 5.0 }}
+let pending = client.GetStringAsync "http://127.0.0.1:{port}/"
+client.CancelPendingRequests()
+Task.await pending"""
+        let prepared,program = prepareAsync source
+        match executeLir permissions prepared program with
+        | Error error -> Assert.That(error.Message, Does.Contain("GetStringAsync").And.Not.Contain("Timeout"))
+        | Ok _ -> Assert.Fail("LIR lost the cancellation")
+        let error = Assert.Throws<Reflection.TargetInvocationException>(fun () -> Harness.execute program |> ignore) |> nonNull
+        Assert.That(error.InnerException, Is.InstanceOf<OperationCanceledException>())
+
+    [<Test>]
+    member _.``Executable LIR keeps foreground errors alongside unobserved import failures``() =
+        let name = "missing-" + Guid.NewGuid().ToString("N")
+        let prepared,program = prepareAsync $"import dotnet::System.IO as IO\nlet pending = IO.File.ReadAllTextAsync \"{name}\"\nif true then raise \"foreground failure\" else 42"
+        match executeLir permissions prepared program with
+        | Error error -> Assert.That(error.Message, Does.Contain("foreground failure").And.Contain(name))
+        | Ok _ -> Assert.Fail("Expected both failures")
+
+    [<TestCase("Task.await pending")>]
+    [<TestCase("42")>]
+    member _.``Async failures propagate even when the task is discarded``(finish:string) =
+        let name = "missing-" + Guid.NewGuid().ToString("N")
+        let prepared,program = prepareAsync $"import dotnet::System.IO as IO\nlet pending = IO.File.ReadAllTextAsync \"{name}\"\n{finish}"
+        match executeLir permissions prepared program with
+        | Error error -> Assert.That(error.Message, Does.Contain(name))
+        | Ok _ -> Assert.Fail("LIR lost an async failure")
+        let error = Assert.Throws<Reflection.TargetInvocationException>(fun () -> Harness.execute program |> ignore) |> nonNull
+        Assert.That(error.GetBaseException().Message, Does.Contain(name))
 
     [<Test>]
     member _.``Dictionary lookups share storage only for compatible reads and writes stay isolated`` () =

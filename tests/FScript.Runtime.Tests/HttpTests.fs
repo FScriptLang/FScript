@@ -17,6 +17,21 @@ type HttpTests() =
         | other -> failwithf "Expected HttpResult.%s, got %s" expectedCase (Pretty.valueToString other)
 
     [<Test>]
+    member _.``Async direct HTTP imports await response and body inside the resource lifetime``() = task {
+        use server = new HttpTestServer(HttpTestServer.Reply("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"))
+        let source = $"""import dotnet::System.Net.Http as Net
+let handler = {{ Net.HttpClientHandler() with UseProxy = false }}
+use client = Net.HttpClient handler
+use response = client.GetAsync "{server.Url}" |> Task.await
+response.Content.ReadAsStringAsync() |> Task.await"""
+        let host = HostInterop.ofExternsWithPermissions (HostPermissions.Native ||| HostPermissions.Threading) TaskFunctions.all
+        let actual = ScriptHost.loadSourceWithDotNetImports host source
+        Assert.That(Pretty.valueToString actual.LastValue, Is.EqualTo("\"ok\""))
+        let! request, _, _ = server.Request
+        Assert.That(request, Is.EqualTo("GET /test?q=1 HTTP/1.1"))
+    }
+
+    [<Test>]
     member _.``Direct HTTP imports send and read synchronously over loopback with Native permission`` () = task {
         use server = new HttpTestServer(HttpTestServer.Reply("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"))
         let source = $"""import dotnet::System.Net.Http as Net

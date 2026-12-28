@@ -1205,20 +1205,30 @@ module Eval =
             return invalidOp "Immediate expressions are handled before compound evaluation."
     }
 
-    let invokeValueWithPermissionsAndExitCode permissions (typeDefs: Map<string, Type>) (fnValue: Value) (args: Value list) : InvocationResult =
-        let runtime =
-            { Permissions = permissions
-              SyncRoot = obj ()
-              ExitCode = ref 0
-              Active = Activity()
-              PendingTasks = ResizeArray()
+    let private invocationRuntime permissions =
+        { Permissions = permissions
+          SyncRoot = obj ()
+          ExitCode = ref 0
+          Active = Activity()
+          PendingTasks = ResizeArray()
 #if !FABLE_COMPILER
-              Cancellation = System.Threading.CancellationToken.None
-              Debug = None
-              TaskId = 1
+          Cancellation = System.Threading.CancellationToken.None
+          Debug = None
+          TaskId = 1
 #endif
-            }
+        }
 
+#if !FABLE_COMPILER
+    // An executable LIR program is one invocation. Joining each import here
+    // would serialize independent I/O and lose the calling task scope.
+    let internal withExternalScope permissions typeDefs body =
+        let runtime = invocationRuntime permissions
+        let invoke span fn args = invokeExternal runtime typeDefs span fn args |> Execution.run
+        runRuntime runtime (fun () -> body invoke (fun () -> joinRuntime runtime))
+#endif
+
+    let invokeValueWithPermissionsAndExitCode permissions (typeDefs: Map<string, Type>) (fnValue: Value) (args: Value list) : InvocationResult =
+        let runtime = invocationRuntime permissions
         let applyExternal (ext: ExternalFunction) (existingArgsRev: Value list) (newArgs: Value list) =
             if ext.Name = JsonDeserialization.name && ext.Scheme = JsonDeserialization.scheme then
                 raise (EvalException { Message = "Json.deserialize requires a concrete target type"; Span = unknownSpan })

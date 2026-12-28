@@ -106,7 +106,9 @@ LIR retains the same explicit linkage categories as HIR:
 - `HostExternal` handles;
 - `TargetImport` handles.
 
-The LIR interpreter rejects a reachable fully-applied target import, Task operation, or unsupported host external with an `FSI3xxx` diagnostic. Unused unsupported declarations remain inert.
+The default LIR interpreter rejects fully applied target imports, task operations and unsupported host externals with an `FSI3xxx` diagnostic. Unused unsupported declarations remain inert.
+
+`executeWithDotNetImports` supplies the canonical task operations under `Threading`. Async imports additionally require `Native` and the matching trusted method binding. All calls and continuations share an execution scope. The interpreter joins pending tasks before capturing final output and exit status, and reports task failures even for discarded results. The artifact serializes task types and call sites. Live task handles exist only during execution.
 
 ## Validation
 

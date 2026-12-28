@@ -5,6 +5,7 @@ open System.Threading.Tasks
 open System.Runtime.CompilerServices
 
 [<assembly: InternalsVisibleTo("FScript.Runtime")>]
+[<assembly: InternalsVisibleTo("FScript.Interpreter.Lir")>]
 do ()
 
 /// Low-level evaluator observer. Public inspection is provided by Runtime.DebugSession.

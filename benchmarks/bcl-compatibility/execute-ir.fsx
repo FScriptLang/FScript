@@ -10,13 +10,14 @@ open FScript.Runtime
 open FScript.Compiler
 
 let unwrap = function Ok result -> result | Error diagnostics -> failwithf "%A" diagnostics
-let registration = HostInterop.withPermissions HostPermissions.Native HostInterop.empty
+let permissions = HostPermissions.Native ||| HostPermissions.Threading
+let registration = HostInterop.ofExternsWithPermissions permissions TaskFunctions.all
 let source = File.ReadAllText "matrix.fss"
 let prepared = DotNetImports.prepareSource registration [] source
 let bindings = prepared.Bindings |> List.map (fun b -> b.Function, b.Method)
 let program = IrArtifact.deserialize (File.ReadAllBytes "ir/matrix.fsir") |> unwrap
 let context = { ScriptName = Some "matrix.fss"; Arguments = [] }
-let result = LirInterpreter.executeWithDotNetImports context HostPermissions.Native bindings program |> unwrap
+let result = LirInterpreter.executeWithDotNetImports context permissions bindings program |> unwrap
 match result.Value with
 | VList items ->
     let show = function VBool true -> "true" | _ -> "false"

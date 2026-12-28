@@ -29,6 +29,7 @@ module internal Harness =
         | LirValue.VTypeToken value -> "<type " + Types.typeToString value + ">"
         | LirValue.VClosure _ | LirValue.VConvert _ | LirValue.VIntrinsic _ | LirValue.VExternal _ | LirValue.VTargetImport _ -> "<function>"
         | LirValue.VNative(d,_) -> $"<{Types.displayName d.Name}>"
+        | LirValue.VPending _ -> "<task>"
         | LirValue.VRuntimeContext -> "<runtime-context>"
     let formatLir value = formatLirValue value
 

@@ -4,6 +4,7 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Await .NET async APIs as FScript tasks, including file and HTTP operations with omitted cancellation tokens.
 - Speed up compiled map lookups and .NET dictionary reads while preserving immutable updates and deterministic key order.
 - Import `System.Net.Http` to create HTTP messages and send synchronous requests from trusted scripts.
 - Read concrete .NET collections such as regex matches as lists and exchange immutable maps with .NET dictionaries.

@@ -570,6 +570,17 @@ module CSharpBackend =
         let rec directResult message (native: System.Type) semantic code =
             let guarded = $"({code} ?? throw new global::System.InvalidOperationException({message}))"
             match semantic with
+            | TTask t ->
+                usesTaskRuntime <- true
+                if native = typeof<System.Threading.Tasks.Task> then $"FsTasks.Import({guarded})"
+                else
+                    let item = fresh "completed"
+                    let payload = native.GenericTypeArguments[0]
+                    let projected =
+                        match t with
+                        | TOption value -> directOptional message payload value item
+                        | _ -> directResult message payload t item
+                    $"FsTasks.Import({guarded}, {item} => {projected})"
             | TUnit -> wrap "Unit" $"{code}; return default;"
             | TOption t ->
                 let v = fresh "returned"

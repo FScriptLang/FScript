@@ -438,6 +438,22 @@ The evaluator shares a tracked-task launcher for spawn, delay, and continuations
 
 Generated programs include BCL-only RuntimeTasks.cs. Typed generic wrappers preserve nested Task results, asynchronous callbacks use await rather than blocked scheduler workers, and per-Run AsyncLocal scopes track task observation/failures across callbacks. SDK task transport preserves completed status through synchronous typed conversions and maps wrapper observation back to the originating task, without creating extra lifetime obligations. No interpreter/runtime dependency is added to native output. Host-invoked exported functions retain normal CLR task lifetimes outside Run scopes.
 
+### Direct .NET task results
+
+The resolver recognizes an outer `Task` or `Task<T>` on method and property
+returns. It reads payload nullability from the generic argument and applies
+the ordinary result projection. The existing default-argument plan supplies
+a zero-initialized optional cancellation token. The runtime binds the declared
+result property once and reads it only after successful asynchronous completion.
+`HostInterop.startTask` tracks the conversion in the evaluator scope.
+
+Executable LIR uses one evaluator scope across trusted bindings and canonical
+task functions. Calls return pending handles immediately. LIR closures used as
+continuations re-enter the LIR interpreter. The execution boundary joins tasks
+before taking its output snapshot. Generated programs use typed `FsTasks.Import`
+helpers and a statically generated payload conversion, including on Native AOT.
+Neither path schedules an extra worker to wait for I/O.
+
 ### Task execution boundaries
 
 The evaluator owns tasks per top-level execution or exported-function invocation. Generated .NET programs own tasks per `Run` scope. Each boundary repeatedly joins its registered workers until no worker can register more tasks; the scope remains active throughout that join. Explicit task observation retrieves results but is not a lifetime requirement. On foreground failure the boundary still joins all workers. Independent siblings continue after background failures, and the boundary collects all distinct failures after joining. Generated scopes flatten aggregate exceptions and deduplicate propagated exception instances; evaluator scopes retain the identity of propagated `EvalError` records. Native exports called outside `Run` retain host-owned CLR lifetimes. The join is not a timeout and does not preempt host code.

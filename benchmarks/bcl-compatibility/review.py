@@ -31,7 +31,7 @@ GROUPS = {
         ("WriteAllText", 'let written = IO.File.WriteAllText "output.txt" "hello"\nIO.File.ReadAllText "output.txt" = "hello"'),
         ("GetFiles", 'List.length (IO.Directory.GetFiles "." "*.txt" IO.SearchOption.TopDirectoryOnly) > 0'),
         ("FileInfo.Length", '(IO.FileInfo "input.txt").Length = 9'),
-        ("ReadAllTextAsync", 'let task = IO.File.ReadAllTextAsync "input.txt"\ntrue'),
+        ("ReadAllTextAsync", 'let text = IO.File.ReadAllTextAsync "input.txt" |> Task.await\ntext = "red\\nblue\\n"'),
         ("Manual disposal", 'let stream = IO.MemoryStream()\nlet alias = stream\nstream.Dispose()\nalias.CanRead = false'),
         ("Nested disposal", 'let data = IO.MemoryStream()\nlet write () =\n    use stream = data\n    use writer = IO.StreamWriter stream\n    writer.Write "ok"\n    stream.Length\nlet size = write()\n(size, data.CanRead, data.ToArray()) = (0, false, [111;107])'),
         ("OpenRead", 'use stream = IO.File.OpenRead "input.txt"\nstream.Length = 9'),
@@ -175,7 +175,7 @@ def probe(case):
         errors = []
         for body in variants:
             (directory / "main.fss").write_text(script([body]))
-            code, out, err = execute(directory, CLI, "--permissions", "Native", "main.fss")
+            code, out, err = execute(directory, CLI, "--permissions", "Native,Threading", "main.fss")
             if code == 0 and out == "[true]":
                 return group, name, body, errors
             if code == 0 or "Type error" not in err:
@@ -199,6 +199,9 @@ def main():
     print(dict(counts), flush=True)
     # Alternative BCL calls are useful workarounds, outside the primary score.
     alternatives = [
+        ("Async file round trip", 'let written = IO.File.WriteAllTextAsync "async.txt" "hello" |> Task.await\n(IO.File.ReadAllLinesAsync "async.txt" |> Task.await) = ["hello"]'),
+        ("Async content", 'use content = Http.StringContent "hello"\nlet text = content.ReadAsStringAsync() |> Task.continueWith String.length\nTask.awaitAll [text; Task.fromResult 2] = [5;2]'),
+        ("Async nullable result", 'use reader = IO.StringReader ""\n(reader.ReadLineAsync() |> Task.await) = None'),
         ("Encoding via concrete constructor", '(Text.UTF8Encoding()).GetBytes "A" = [65]'),
         ("Count without MatchCollection", 'Rx.Regex.Count "ab" "." = 2'),
     ]
@@ -221,7 +224,7 @@ def main():
                 sys.exit(f"{label} failed\n{out}\n{err}")
             print(label, "passed", flush=True)
 
-        check("Interpreter", CLI, "--permissions", "Native", "matrix.fss", compare=True)
+        check("Interpreter", CLI, "--permissions", "Native,Threading", "matrix.fss", compare=True)
         for target in ["ir", "dotnet", "csharp", "aot"]:
             args = ["dotnet", "--aot"] if target == "aot" else [target]
             check("Compile " + target, CLI, "compile", "matrix.fss", "--target", *args, "--output", target)
