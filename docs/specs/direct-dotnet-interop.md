@@ -591,6 +591,15 @@ FScript checks its entries as string keys and values. Other non-generic
 dictionaries have no automatic projection. Use `variables["HOME"]` to look
 up one entry in the snapshot without printing the whole environment.
 
+### Collection conversion costs
+
+Each list argument crosses the boundary as a fresh CLR container, including
+when the API accepts `IEnumerable<T>`. A method can keep or modify that copy
+without changing the original list. A list result is materialized before the
+call returns to the script. Prefer passing a batch once over passing the same
+large list to a CLR method for every element. Use FScript list operations
+when the data can stay in the script. See the [measurement guide](../../benchmarks/dotnet-interop/README.md).
+
 ### Nullability
 
 Nullable parameters accept ordinary values as well as `Some value` and `None`.

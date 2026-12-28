@@ -544,6 +544,12 @@ module CSharpBackend =
                 native.GetInterfaces()
                 |> Array.filter (fun t -> t.IsGenericType && t.GetGenericTypeDefinition() = typedefof<Collections.Generic.IEnumerable<_>>)
                 |> Array.exactlyOne |> fun t -> t.GenericTypeArguments[0]
+        let scalarIdentity semantic native =
+            match semantic with
+            | TInt -> native = typeof<int64>
+            | TFloat -> native = typeof<double>
+            | TBool -> native = typeof<bool>
+            | _ -> false
         let rec directArgument semantic (native: System.Type) code =
             let core = Nullable.GetUnderlyingType(native) |> Option.ofObj |> Option.defaultValue native
             let target = typeName native
@@ -557,6 +563,11 @@ module CSharpBackend =
                 let key = directArgument k native.GenericTypeArguments[0] (entry + ".Key")
                 let value = directArgument v native.GenericTypeArguments[1] (entry + ".Value")
                 $"(({target})({code}).OrderedEntries.ToDictionary({entry} => {key}, {entry} => {value}))"
+            | TList t when scalarIdentity t (directElement native) ->
+                // Use Enumerable explicitly. ListView.ToArray can expose the
+                // original buffer, which a CLR callee could modify or retain.
+                let copy = if native.IsArray then "ToArray" else "ToList"
+                $"(({target})global::System.Linq.Enumerable.{copy}<{csType t}>({code}))"
             | TList t ->
                 let item = fresh "element"
                 let converted = directArgument t (directElement native) item
@@ -601,6 +612,8 @@ module CSharpBackend =
                         guarded, directResult message native.GenericTypeArguments[0] k (entry + ".Key"), value
                 let target = csType semantic
                 $"{target}.Snapshot({source}, {entry} => new {target}.Entry({key}, {value}))"
+            | TList t when scalarIdentity t (directElement native) ->
+                $"global::System.Linq.Enumerable.ToArray<{csType t}>({guarded})"
             | TList t ->
                 let item = fresh "element"
                 let element = directElement native

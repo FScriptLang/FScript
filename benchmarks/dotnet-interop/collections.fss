@@ -1,0 +1,5 @@
+import dotnet::System.Linq as Linq
+
+let values = [1..1024]
+let measure (offset: int) = offset + Linq.Enumerable.Sum (Linq.Enumerable.Reverse values)
+measure

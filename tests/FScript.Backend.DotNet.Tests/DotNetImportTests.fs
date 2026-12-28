@@ -414,6 +414,21 @@ let xs = Bcl.Environment.GetCommandLineArgs()
         Assert.That(Harness.execute program, Is.EqualTo("""(42, 0.5, "red, blue", true)"""))
 
     [<Test>]
+    member _.``Mutating CLR array calls cannot change a list or its tail`` () =
+        let _, program = prepare """import dotnet::System as S
+import dotnet::System.Linq as L
+let xs = [3;2;1]
+let tail = List.tail xs
+S.Array.Reverse xs
+S.Array.Reverse tail
+(xs, tail, L.Enumerable.Reverse xs, L.Enumerable.Sum xs)"""
+        let expected = "([3;2;1], [2;1], [1;2;3], 6)"
+        Assert.That(Harness.execute program,Is.EqualTo(expected))
+        let target = (Harness.csharpAssembly [] program).GetType("Generated.Program") |> nonNull
+        let value = (target.GetMethod("Run") |> nonNull).Invoke(null,[||])
+        Assert.That((target.GetMethod("FormatResult") |> nonNull).Invoke(null,[|value|]),Is.EqualTo(expected))
+
+    [<Test>]
     member _.``Array snapshots and method effects survive compilation and optimization`` () =
         let path = Path.GetTempFileName()
         try

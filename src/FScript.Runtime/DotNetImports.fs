@@ -357,7 +357,7 @@ module DotNetImports =
     // after substitution. Distinguish a plain T from T? at its declaration.
     let private readClosedSlot read (p: ParameterInfo) =
         let owner = p.Member.DeclaringType |> nonNull
-        let info = read p
+        let info = if p.ParameterType.IsPrimitive then None else read p
         if not owner.IsConstructedGenericType || p.ParameterType.IsValueType ||
            not (Nullability.nullable (p.Position >= 0) info) || nullableSlot p ||
            (p.CustomAttributes |> Seq.exists (fun a -> a.AttributeType.FullName = "System.Diagnostics.CodeAnalysis.MaybeNullAttribute")) then info
@@ -653,6 +653,25 @@ module DotNetImports =
                     let slots = if offset = 1 then Supplied 0::slots else slots
                     Ok { c with Signature = signature; Arity = types.Length; Plan = Some(c,slots) }
 
+    // Keep primitive elements unboxed while filling a fresh CLR container.
+    // Interface inputs still get a mutable List, even for an empty source.
+    let private copyScalars array convert (values: Value list) =
+        if array then
+            let result = Array.zeroCreate values.Length
+            let mutable i = 0
+            for value in values do
+                result[i] <- convert value
+                i <- i + 1
+            box result
+        else
+            let result = ResizeArray(values.Length)
+            for value in values do result.Add(convert value)
+            box result
+
+    let private integer = function VInt n -> n | _ -> invalidArg "value" "Expected an integer."
+    let private floating = function VFloat x -> x | _ -> invalidArg "value" "Expected a float."
+    let private boolean = function VBool b -> b | _ -> invalidArg "value" "Expected a bool."
+
     let rec internal argument (native: System.Type) value : obj | null =
         match value with
         | VHostManaged host when Types.isEnumName host.Descriptor.Name ->
@@ -676,7 +695,12 @@ module DotNetImports =
             box result
         | VList values ->
             let element = elementType native |> Option.get
-            if native.IsArray then
+            if element = typeof<int64> then copyScalars native.IsArray integer values
+            elif element = typeof<int32> then copyScalars native.IsArray (integer >> Checked.int32) values
+            elif element = typeof<byte> then copyScalars native.IsArray (integer >> Checked.byte) values
+            elif element = typeof<double> then copyScalars native.IsArray floating values
+            elif element = typeof<bool> then copyScalars native.IsArray boolean values
+            elif native.IsArray then
                 let array = Array.CreateInstance(element, values.Length)
                 values |> List.iteri (fun i item -> array.SetValue(argument element item, i))
                 box array
@@ -696,6 +720,12 @@ module DotNetImports =
         | VString s -> box s
         | VBool b -> box b
         | _ -> invalidArg "value" "Unsupported .NET argument."
+
+    // CLR array casts allow signed and unsigned elements of the same width.
+    // Those must use checked numeric conversion instead of bit reinterpretation.
+    let private exactElements (items: seq<'T>) =
+        let t = items.GetType()
+        not t.IsArray || t = typeof<'T[]>
 
     let rec internal decode semantic (value: obj | null) =
         match semantic, value with
@@ -727,6 +757,11 @@ module DotNetImports =
                     let t = pair.GetType()
                     add ((t.GetProperty("Key") |> nonNull).GetValue pair) ((t.GetProperty("Value") |> nonNull).GetValue pair)
             VMap result
+        | TList TInt, (:? seq<int64> as items) when exactElements items -> VList [for n in items -> VInt n]
+        | TList TInt, (:? seq<int32> as items) when exactElements items -> VList [for n in items -> VInt(int64 n)]
+        | TList TInt, (:? seq<byte> as items) when exactElements items -> VList [for n in items -> VInt(int64 n)]
+        | TList TFloat, (:? seq<double> as items) -> VList [for x in items -> VFloat x]
+        | TList TBool, (:? seq<bool> as items) -> VList [for b in items -> VBool b]
         | TList t, (:? Collections.IEnumerable as items) ->
             items |> Seq.cast<obj | null> |> Seq.map (decode t) |> List.ofSeq |> VList
         | TNamed name, payload when Types.isEnumName name ->
@@ -784,6 +819,12 @@ module DotNetImports =
                 inputSlots |> Array.mapi (fun i (_,t) ->
                     if isDelegate t then Some(lazy (callbackFactory t types[i+offset])) else None)
             else [||]
+        // Select common numeric conversions once for the closed overload.
+        let converters = inputSlots |> Array.map (fun (_,t) ->
+            if t = typeof<int64> then integer >> box
+            elif t = typeof<int32> then integer >> Checked.int32 >> box
+            elif t = typeof<byte> then integer >> Checked.byte >> box
+            else argument t)
         let taskResult =
             match choice.Return,method with
             | TTask t, (:? MethodInfo as m) ->
@@ -792,40 +833,52 @@ module DotNetImports =
             | _ -> None
         let permissions =
             if taskResult.IsSome then HostPermissions.Native ||| HostPermissions.Threading else HostPermissions.Native
+        let instance = not (method.IsStatic || method.IsConstructor)
+        let setter = accessor method "set_"
+        let projectResult =
+            match choice.Return with
+            | TNamed name when not (Types.isEnumName name) ->
+                let description = descriptor name
+                fun (payload:obj | null) ->
+                    match payload with
+                    | null -> invalidOp "Unexpected null returned by .NET."
+                    | payload -> VHostManaged { Descriptor = description; Fields = Map.empty; Payload = payload }
+            | t -> decode t
         let invoke (context: ExternalCallContext) args =
             context.CheckPermissions permissions
             try
-                let target, args =
-                    if method.IsStatic || method.IsConstructor then null, args
+                let target =
+                    if not instance then null
                     else
                         match args with
-                        | VHostManaged host :: rest ->
+                        | VHostManaged host :: _ ->
                             // A setter or getter on a boxed struct must never change the original box.
-                            System.Runtime.CompilerServices.RuntimeHelpers.GetObjectValue(host.Payload), rest
-                        | ((VString _ | VInt _ | VFloat _ | VBool _) as value) :: rest ->
-                            argument (nonNull method.DeclaringType) value, rest
+                            System.Runtime.CompilerServices.RuntimeHelpers.GetObjectValue(host.Payload)
+                        | ((VString _ | VInt _ | VFloat _ | VBool _) as value) :: _ ->
+                            argument (nonNull method.DeclaringType) value
                         | _ -> invalidOp "Expected a .NET receiver."
-                let inputs = Array.zeroCreate<obj | null> parameters.Length
+                let args = if instance then List.tail args else args
+                let inputs = if parameters.Length = 0 then Array.empty else Array.zeroCreate<obj | null> parameters.Length
                 use scope : CallbackScope | null = if callbacks.Length > 0 then new CallbackScope() else null
                 if inputSlots.Length > 0 then
                     args |> List.iteri (fun i arg ->
-                        let index,t = inputSlots[i]
+                        let index,_ = inputSlots[i]
                         inputs[index] <-
                             match scope with
-                            | null -> argument t arg
+                            | null -> converters[i] arg
                             | active ->
                                 match callbacks[i] with
                                 | Some factory -> factory.Value active context arg
-                                | None -> argument t arg)
+                                | None -> converters[i] arg)
                 let value =
                     match method with
                     | :? ConstructorInfo as ctor -> ctor.Invoke(inputs)
                     | _ ->
                         let value = method.Invoke(target, inputs)
-                        if accessor method "set_" then target else value
+                        if setter then target else value
                 let returned =
                     match taskResult with
-                    | None -> decode choice.Return value
+                    | None -> projectResult value
                     | Some(t,result) ->
                         let pending = nonNull value :?> Threading.Tasks.Task
                         HostInterop.startTask context (fun _ -> task {

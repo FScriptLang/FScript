@@ -82,6 +82,19 @@ through serialization. For `Func` callbacks the resolver reads the delegate's
 type argument metadata at the call site so collection results such as
 `SelectMany` selectors keep their declared nullability.
 
+The interpreter selects scalar argument conversions when binding an overload.
+For common primitive list elements it fills a typed array or a pre-sized
+`List<T>` directly. Reading a typed sequence builds FScript values in one
+pass. Signed and unsigned arrays can satisfy the same CLR sequence cast, so
+the fast path verifies the actual array element type before reading integers.
+Other shapes use recursive projection with checked conversions.
+
+Generated calls copy lists of matching Int64, Double and Boolean elements
+with the static `Enumerable.ToList` or `Enumerable.ToArray` methods. Calling
+`ListView.ToArray` directly could expose the original buffer to a mutating
+callee. Elements requiring narrowing, null checks or nested conversions keep
+their per-element projection. See the [interop benchmarks](../../benchmarks/dotnet-interop/README.md).
+
 The interpreter builds a new CLR dictionary for every map argument and
 checks decoded entries for key collisions. Executable LIR reuses the map
 adapters from library calls. Generated C# and assembly output use typed

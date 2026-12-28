@@ -664,6 +664,45 @@ let text = Bcl.String.Join None [Some "a"; None; Some "b"]
             Assert.That(error.Message, Does.Contain("Ambiguous").And.Contain("Int32").And.Contain("UInt32"))
 
     [<Test>]
+    member _.``Primitive snapshots preserve scalar widths and independently owned buffers`` () =
+        let check (source:Value) semantic (element:System.Type) =
+            for target in [element.MakeArrayType(); typedefof<ResizeArray<_>>.MakeGenericType(element)] do
+                let copy = DotNetImports.argument target source |> nonNull
+                Assert.That(copy.GetType(),Is.EqualTo(target))
+                let snapshot = DotNetImports.decode (TList semantic) copy
+                (copy :?> Collections.IList)[0] <- Activator.CreateInstance(element)
+                Assert.That(Pretty.valueToString snapshot, Is.EqualTo(Pretty.valueToString source))
+                Assert.That(DotNetImports.argument target source, Is.Not.SameAs(copy))
+        check (VList [VInt Int64.MaxValue]) TInt typeof<int64>
+        check (VList [VInt -42L]) TInt typeof<int32>
+        check (VList [VInt 255L]) TInt typeof<byte>
+        check (VList [VFloat 1.5]) TFloat typeof<double>
+        check (VList [VBool true]) TBool typeof<bool>
+        for target,n in [typeof<int32[]>,Int64.MaxValue; typeof<ResizeArray<byte>>,-1L] do
+            Assert.Throws<OverflowException>(Action(fun () ->
+                DotNetImports.argument target (VList [VInt n]) |> ignore)) |> ignore
+
+    [<Test>]
+    member _.``Integer array snapshots never reinterpret signedness or suppress overflow`` () =
+        let snapshot array = DotNetImports.decode (TList TInt) array |> Pretty.valueToString
+        Assert.That(snapshot [|-1y|], Is.EqualTo("[-1]"))
+        Assert.That(snapshot [|UInt32.MaxValue|], Is.EqualTo("[4294967295]"))
+        Assert.Throws<OverflowException>(Action(fun () -> snapshot [|UInt64.MaxValue|] |> ignore)) |> ignore
+
+    [<Test>]
+    member _.``Passing integer lists allocates one scalar buffer without per element boxing`` () =
+        let count = 4096
+        let source = VList [for i in 1..count -> VInt(int64 i)]
+        let copy () = DotNetImports.argument typeof<seq<int64>> source
+        copy() |> ignore
+        let start = GC.GetAllocatedBytesForCurrentThread()
+        let result = copy()
+        let allocated = GC.GetAllocatedBytesForCurrentThread() - start
+        GC.KeepAlive(result)
+        // Allow 4 KiB for the list header, reflection metadata and bookkeeping.
+        Assert.That(allocated, Is.LessThanOrEqualTo(int64 (count * sizeof<int64> + 4096)))
+
+    [<Test>]
     member _.``Generic list arguments are fresh mutable copies of immutable values`` () =
         let source = VList [VInt 42L]
         for target in [ typeof<Collections.Generic.List<int>>; typeof<Collections.Generic.IList<int>>

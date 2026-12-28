@@ -4,6 +4,7 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Reduce CPU time and allocations when passing numeric lists to .NET and NuGet APIs and reading their results.
 - Use closed generic classes and interfaces from .NET and NuGet and read indexers with `value[key]`.
 - Pass nested lists and maps to .NET and NuGet APIs and receive immutable snapshots, including through generic methods and callbacks.
 - Copy nested records with dotted updates such as `{ person with Address.City = "Paris" }`.
