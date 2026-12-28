@@ -23,6 +23,52 @@ type DotNetImportTests() =
     let prelude = "import dotnet::System as Bcl\n"
 
     [<Test>]
+    member _.``CLR instance calls insert and override Boolean defaults`` () =
+        let result = run (prelude + """let random = Bcl.Random 42
+let upper = random.GetHexString 24
+let lower = random.GetHexString 24 (lowercase => true)
+(upper = String.toUpper upper, lower = String.toLower lower)""")
+        Assert.That(result,Is.EqualTo("(true, true)"))
+
+    [<Test>]
+    member _.``CLR optional structs are inserted or overridden by name`` () =
+        run """import dotnet::System.Text.Json as Json
+let a = Json.JsonElement.Parse "42"
+let b = Json.JsonElement.Parse (options => Json.JsonDocumentOptions(), json => "7")
+(a.GetInt32(), b.GetInt32())""" |> fun result -> Assert.That(result,Is.EqualTo("(42, 7)"))
+
+    [<Test>]
+    member _.``CLR constructors methods and out calls use source parameter names`` () =
+        let result = run (prelude + """let day = Bcl.DateTime (
+    day => 25,
+    year => 2026,
+    month => 12
+)
+let next = day.AddDays (value => 1.0)
+let (ok,n) = Bcl.Int32.TryParse (s => "43")
+(next.Day, ok, n, Bcl.Math.Pow (y => 2.0, x => 3.0))""")
+        Assert.That(result,Is.EqualTo("(26, true, 43, 9)"))
+
+    [<Test>]
+    member _.``FScript default values can be imported enum constants`` () =
+        let result = run (prelude + """let day (d: Bcl.DayOfWeek = Bcl.DayOfWeek.Monday) = d
+day() = Bcl.DayOfWeek.Monday""")
+        Assert.That(result,Is.EqualTo("true"))
+
+    [<TestCase("Bcl.Int32.TryParse (s => \"1\", result => 2)")>]
+    [<TestCase("Bcl.Math.Pow 2.0 (x => 3.0)")>]
+    [<TestCase("Bcl.Math.Pow (x => 2.0, x => 3.0)")>]
+    [<TestCase("import dotnet::System.Text.Json as Json\nJson.JsonElement.Parse \"42\" (Json.JsonDocumentOptions())")>]
+    member _.``Invalid CLR named calls fail before evaluation`` (body: string) =
+        Assert.Throws<TypeException>(Action(fun () -> run (prelude + body) |> ignore)) |> ignore
+
+    [<TestCase("Bcl.Math.Pow (x => 2.0) 3.0")>]
+    [<TestCase("Bcl.Math.Pow (x => 2.0) (y => 3.0)")>]
+    [<TestCase("(Bcl.Math.Pow (x => 2.0)) (y => 3.0)")>]
+    member _.``CLR named groups must be unique and last`` (body: string) =
+        Assert.Throws<ParseException>(Action(fun () -> run (prelude + body) |> ignore)) |> ignore
+
+    [<Test>]
     member _.``A complete call wins over longer partial overloads`` () =
         let result = run (prelude + """Bcl.String.Concat "a" "b" """)
         Assert.That(result, Is.EqualTo("\"ab\""))
@@ -431,15 +477,15 @@ type DotNetDiagnosticTests() =
 
     [<Test>]
     member _.``Partial application is legal until the result is used as an object`` () =
-        let source = "import dotnet::System.Text.Json as Json\nlet element = Json.JsonElement.Parse \"42\"\n"
-        prepare (source + "let value = element (Json.JsonDocumentOptions())\nvalue.GetInt32()") |> ignore
-        let detail = diagnostic (source + "element.GetInt32()")
-        Assert.That(detail.Span.Start.Line, Is.EqualTo(4))
+        let source = "let power = Bcl.Math.Pow 2.0\n"
+        prepare (source + "power 3.0") |> ignore
+        let detail = diagnostic (source + "power.ToString()")
+        Assert.That(detail.Span.Start.Line, Is.EqualTo(3))
         match detail.Issue with
         | DotNetDiagnostics.IncompleteApplication [[p]] ->
-            Assert.That(p.Name, Is.EqualTo("options"))
-            Assert.That(p.ClrType, Is.EqualTo("System.Text.Json.JsonDocumentOptions"))
-            Assert.That(p.Optional, Is.True)
+            Assert.That(p.Name, Is.EqualTo("y"))
+            Assert.That(p.ClrType, Is.EqualTo("System.Double"))
+            Assert.That(p.Optional, Is.False)
         | other -> Assert.Fail(string other)
 
     [<Test>]

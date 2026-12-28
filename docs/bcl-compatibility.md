@@ -1,7 +1,7 @@
 # Direct .NET imports — BCL compatibility review
 
-On FScript `f60dc246`, **41 of 67 tasks worked on the first attempt**.
-Two more worked after changing how the same member was called, bringing
+With named and optional arguments, **42 of 67 tasks worked on the first attempt**.
+One more worked after changing how the same member was called, bringing
 the total to **43 of 67 (64.2%)**. One remaining task had indistinguishable
 overloads and 23 hit an unsupported type, signature or receiver.
 
@@ -26,11 +26,11 @@ The HTTP cases only construct or inspect objects. No requests are sent.
 | Collections | 3 | 0 | 4 | 7 |
 | Regular expressions | 5 | 0 | 2 | 7 |
 | URIs | 5 | 0 | 0 | 5 |
-| JSON | 1 | 1 | 3 | 5 |
+| JSON | 2 | 0 | 3 | 5 |
 | HTTP | 0 | 0 | 4 | 4 |
 | Byte conversions and hashing | 4 | 0 | 1 | 5 |
 | Process and environment | 4 | 0 | 2 | 6 |
-| **Total** | **41** | **2** | **24** | **67** |
+| **Total** | **42** | **1** | **24** | **67** |
 
 The [probe list](../benchmarks/bcl-compatibility/review.py) contains the
 exact expressions and assertions. Successful examples include reading files
@@ -42,17 +42,16 @@ updating process start information and hashing a byte list.
 
 `let abs = Bcl.Math.Abs` is ambiguous between integer and floating-point
 overloads at the binding. A typed parameter selects the integer overload.
-`JsonElement.Parse` has an optional options argument in .NET. FScript treats
-the shorter call as a partial application, so the subsequent member access
-originally reported that a record was required. The current diagnostic names
-the missing `options` argument. Supplying the options fixes it.
+On the original baseline (`f60dc246`), JSON parsing also needed a retry.
+`JsonElement.Parse` now supplies the default options, increasing the direct
+count from 41 to 42.
 
 ```fsharp
 import dotnet::System as Bcl
 import dotnet::System.Text.Json as Json
 
 let abs (n: int) = Bcl.Math.Abs n
-let value = Json.JsonElement.Parse "42" (Json.JsonDocumentOptions())
+let value = Json.JsonElement.Parse "42"
 (abs (-3), value.GetInt32()) // (3, 42)
 ```
 
@@ -91,23 +90,16 @@ combine observed diagnostics, local .NET 11 metadata and the
 
 ## Recommended next steps
 
-The [overload diagnostics](specs/direct-dotnet-interop.md#reading-overload-diagnostics)
-now explain rejected signatures and incomplete calls. The task counts remain unchanged.
-
-1. **Consider optional arguments alongside FScript defaults.** Test
-   `JsonElement.Parse` with and without options while preserving intentional
-   partial applications. This would remove friction for one measured retry. Defaults alone would leave
-   the 24 blocked tasks unresolved.
-2. **Try a small set of non-owning abstract and interface types.** Test
+1. **Try a small set of non-owning abstract and interface types.** Test
    `Encoding.UTF8` and `IFormatProvider` with exact overloads ranked above
    assignable ones. Evaluate `HttpMethod.Get` separately before expanding
    the trusted assembly set. Keep resource lifetime decisions explicit.
-3. **Test generic methods before callbacks or tasks.** Start with
+2. **Test generic methods before callbacks or tasks.** Start with
    `Distinct` and `Reverse` to validate element inference and AOT
    specialization. The next cases, `Select` and JSON serialization, have
    independent blockers. Assess the benefit against existing FScript list
    and JSON functions before committing to a general solution.
-4. **Review resource lifetime before HTTP or stream support.** Seven blocked
+3. **Review resource lifetime before HTTP or stream support.** Seven blocked
    tasks involve disposable objects, including three HTTP types. Adding
    assemblies alone would leave those cases blocked. Keep delegates, task
    bridging and resource management separate from the initial changes.

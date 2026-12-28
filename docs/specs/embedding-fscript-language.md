@@ -199,6 +199,14 @@ let result = ScriptHost.invoke loaded "add" [ VInt 1L; VInt 2L ]
 
 ## Getting function metadata
 
+For a [defaulted function](function-annotations.md#named-arguments-and-defaults),
+the exported signature contains only the required parameters. For example,
+`[<export>] let scale x (factor: int = 2) = x * factor` exposes one input
+named `x`. Calling `ScriptHost.invoke loaded "scale" [ VInt 21L ]` returns
+`VInt 42L`. An all-optional function takes one `VUnit` argument. These same
+arities apply to JavaScript hosts. Named overrides are script syntax. Export
+an additional function with explicit inputs if the host needs to set them.
+
 After inference, function descriptors can be produced with `Descriptor.describeFunctions`.
 
 ```fsharp

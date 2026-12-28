@@ -1,4 +1,5 @@
 import dotnet::System as Bcl
+import dotnet::System.Text.Json as Json
 import dotnet::System.IO as IO
 import dotnet::System.Linq as Linq
 import dotnet::System.Drawing as Drawing
@@ -9,7 +10,9 @@ import dotnet::System.Text.RegularExpressions as Rx
 let processArgs: string list = Bcl.Environment.GetCommandLineArgs()
 let names = ["reports"; "2026"; "sales.csv"]
 let relativePath = IO.Path.Combine names
-let magnitude = Bcl.Math.Abs (-42)
+// Parse supplies the CLR default for options. Use (options => ...) to override it.
+let number = Json.JsonElement.Parse (json => "-42")
+let magnitude = Bcl.Math.Abs (number.GetInt32())
 let scale = Bcl.Math.Abs (0.0 - 0.5)
 let summary = Bcl.String.Join ", " ["red"; "blue"]
 
@@ -34,7 +37,7 @@ let destination = describe changed.Uri
 // A struct update makes a copy. The original still has X = 1.
 let point = Drawing.Point 1 2
 let moved = { point with X = 10 }
-let date = Bcl.DateTime 2026 12 25
+let date = Bcl.DateTime 2026 (day => 25, month => 12)
 let tomorrow = date.AddDays 1.0
 
 // Omit out parameters. The return value comes first, followed by each output.

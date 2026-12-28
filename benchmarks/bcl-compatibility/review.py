@@ -90,7 +90,7 @@ GROUPS = {
         ("Serialize", 'Json.JsonSerializer.Serialize [1;2] = "[1,2]"'),
         ("Deserialize", 'let values: int list = Json.JsonSerializer.Deserialize "[1,2]"\nvalues = [1;2]'),
         ("JsonDocument.Parse", 'let doc = Json.JsonDocument.Parse "42"\ndoc.RootElement.GetInt32() = 42'),
-        ("JsonElement.Parse", 'let value = Json.JsonElement.Parse "42"\nvalue.GetInt32() = 42', 'let value = Json.JsonElement.Parse "42" (Json.JsonDocumentOptions())\nvalue.GetInt32() = 42'),
+        ("JsonElement.Parse", 'let value = Json.JsonElement.Parse "42"\nvalue.GetInt32() = 42', 'let value = Json.JsonElement.Parse "42" (options => Json.JsonDocumentOptions())\nvalue.GetInt32() = 42'),
         ("JsonSerializerOptions", 'let options = Json.JsonSerializerOptions()\nlet pretty = { options with WriteIndented = true }\npretty.WriteIndented'),
     ],
     "HTTP": [

@@ -986,6 +986,7 @@ module Eval =
             | _ -> do! debugPoint runtime expr env.Snapshot "before"
 #endif
         match expr with
+        | ENamedArgument _ -> return invalidOp "Named argument survived type checking"
         | EClosureSignature(inner, _) | EParen(inner,_) | ETypeApply(inner, _, _) -> return! evalExpr runtime typeDefs env inner
         | EApply(EApply(fn, firstArg, innerSpan), secondArg, span) when not (tracing runtime) ->
             let! f = evalExpr runtime typeDefs env fn

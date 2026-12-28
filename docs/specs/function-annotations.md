@@ -41,6 +41,56 @@ This document specifies type annotations for function parameters and returns in 
 - A single-name value binding may also have an annotation, as in `let value: int = 1`. The annotation constrains the whole initializer. This works at the top level and in local bindings.
 - A [bounded integer](supported-types.md#bounded-integers) annotation checks literals at compile time. For example, `let value: 0..15 = 16` fails during inference.
 
+## Named arguments and defaults
+
+Put positional arguments first, then supply all named arguments in one
+final parenthesized group. Separate entries with commas. Every entry must
+have the form `name => value`. The group can span several lines.
+
+```fsharp
+let greet (name: string) (prefix: string = "Hello") = $"{prefix} {name}"
+let standard = greet "Ada"                     // "Hello Ada"
+let custom = greet "Ada" (prefix => "Hi")      // "Hi Ada"
+let french =
+    greet (
+        prefix => "Bonjour",
+        name => "Ada"
+    )
+```
+
+A default belongs to an annotated parameter on a named `let` function.
+Required parameters come first. Defaults are constants checked at the
+declaration, even on unused functions. Supported values include integer,
+floating-point, Boolean and string literals, unit, `None` and imported
+enum constants. An optional parameter of type `int` is an ordinary `int`
+inside the function. Use `int option` explicitly when absence is meaningful.
+
+```fsharp
+let scale x y (factor: int = 2) (offset: int = 0) = x * y * factor + offset
+let times = scale 3            // int -> int
+let a = times 4                // 24
+let b = scale 3 4 (factor => 5, offset => 10) // 70
+let answer (value: int = 42) = value
+let c = answer()               // 42
+let d = answer (value => 7)    // 7
+```
+
+Only required parameters participate in currying. Once they are supplied,
+omitted optional parameters receive their defaults. Overrides are named-only.
+When all parameters are optional, pass `()` to select all defaults. A bare
+reference remains a function. Its ordinary function type, including when passed
+to a higher-order function, contains only required arguments or a unit input.
+
+Names are case-sensitive and come from the directly referenced declaration.
+A named call must supply every required argument exactly once. Unknown names,
+duplicates, a second group and any positional arguments after the group
+are errors. Write `f (x => 1, y => 2)` for a named call. The expression
+`f (1, 2)` still passes a single tuple.
+Expressions run once in written order. Parameter names are not part of an
+arrow type, so an arbitrary function value cannot be called by name.
+See the [sample](../../samples/named-arguments.fss) and the
+[.NET rules](direct-dotnet-interop.md#named-and-optional-arguments).
+
 ## Generic functions
 
 A function can introduce a named type variable by using it in an annotation, as in

@@ -271,3 +271,16 @@ type ScriptHostTests () =
         let loaded = ScriptHost.loadSourceWithPermissions FScript.Language.HostPermissions.All (setExit :: TaskFunctions.all) "[<export>] let run () =\n  let pending = Task.spawn (fun () ->\n    Task.await (Task.delay 5)\n    Host.setExit ())\n  42"
         let result = ScriptHost.invokeWithExitCode loaded "run" [VUnit]
         Assert.That(result.ExitCode, Is.EqualTo(7))
+
+    [<Test>]
+    member _.``Defaulted exports expose only required parameters and source names`` () =
+        let loaded = ScriptHost.loadSourceWithRegistration HostInterop.empty """[<export>] let scale x (factor: int = 2) = x * factor
+[<export>] let rec even n (first: bool = true) =
+    if n = 0 then first else odd (n - 1)
+and odd n =
+    if n = 0 then false else even (n - 1)
+"""
+        Assert.That(ScriptHost.listFunctions loaded, Is.EquivalentTo(["even";"odd";"scale"]))
+        Assert.That(loaded.ExportedFunctionSignatures["scale"].ParameterNames, Is.EqualTo(["x"]))
+        Assert.That(loaded.ExportedFunctionSignatures["even"].ParameterNames, Is.EqualTo(["n"]))
+        Assert.That(ScriptHost.invoke loaded "scale" [VInt 21L] |> Pretty.valueToString, Is.EqualTo("42"))

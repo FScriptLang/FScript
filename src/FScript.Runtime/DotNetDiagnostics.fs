@@ -64,7 +64,7 @@ module DotNetDiagnostics =
                 $"No matching overload of '{name}'. Argument {index} type mismatch. Expected {alternatives expected}, got {Types.typeToString actual}."
             | IncompleteApplication missing ->
                 let parameter p =
-                    if p.Optional then $"{p.Name}: {p.ClrType} (optional in .NET, explicit in FScript)"
+                    if p.Optional then $"{p.Name}: {p.ClrType} (optional, supply by name)"
                     else $"{p.Name}: {p.ClrType}"
                 let groups = missing |> List.map (function [] -> "()" | ps -> ps |> List.map parameter |> String.concat ", ")
                 $"'{name}' is partially applied. Supply the remaining arguments before accessing a member." + examples "Missing arguments" groups

@@ -109,3 +109,14 @@ before 1 + (1).bump() + Second.useBump 1"""
         Assert.Throws<TypeException>(System.Action(fun () -> submit first.Session "let bump (this x: int) = 99" |> ignore)) |> ignore
         let next = submit first.Session "(2).bump()"
         Assert.That(Pretty.valueToString next.State.LastValue, Is.EqualTo("3"))
+
+    [<Test>]
+    member _.``Imported named calls respect private declarations and public defaults`` () =
+        let script = "let private hidden x (factor: int = 2) = x*factor\nlet scale x (factor: int = 2) = hidden x (factor => factor)"
+        let run body =
+            IncludeResolver.parseProgramFromSourceWithIncludesResolver
+                (Path.GetTempPath()) (Path.Combine(Path.GetTempPath(), "main.fss"))
+                ("import \"functions.fss\" as F\n" + body) (fun _ -> Some script)
+            |> TypeInfer.inferProgram |> Eval.evalProgram |> Pretty.valueToString
+        Assert.That(run "(F.scale 3, F.scale 3 (factor => 7))", Is.EqualTo("(6, 21)"))
+        typeError (fun () -> run "F.hidden 3 (factor => 7)") |> ignore

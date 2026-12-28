@@ -67,7 +67,7 @@ type DebugSession(registration: ExtensionRegistration, program: Program, stopOnE
     let children expression =
         match expression with
         | EEvaluationType(x, _) | EClosureSignature(x, _) -> [x]
-        | EComplement(x, _) | EParen(x, _) | ELambda(_, x, _) | ERaise(x, _) | ESome(x, _) | EFieldGet(x, _, _) -> [x]
+        | EComplement(x, _) | ENamedArgument(_,x,_) | EParen(x, _) | ELambda(_, x, _) | ERaise(x, _) | ESome(x, _) | EFieldGet(x, _, _) -> [x]
         | EApply(a,b,_) | ERange(a,b,_) | EIndexGet(a,b,_) | ECons(a,b,_) | EAppend(a,b,_) | EBinOp(_,a,b,_) -> [a;b]
         | EIf(a,b,c,_) -> [a;b;c]
         | EFor(_,a,b,_) | ELet(_,a,b,_,_, _,_) | ELetPattern(_,a,b,_) -> [a;b]
@@ -148,9 +148,9 @@ type DebugSession(registration: ExtensionRegistration, program: Program, stopOnE
     let pointSpan expression = match expression with EBinOp("|>",_,stage,_) -> Ast.spanOfExpr stage | _ -> Ast.spanOfExpr expression
     let semantic expression =
         match expression with
-        | EEvaluationType _ | EClosureSignature _ | EParen _ -> false
+        | EEvaluationType _ | EClosureSignature _ | ENamedArgument _ | EParen _ -> false
         | _ when roots.Contains expression -> true
-        | EUnit _ | ELiteral _ | EVar _ | ELambda _ | EParen _ | EFieldGet _ | ETypeOf _ | ENameOf _ -> false
+        | EUnit _ | ELiteral _ | EVar _ | ELambda _ | ENamedArgument _ | EParen _ | EFieldGet _ | ETypeOf _ | ENameOf _ -> false
         | _ -> true
     let getTask taskId =
         match tasks.TryGetValue taskId with

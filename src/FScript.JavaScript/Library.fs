@@ -610,13 +610,6 @@ let private isCallable value =
     | VUnionCtor _ -> true
     | _ -> false
 
-let private declaredExportedNames (program: TypeInfer.TypedProgram) =
-    program
-    |> List.collect (function
-        | TypeInfer.TSLet(name, _, _, _, isExported, _) when isExported -> [ name ]
-        | TypeInfer.TSLetRecGroup(bindings, isExported, _) when isExported -> bindings |> List.map (fun (name, _, _, _) -> name)
-        | _ -> [])
-
 let private hasExpression statements =
     statements
     |> List.exists (function
@@ -625,7 +618,8 @@ let private hasExpression statements =
 
 let private loadTyped typed exports registration =
     let state = Eval.evalProgramWithRegistrationState registration typed
-    let exportedNames = declaredExportedNames typed |> List.distinct |> List.sort
+    let exportedBindings = ExportSignatures.declaredBindings typed
+    let exportedNames = exportedBindings |> List.map fst |> List.distinct |> List.sort
     let functionNames =
         exportedNames
         |> List.filter (fun name ->
@@ -660,11 +654,7 @@ let private loadTyped typed exports registration =
       exportedValues = values
       lastValue = state.LastValue
       registration = registration
-      exportedFunctionTypes =
-        typed |> List.collect (function
-            | TypeInfer.TSLet (name, _, t, _, true, _) -> [name, t]
-            | TypeInfer.TSLetRecGroup (bindings, true, _) -> bindings |> List.map (fun (name, _, t, _) -> name, t)
-            | _ -> []) |> Map.ofList }
+      exportedFunctionTypes = Map.ofList exportedBindings }
 
 let parse (source: string) (options: obj) : obj =
     withStructuredErrors (fun () ->

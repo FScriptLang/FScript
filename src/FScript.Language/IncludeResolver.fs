@@ -14,7 +14,7 @@ module IncludeResolver =
         { Import: string -> Span -> unit
           TypeName: string -> string -> Span -> string
           EnumLiteral: string -> string -> string -> Span -> Literal option
-          Member: string -> string -> string -> int -> Span -> Expr }
+          Member: string -> string -> string -> Expr list -> Span -> Expr }
 
 #if FABLE_COMPILER
     let private pathComparison = StringComparison.Ordinal
@@ -271,7 +271,7 @@ module IncludeResolver =
 
         if isValidAliasName stem then Some stem else None
 
-    let private collectPatternBindings (pattern: Pattern) : Set<string> =
+    let internal collectPatternBindings (pattern: Pattern) : Set<string> =
         let rec loop acc pat =
             match pat with
             | PWildcard _
@@ -429,7 +429,7 @@ module IncludeResolver =
                 rewriteNameWithAliases aliases name
                 |> rewriteNameWithSelfPrefix selfPrefix topLevelValueNames boundNames
 
-        let rec rewriteExpr boundNames expr = rewriteApplied 0 boundNames expr
+        let rec rewriteExpr boundNames expr = rewriteApplied [] boundNames expr
         and rewriteApplied supplied (boundNames: Set<string>) (expr: Expr) : Expr =
             match expr with
             | EUnit _
@@ -444,14 +444,15 @@ module IncludeResolver =
                 ENameOf(rewriteValueName boundNames name, span)
             | ETypeOf (name, span) ->
                 ETypeOf(typeName span name, span)
+            | ENamedArgument(name,value,span) -> ENamedArgument(name,rewriteExpr boundNames value,span)
             | EParen (inner, span) ->
                 EParen(rewriteApplied supplied boundNames inner, span)
             | ELambda (param, body, span) ->
                 let rewrittenParam =
-                    { param with Annotation = param.Annotation |> Option.map (rewriteTypeRef (typeName param.Span)) }
+                    { param with Default = Option.map (rewriteExpr Set.empty) param.Default; Annotation = param.Annotation |> Option.map (rewriteTypeRef (typeName param.Span)) }
                 ELambda(rewrittenParam, rewriteExpr (Set.add param.Name boundNames) body, span)
             | EApply (fn, arg, span) ->
-                EApply(rewriteApplied (supplied + 1) boundNames fn, rewriteExpr boundNames arg, span)
+                EApply(rewriteApplied (arg::supplied) boundNames fn, rewriteExpr boundNames arg, span)
             | EIf (cond, thenExpr, elseExpr, span) ->
                 EIf(rewriteExpr boundNames cond, rewriteExpr boundNames thenExpr, rewriteExpr boundNames elseExpr, span)
             | ERaise (valueExpr, span) ->
@@ -487,7 +488,7 @@ module IncludeResolver =
                         let rewrittenArgs =
                             args
                             |> List.map (fun p ->
-                                { p with Annotation = p.Annotation |> Option.map (rewriteTypeRef (typeName p.Span)) })
+                                { p with Default = Option.map (rewriteExpr Set.empty) p.Default; Annotation = p.Annotation |> Option.map (rewriteTypeRef (typeName p.Span)) })
                         let rewrittenReturnAnnotation =
                             returnAnnotation |> Option.map (rewriteTypeRef (typeName span))
                         let boundWithArgs = rewrittenArgs |> List.fold (fun s p -> Set.add p.Name s) recursiveBound
@@ -563,7 +564,7 @@ module IncludeResolver =
             | None -> name
 
         let rewriteParam (param: Param) =
-            { param with Annotation = param.Annotation |> Option.map (rewriteTypeRef (typeName param.Span)) }
+            { param with Default = Option.map (rewriteExpr Set.empty) param.Default; Annotation = param.Annotation |> Option.map (rewriteTypeRef (typeName param.Span)) }
 
         let rewriteTypeDef (def: TypeDef) =
             { def with

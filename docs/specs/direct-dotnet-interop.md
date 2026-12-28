@@ -312,14 +312,45 @@ fail before evaluation. For example, `Bcl.Math.BigMul 1 2` selects the exact
 Int64 inputs and returns the high and low halves `(0, 2)`. Constraining the
 result to a single `int` leaves the Int32 and UInt32 overloads tied.
 
-Parameter arrays require an explicit list. Optional arguments require explicit
-values. Object projection covers public, concrete, non-nested, non-generic
+Parameter arrays require an explicit list. Object projection covers public, concrete, non-nested, non-generic
 classes and structs from the framework set. The scalar and collection rules
 above take precedence. Disposable and async-disposable objects, delegates,
 arbitrary enumerable types, byref-like types and additional numeric
 types are excluded. Fields other than enum constants, indexers, generic
 methods, nested collections, dictionaries, callbacks, tasks and NuGet
 discovery are outside this milestone.
+
+### Named and optional arguments
+
+Direct imports follow the [FScript call rules](function-annotations.md#named-arguments-and-defaults).
+Constructors and methods use the exact CLR parameter names. The receiver
+and pure output parameters are excluded. The resolver checks each candidate
+against supplied names before ranking. When conversion costs tie it prefers
+the candidate needing fewer inserted defaults.
+
+```fsharp
+import dotnet::System as Bcl
+import dotnet::System.Text.Json as Json
+
+let a = Json.JsonElement.Parse "42"
+let b = Json.JsonElement.Parse "7" (options => Json.JsonDocumentOptions())
+let date = Bcl.DateTime (
+    day => 25,
+    year => 2026,
+    month => 12
+)
+let tomorrow = date.AddDays (value => 1.0)
+let (ok, number) = Bcl.Int32.TryParse (s => "42")
+(a.GetInt32(), b.GetInt32(), tomorrow.Day, ok, number)
+```
+
+The CLR default for `options` is a zero-initialized `JsonDocumentOptions`.
+Optional inputs cannot be supplied positionally. In older scripts replace
+`Parse "42" (Json.JsonDocumentOptions())` with the named form above.
+Supported metadata defaults include representable scalar and enum constants,
+null for option projections and zero-initialized projected structs without an
+explicit parameterless constructor. Supply an explicit named argument when
+a default cannot be represented.
 
 ### Reading overload diagnostics
 
@@ -334,18 +365,9 @@ Candidate entries pair CLR signatures with their projected FScript types.
 | `Text.Encoding.UTF8` | The property exists, but its result is an abstract class. For UTF-8 bytes use `(Text.UTF8Encoding()).GetBytes "A"`. |
 | `Rx.Regex.Replace "ab" "." (fun m -> "x")` | The string overload expects a string at argument 3. The delegate overload is listed separately with the reason it was rejected. |
 
-A partial application remains a function. Selecting a member on it can
-identify the missing parameters, including those marked optional by .NET.
-Supply those values explicitly, either now or when calling the function later.
-
-```fsharp
-import dotnet::System.Text.Json as Json
-
-let parse = Json.JsonElement.Parse "42"
-// parse.GetInt32() would still need options of type JsonDocumentOptions.
-let element = parse (Json.JsonDocumentOptions())
-element.GetInt32()
-```
+A partial application such as `let power = Bcl.Math.Pow 2.0` remains
+a function. Selecting a member on it can identify the missing required
+parameter. Supply the exponent when calling `power`.
 
 Lookup distinguishes unknown names, missing public members and unsupported
 signatures. A known type in the excluded `System.Net.Http` assembly receives

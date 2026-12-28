@@ -416,13 +416,13 @@ module Parser =
             match stream.Peek().Kind with
             | Ident n ->
                 let tok = stream.Next()
-                { Name = n; Annotation = None; Span = tok.Span }, None
+                { Name = n; Annotation = None; Default = None; Span = tok.Span }, None
             | LParen ->
                 let lp = stream.Next()
                 stream.SkipNewlines()
                 if stream.Match(RParen) then
                     let rp = stream.TokenAt(stream.Index - 1)
-                    { Name = "()"; Annotation = Some (TRName "unit"); Span = mkSpanFrom lp.Span rp.Span }, None
+                    { Name = "()"; Annotation = Some (TRName "unit"); Default = None; Span = mkSpanFrom lp.Span rp.Span }, None
                 else
                     // Contextual: (this: T) still binds an ordinary parameter named this.
                     if stream.Peek().Kind = Ident "this" then
@@ -448,14 +448,15 @@ module Parser =
                         let span = mkSpanFrom lp.Span rp.Span
                         // Parentheses cannot occur in identifiers. Keep the source spelling
                         // for signature help and debugger parameter display.
-                        let parameter = { Name = $"({name} {binding})"; Annotation = None; Span = span }
+                        let parameter = { Name = $"({name} {binding})"; Annotation = None; Default = None; Span = span }
                         parameter, Some { CaseName = name; Binding = binding; BindingSpan = payload.Span
                                           PatternSpan = mkSpanFrom nameTok.Span payload.Span }
                     | _ ->
                         stream.Expect(Colon, "Expected ':' in annotated parameter") |> ignore
                         let anno = parseTypeRef()
+                        let fallback = if stream.Match(Equals) then Some(parseExpr()) else None
                         let rp = stream.Expect(RParen, "Expected ')' after annotated parameter")
-                        { Name = name; Annotation = Some anno; Span = mkSpanFrom lp.Span rp.Span }, None
+                        { Name = name; Annotation = Some anno; Default = fallback; Span = mkSpanFrom lp.Span rp.Span }, None
             | _ -> raise (ParseException { Message = "Expected parameter"; Span = stream.Peek().Span })
 
         and parseParamsAligned receiver : ResizeArray<Param * UnionParameter option> =
@@ -472,6 +473,8 @@ module Parser =
                 | Ident _
                 | LParen ->
                     let param, pattern = parseParam (if args.Count = 0 then receiver else None)
+                    if param.Default.IsNone && args.Count > 0 && (fst args[args.Count - 1]).Default.IsSome then
+                        raise (ParseException { Message = "Required parameters must precede optional parameters"; Span = param.Span })
                     match firstParamColumn with
                     | None -> firstParamColumn <- Some param.Span.Start.Column
                     | Some firstCol ->
@@ -1240,12 +1243,59 @@ module Parser =
             let mutable expr = parsePrefix()
             let mutable keepGoing = true
             let mutable hasMultilineArgBlock = false
+            let mutable completed = false
+            let startsNamedGroup () =
+                let mark = stream.Mark()
+                if not (stream.Match(LParen)) then false
+                else
+                    consumeLayoutSeparators() |> ignore
+                    let named =
+                        match stream.Peek().Kind with
+                        | Ident _ -> stream.PeekAt(1).Kind = FatArrow
+                        | _ -> false
+                    stream.Restore mark
+                    named
+            // Parentheses can isolate a returned function for positional
+            // application, but cannot split one declaration's named inputs.
+            let rec endsInNamedGroup = function
+                | EParen(inner,_) -> endsInNamedGroup inner
+                | EApply(_,ENamedArgument _,_) -> true
+                | _ -> false
+            let argument () =
+                let named = startsNamedGroup()
+                if completed || (named && endsInNamedGroup expr) then
+                    raise (ParseException { Message = "Only one named argument group is allowed, and it must come last"; Span = stream.Peek().Span })
+                if named then
+                    // Expand the group in written order. Keep each label's span
+                    // for overload diagnostics and the closing ')' on the call.
+                    stream.Next() |> ignore
+                    while not completed do
+                        consumeLayoutSeparators() |> ignore
+                        let label = stream.ExpectIdent("Expected a parameter name in the named argument group")
+                        let name = match label.Kind with Ident n -> n | _ -> failwith "Expected identifier"
+                        stream.Expect(FatArrow, "Expected '=>' after the parameter name") |> ignore
+                        consumeLayoutSeparators() |> ignore
+                        let value = parseExpr()
+                        let span = mkSpanFrom label.Span (Ast.spanOfExpr value)
+                        consumeLayoutSeparators() |> ignore
+                        let last =
+                            if stream.Match(Comma) then span
+                            else
+                                completed <- true
+                                (stream.Expect(RParen, "Expected ',' or ')' after a named argument")).Span
+                        expr <- EApply(expr, ENamedArgument(name,value,span), mkSpanFrom (Ast.spanOfExpr expr) last)
+                else
+                    let arg = parsePrefix()
+                    match arg with
+                    | EParen(EBinOp("=",_,_,_),s) when s.Start = (Ast.spanOfExpr expr).End ->
+                        raise (ParseException { Message = "Separate a comparison from the function with a space, or use (name => value)"; Span = s })
+                    | _ -> ()
+                    expr <- EApply(expr, arg, mkSpanFrom (Ast.spanOfExpr expr) (Ast.spanOfExpr arg))
             while keepGoing do
                 let next = stream.Peek()
                 let sameLineAsExpr = next.Span.Start.Line = (Ast.spanOfExpr expr).End.Line
                 if sameLineAsExpr && isStartAtom next.Kind then
-                    let arg = parsePrefix()
-                    expr <- EApply(expr, arg, mkSpanFrom (Ast.spanOfExpr expr) (Ast.spanOfExpr arg))
+                    argument()
                 else
                     let mark = stream.Mark()
                     let mutable sawNewline = false
@@ -1259,8 +1309,7 @@ module Parser =
                         let calleeColumn = (Ast.spanOfExpr expr).Start.Column
                         let isIndentedContinuation = candidate.Span.Start.Column > calleeColumn
                         if isIndentedContinuation && isStartAtom candidate.Kind then
-                            let arg = parsePrefix()
-                            expr <- EApply(expr, arg, mkSpanFrom (Ast.spanOfExpr expr) (Ast.spanOfExpr arg))
+                            argument()
                         elif hasMultilineArgBlock && candidate.Kind = Dedent then
                             stream.Next() |> ignore
                             hasMultilineArgBlock <- false
@@ -1396,7 +1445,10 @@ module Parser =
                 stream.SkipNewlines()
                 match stream.Peek().Kind with
                 | Ident _ | LParen ->
-                    parameters.Add(parseParam None)
+                    let p,pattern = parseParam None
+                    if p.Default.IsSome then
+                        raise (ParseException { Message = "Default values require a named function declaration"; Span = p.Span })
+                    parameters.Add(p,pattern)
                 | _ ->
                     doneParams <- true
             if parameters.Count = 0 then

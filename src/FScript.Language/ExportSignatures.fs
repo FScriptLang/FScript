@@ -36,6 +36,16 @@ module ExportSignatures =
                   ParameterTypes = parameterTypes
                   ReturnType = returnType }
 
+    // A recursive group has a single export flag. Omit its generated
+    // implementations while keeping the source functions and their arities.
+    let declaredBindings (program: TypeInfer.TypedProgram) =
+        program
+        |> List.collect (function
+            | TypeInfer.TSLet(name, _, t, _, true, _) -> [name,t]
+            | TypeInfer.TSLetRecGroup(bindings, true, _) ->
+                CallArguments.sourceBindings bindings |> List.map (fun (name,_,t,_) -> name,t)
+            | _ -> [])
+
     let fromTypedProgram (program: TypeInfer.TypedProgram) : Map<string, ExportedFunctionSignature> =
         program
         |> List.collect (function
@@ -44,7 +54,7 @@ module ExportSignatures =
                 | Some signature -> [ signature.Name, signature ]
                 | None -> []
             | TypeInfer.TSLetRecGroup(bindings, isExported, _) when isExported ->
-                bindings
+                CallArguments.sourceBindings bindings
                 |> List.choose (fun (name, expression, expressionType, _) ->
                     fromLet name expression expressionType
                     |> Option.map (fun signature -> signature.Name, signature))
@@ -68,7 +78,7 @@ module ExportSignatures =
             | Some export ->
                 let names =
                     match statement.Node with
-                    | TypeInfer.ResolvedRecursiveDeclarations declarations -> declarations |> List.map (fun declaration -> declaration.Binding.Name)
+                    | TypeInfer.ResolvedRecursiveDeclarations declarations -> declarations |> List.map (fun declaration -> declaration.Binding.Name) |> List.filter CallArguments.isSourceName
                     | _ -> [export.Name]
                 names |> List.map (fun name ->
                     { Name = name; Signature = signatures.TryFind name

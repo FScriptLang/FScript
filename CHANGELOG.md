@@ -4,6 +4,9 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Pass named arguments in one final group such as `(factor => 5, offset => 10)` and declare typed optional parameters with constant defaults in FScript.
+- Omit optional .NET arguments or override them by name on constructors, static methods and instance methods.
+- Use a space before a Boolean comparison argument, as in `f (x = 42)`. The ambiguous spelling `f(x = 42)` is rejected.
 - See which argument failed in a direct .NET call, why overloads were rejected and when a partial application still needs arguments.
 - Review 67 common .NET interop tasks, their compatibility across execution targets and workarounds for unsupported calls.
 - Use `|||`, `&&&`, `^^^` and `~` with integers and .NET flag enums, including in reusable functions with a `bitwise` constraint.

@@ -32,13 +32,6 @@ module ScriptHost =
         | VUnionCtor _ -> true
         | _ -> false
 
-    let private declaredExportedNames (program: TypeInfer.TypedProgram) =
-        program
-        |> List.collect (function
-            | TypeInfer.TSLet(name, _, _, _, isExported, _) when isExported -> [ name ]
-            | TypeInfer.TSLetRecGroup(bindings, isExported, _) when isExported -> bindings |> List.map (fun (name, _, _, _) -> name)
-            | _ -> [])
-
     let private collectFunctionSignatures (program: TypeInfer.TypedProgram) : Map<string, FunctionSignature> =
         let rec flatten t =
             match t with
@@ -47,11 +40,7 @@ module ScriptHost =
                 argument :: rest, final
             | other -> [], other
         let declared = ExportSignatures.fromTypedProgram program
-        program
-        |> List.collect (function
-            | TypeInfer.TSLet(name, _, t, _, true, _) -> [name, t]
-            | TypeInfer.TSLetRecGroup(bindings, true, _) -> bindings |> List.map (fun (name, _, t, _) -> name, t)
-            | _ -> [])
+        ExportSignatures.declaredBindings program
         |> List.choose (fun (name, t) ->
             let parameters, result = flatten t
             if parameters.IsEmpty then None
@@ -66,7 +55,7 @@ module ScriptHost =
     let private loadTypedProgram (registration: ExtensionRegistration) exports (typed: TypeInfer.TypedProgram) : LoadedScript =
         let state = Eval.evalProgramWithRegistrationState registration typed
         let exportedNames =
-            declaredExportedNames typed
+            ExportSignatures.declaredBindings typed |> List.map fst
             |> List.distinct
             |> List.sort
 

@@ -1471,10 +1471,14 @@ let upper = String.toUpper snapshot
 import dotnet::System.Linq as Linq
 import dotnet::System.Drawing as Drawing
 import dotnet::System.Net as Net
-let (parsed, number) = Bcl.Int32.TryParse "42"
+import dotnet::System.Text.Json as Json
+let scale (x: int) (factor: int = 2) = x * factor
+let answer = Json.JsonElement.Parse "21"
+let computed = scale (factor => 2, x => answer.GetInt32())
+let (parsed, number) = Bcl.Int32.TryParse (s => "42")
 let (valid, address) = Net.IPAddress.TryParse "bad"
 let parts = (Bcl.DateOnly 2026 12 25).Deconstruct()
-let outputs = (parsed, number, valid, address, parts)
+let outputs = (parsed, number, valid, address, parts, computed, scale 2 (factor => 3))
 let (accepted, url) = Bcl.Uri.TryCreate "https://example.com" Bcl.UriKind.Absolute
 let options = Bcl.StringSplitOptions.TrimEntries ||| Bcl.StringSplitOptions.RemoveEmptyEntries
 let enums = (accepted, (options &&& ~Bcl.StringSplitOptions.RemoveEmptyEntries).has Bcl.StringSplitOptions.TrimEntries, (Bcl.DateTime 2026 12 25).DayOfWeek)
@@ -1482,8 +1486,8 @@ let builder = Bcl.UriBuilder "https://example.com"
 let changed = { builder with Port = 8080; Path = "/native" }
 let point = Drawing.Point 1 2
 let moved = { point with X = 9 }
-let date = Bcl.DateTime 2026 12 25
-let next = date.AddDays 1.0
+let date = Bcl.DateTime 2026 (day => 25, month => 12)
+let next = date.AddDays (value => 1.0)
 let encoded = Bcl.Convert.ToBase64String (Linq.Enumerable.Range 1 4)
 let largest = Linq.Enumerable.Max [Some 3; None; Some 7]
 let args = Bcl.Environment.GetCommandLineArgs()
@@ -1508,6 +1512,6 @@ let n = Bcl.Math.Abs (List.length Env.Arguments)
         proc.WaitForExit()
         Assert.That(proc.ExitCode, Is.Zero)
         Assert.That(text, Does.Contain("https://example.com:8080/native").And.Contain("8080, 1, 9, 26"))
-        Assert.That(text, Does.Contain("(true, 42, false, None, (2026, 12, 25))"))
+        Assert.That(text, Does.Contain("(true, 42, false, None, (2026, 12, 25), 42, 6)"))
         Assert.That(text, Does.Contain("(true, true, Friday)"))
         Assert.That(text, Does.Contain("hello-standalone").And.Contain("AQIDBA==").And.Contain("Some 7, 4, 1)"))

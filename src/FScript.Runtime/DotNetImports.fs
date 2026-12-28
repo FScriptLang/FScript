@@ -17,13 +17,19 @@ module DotNetImports =
           Bindings: Binding list
           NativeTypes: (string * System.Type) list }
 
+    type private Input =
+        | Supplied of int
+        | Constant of Expr
+        | ZeroStruct of System.Type
+
     type private Candidate =
         { Method: MethodBase
           Signature: FScript.Language.Type
           Return: FScript.Language.Type
           Outputs: (int * FScript.Language.Type) list
           Rank: int * int * int
-          Arity: int }
+          Arity: int
+          Plan: (Candidate * Input list) option }
 
     let private fail span message = raise (TypeException { Span = span; Message = message })
 
@@ -230,7 +236,7 @@ module DotNetImports =
                         | t, items -> TTuple(t :: items)
                     let types = if args.IsEmpty && not (getter && instance) then [TUnit] else List.map _.Script args
                     let types = if instance then TNamed(register declaring) :: types else types
-                    yield { Method = method; Arity = types.Length; Return = returnType; Outputs = projectedOutputs
+                    yield { Method = method; Plan = None; Arity = types.Length; Return = returnType; Outputs = projectedOutputs
                             Rank = (List.sumBy _.CollectionCost args, List.sumBy _.Numeric args, List.sumBy _.Lift args)
                             Signature = List.foldBack (fun arg rest -> TFun(arg, rest)) types resultType } ]
             | _ ->
@@ -247,7 +253,12 @@ module DotNetImports =
     let rec private arguments = function TFun(a,b) -> a :: arguments b | _ -> []
 
     let private bestRanks choices =
-        let rank c = c.Rank, not c.Outputs.IsEmpty
+        let rank c =
+            let defaults =
+                match c.Plan with
+                | None -> 0
+                | Some(_,inputs) -> inputs |> List.sumBy (function Supplied _ -> 0 | _ -> 1)
+            c.Rank,defaults,not c.Outputs.IsEmpty
         let best = choices |> List.map rank |> List.min
         choices |> List.filter (fun c -> rank c = best)
 
@@ -309,6 +320,12 @@ module DotNetImports =
         let rejected = ResizeArray<Rejection>()
         let choices =
             methods |> Array.toList |> List.collect (candidate register read rejected declaring)
+        let rejected = rejected |> Seq.sortBy _.ClrSignature |> List.ofSeq
+        if choices.IsEmpty then report span name UnsupportedSignature [] rejected
+        choices,rejected
+
+    let private rankCandidates choices =
+        choices
             |> List.groupBy (fun c -> arguments c.Signature)
             |> List.collect (fun (_,group) ->
                 // Keep distinct output shapes until tuple patterns and result
@@ -316,9 +333,69 @@ module DotNetImports =
                 if group |> List.exists (fun c -> not c.Outputs.IsEmpty) then
                     group |> List.groupBy _.Signature |> List.collect (snd >> bestRanks)
                 else bestRanks group)
-        let rejected = rejected |> Seq.sortBy _.ClrSignature |> List.ofSeq
-        if choices.IsEmpty then report span name UnsupportedSignature [] rejected
-        choices,rejected
+
+    let private inputParameters (c: Candidate) =
+        c.Method.GetParameters() |> Array.toList
+        |> List.filter (fun p -> not (c.Outputs |> List.exists (fun (i,_) -> i = p.Position)))
+
+    let private defaultInput span (p: ParameterInfo) typ =
+        let native = p.ParameterType
+        let literal l = Some(Constant(ELiteral(l,span)))
+        if not p.HasDefaultValue then None
+        else
+            match p.DefaultValue,typ with
+            | null,TOption _ -> Some(Constant(ENone span))
+            | null,TNamed _ when native.IsValueType && native.GetConstructor(System.Type.EmptyTypes) = null ->
+                Some(ZeroStruct native)
+            | null,_ -> None
+            | (:? string as v),TString -> literal (LString v)
+            | (:? bool as v),TBool -> literal (LBool v)
+            | v,TInt ->
+                try literal (LInt(Convert.ToInt64 v))
+                with :? OverflowException -> None
+            | v,TFloat -> literal (LFloat(Convert.ToDouble v))
+            | v,TNamed _ when native.IsEnum -> literal (LEnum(enumValue native v))
+            | _ -> None
+
+    // Inference sees source-order arguments. Keep the original CLR projection
+    // intact for linkage and reconstruct its input order after selection.
+    let private adapt span offset args (c: Candidate) =
+        let ps = inputParameters c
+        let named = List.exists (CallArguments.label >> Option.isSome) args
+        if not named && not (ps |> List.exists _.IsOptional) then Ok c
+        else
+            let parameters = ps |> List.map (fun p -> nonNull p.Name,p.IsOptional)
+            let required = parameters |> List.indexed |> List.choose (fun (i,(_,opt)) -> if opt then None else Some i)
+            let positions =
+                if named then CallArguments.positions parameters args
+                elif args.Length <= required.Length || (required.IsEmpty && args.Length = 1) then Ok required
+                else
+                    let p = ps |> List.find _.IsOptional
+                    Error(Ast.spanOfExpr args[required.Length], $"Optional parameter '{p.Name}' must be supplied by name")
+            match positions with
+            | Error e -> Error e
+            | Ok indices ->
+                let original = arguments c.Signature
+                let inputs = List.skip offset original
+                let rec plan i acc = function
+                    | [] -> Ok(List.rev acc)
+                    | (p: ParameterInfo)::tail ->
+                        match List.tryFindIndex ((=) i) indices with
+                        | Some j -> plan (i+1) (Supplied(j+offset)::acc) tail
+                        | None when not p.IsOptional -> Error(span,$"Missing required parameter '{p.Name}'")
+                        | None ->
+                            match defaultInput span p inputs[i] with
+                            | Some v -> plan (i+1) (v::acc) tail
+                            | None -> Error(span,$"Supply '{p.Name}' explicitly. Its .NET default cannot be represented.")
+                match plan 0 [] ps with
+                | Error e -> Error e
+                | Ok slots ->
+                    let rec result = function TFun(_,t) -> result t | t -> t
+                    let suppliedTypes = if indices.IsEmpty then [TUnit] else indices |> List.map (fun i -> inputs[i])
+                    let types = List.take offset original @ suppliedTypes
+                    let signature = List.foldBack (fun t rest -> TFun(t,rest)) types (result c.Signature)
+                    let slots = if offset = 1 then Supplied 0::slots else slots
+                    Ok { c with Signature = signature; Arity = types.Length; Plan = Some(c,slots) }
 
     let rec internal argument (native: System.Type) value : obj | null =
         match value with
@@ -489,8 +566,7 @@ module DotNetImports =
                 let remaining = site.Choices |> List.filter (fun c -> c.Arity > index)
                 if not remaining.IsEmpty then
                     let missing = remaining |> List.map (fun c ->
-                        c.Method.GetParameters() |> Array.toList
-                        |> List.filter (fun p -> not (c.Outputs |> List.exists (fun (i,_) -> i = p.Position)))
+                        inputParameters c |> List.filter (fun p -> not p.IsOptional)
                         |> List.skip (max 0 (index-site.Offset))
                         |> List.map (fun p -> { Name = nonNull p.Name; ClrType = string p.ParameterType; Optional = p.IsOptional }))
                     diagnose site span remaining (IncompleteApplication (List.distinct missing))
@@ -515,7 +591,7 @@ module DotNetImports =
             let name = nativeName native
             types[name] <- native
             name
-        let add declaring instance memberName updating supplied span =
+        let add declaring instance memberName updating args span =
             let key = declaring, instance, memberName, updating
             let choices,rejected =
                 match cache.TryGetValue key with
@@ -526,6 +602,12 @@ module DotNetImports =
                     found
             let name = $"#dotnet{uses.Count}.{declaring.FullName}.{memberName}"
             let offset = if instance then 1 else 0
+            let supplied = List.length args
+            let attempts = choices |> List.map (adapt span offset args)
+            let choices = attempts |> List.choose (function Ok c -> Some c | _ -> None) |> rankCandidates
+            if choices.IsEmpty then
+                let at,reason = attempts |> List.pick (function Error e -> Some e | _ -> None)
+                fail at $"{memberDisplay declaring memberName}: {reason}"
             let exact = choices |> List.filter (fun c -> c.Arity = supplied + offset)
             if supplied > 0 && exact.IsEmpty then partial.Add(name) |> ignore
             let selected = if exact.IsEmpty then choices else exact
@@ -559,7 +641,7 @@ module DotNetImports =
                 let declaring = findType typeName |> Option.defaultWith (fun () -> unknownType span typeName)
                 let fn, choices = add declaring false memberName false supplied span
                 if accessor choices.Head.Method "get_" then EApply(fn,EUnit span,span) else fn }
-        let program = prelude @ parse resolver
+        let program = CallArguments.lower (prelude @ parse resolver)
         let extend functions =
             { registration with Functions = functions @ registration.Functions
                                 Types = (types.Keys |> Seq.map descriptor |> List.ofSeq) @ registration.Types }
@@ -584,7 +666,7 @@ module DotNetImports =
                     | _ -> fail span "Missing .NET receiver."
                 | ERecordUpdate(target,updates,span) ->
                     let update current (field,value) =
-                        let fn,_ = add declaring true field true 1 (Ast.spanOfExpr value)
+                        let fn,_ = add declaring true field true [value] (Ast.spanOfExpr value)
                         EApply(EApply(fn,current,span),value,span)
                     Some(TypeInfer.MemberExpression(List.fold update target updates),Forall([],receiver))
                 | _ -> None
@@ -607,7 +689,7 @@ module DotNetImports =
                 if first && not pending.IsEmpty &&
                    (not discoverMembers || pending |> List.exists (fun (_,_,cs) -> accessor cs.Head.Method "set_")) then
                     infer pending |> ignore
-                pending |> List.map (fun (name,span,choices) -> bind name span (List.head choices))
+                pending |> List.map (fun (name,span,choices) -> name,span,List.head choices)
             else
                 let expressions = infer pending
                 let observed =
@@ -642,7 +724,41 @@ module DotNetImports =
                 else
                     let name,span,choices = narrowed |> List.find (fun (_,_,xs) -> xs.Length > 1)
                     diagnose sites[name] span choices Ambiguous
-        let bindings = resolve true (List.ofSeq uses)
+        let bindings = ResizeArray<Binding>()
+        let wrappers = Collections.Generic.Dictionary<string,Expr>()
+        let zero span (t: System.Type) =
+            let name = $"#default{bindings.Count}.{t.FullName}"
+            let ctor,_ = discover register span t false ".ctor" false
+            let factory = ctor |> List.find (fun c -> c.Method.DeclaringType = typeof<Activator>)
+            bindings.Add(bind name span factory)
+            EApply(EVar(name,span),EUnit span,span)
+        for name,span,c in resolve true (List.ofSeq uses) do
+            match c.Plan with
+            | None -> bindings.Add(bind name span c)
+            | Some(original,slots) ->
+                bindings.Add(bind name span original)
+                let parameters = arguments c.Signature |> List.mapi (fun i typ ->
+                    { Name = $"#arg{i}"; Default = None; Span = span
+                      Annotation = if typ = TUnit then Some(TRName "unit") else None })
+                let input = function
+                    | Supplied i -> EVar(parameters[i].Name,span)
+                    | Constant v -> v
+                    | ZeroStruct t -> zero span t
+                let body = List.fold (fun fn slot -> EApply(fn,input slot,span)) (EVar(name,span)) slots
+                wrappers[name] <- List.foldBack (fun p e -> ELambda(p,e,span)) parameters body
+        let program =
+            if wrappers.Count = 0 then program
+            else
+                let rec rewrite expr =
+                    match expr with
+                    | EVar(n,_) when wrappers.ContainsKey n -> wrappers[n]
+                    | EApply(fn,ENamedArgument(_,v,_),s) ->
+                        let rec root = function EApply(f,_,_) | EParen(f,_) -> root f | EVar(n,_) -> wrappers.ContainsKey n | _ -> false
+                        if root fn then EApply(rewrite fn,rewrite v,s)
+                        else fail s "Named arguments require a known function declaration"
+                    | _ -> CallArguments.mapExpressionChildren (fun _ -> id) rewrite expr
+                program |> List.map (CallArguments.mapProgram rewrite)
+        let bindings = List.ofSeq bindings
         { Program = program; Bindings = bindings
           NativeTypes = types |> Seq.map (fun pair -> pair.Key, pair.Value) |> List.ofSeq
           Registration = extend (bindings |> List.map _.Function) }

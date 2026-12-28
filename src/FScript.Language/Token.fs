@@ -29,6 +29,7 @@ type TokenKind =
     | For
     | In
     | Arrow
+    | FatArrow
     | Equals
     | Bar
     | LParen

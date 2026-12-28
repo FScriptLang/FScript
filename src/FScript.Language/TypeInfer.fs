@@ -1308,6 +1308,9 @@ module TypeInfer =
                 raise (TypeException { Message = $"Expected {parameters.Length} type arguments, got {arguments.Length}"; Span = span })
             | None ->
                 raise (TypeException { Message = "Explicit type arguments require a named function or constructor"; Span = span })
+        | ENamedArgument(_,_,span) when env.CallProbe.IsNone ->
+            raise (TypeException { Span = span; Message = "Named arguments require a known function declaration" })
+        | ENamedArgument(_,inner,_)
         | EParen (inner, _) ->
             let s, t, _ = inferExpr telemetry typeDefs constructors scope env inner
             s, t, asTyped telemetry expr t
@@ -2166,48 +2169,7 @@ module TypeInfer =
             | TSExpr value -> TSExpr { value with Expr = annotate value.Expr }
             | statement -> statement)
 
-    let private mapExpressionChildren (keyFor: Expr -> string -> string) annotate expr =
-        let fields = List.map (fun (name, value) -> name, annotate value)
-        match expr with
-        | ELambda(parameter, body, span) -> ELambda(parameter, annotate body, span)
-        | ETypeApply(value, args, span) -> ETypeApply(annotate value, args, span)
-        | EParen(value, span) -> EParen(annotate value, span)
-        | EApply(fn, value, span) -> EApply(annotate fn, annotate value, span)
-        | EIf(condition, yes, no, span) -> EIf(annotate condition, annotate yes, annotate no, span)
-        | ERaise(value, span) -> ERaise(annotate value, span)
-        | EFor(name, source, body, span) -> EFor(name, annotate source, annotate body, span)
-        | EMatch(value, cases, span) ->
-            EMatch(annotate value, cases |> List.map (fun (pattern, guard, body, at) -> pattern, Option.map annotate guard, annotate body, at), span)
-        | ELet(name, value, body, recursive, result, count, span) ->
-            ELet(name, annotate value, annotate body, recursive, result, count, span)
-        | ELetPattern(pattern, value, body, span) -> ELetPattern(pattern, annotate value, annotate body, span)
-        | ELetRecGroup(bindings, body, span) ->
-            ELetRecGroup(bindings |> List.map (fun (n, ps, t, e, at) -> n, ps, t, annotate e, at), annotate body, span)
-        | EList(items, span) -> EList(List.map annotate items, span)
-        | ERange(first, last, span) -> ERange(annotate first, annotate last, span)
-        | ETuple(items, span) -> ETuple(List.map annotate items, span)
-        | ERecord(items, span) ->
-            let key = keyFor expr
-            ERecord(items |> List.map (fun (n,v) -> key n, annotate v), span)
-        | EStructuralRecord(items, span) -> EStructuralRecord(fields items, span)
-        | EMap(entries, span) ->
-            EMap(entries |> List.map (function
-                | MEKeyValue(key, value) -> MEKeyValue(annotate key, annotate value)
-                | MESpread value -> MESpread(annotate value)), span)
-        | ERecordUpdate(value, items, span) -> ERecordUpdate(annotate value, fields items, span)
-        | EStructuralRecordUpdate(value, items, span) ->
-            let key = keyFor value
-            EStructuralRecordUpdate(annotate value, items |> List.map (fun (n,v) -> key n, annotate v), span)
-        | EFieldGet(value, field, span) -> EFieldGet(annotate value, field, span)
-        | EIndexGet(value, key, span) -> EIndexGet(annotate value, annotate key, span)
-        | ECons(head, tail, span) -> ECons(annotate head, annotate tail, span)
-        | EAppend(left, right, span) -> EAppend(annotate left, annotate right, span)
-        | EComplement(item,span) -> EComplement(annotate item,span)
-        | EBinOp(op, left, right, span) -> EBinOp(op, annotate left, annotate right, span)
-        | ESome(value, span) -> ESome(annotate value, span)
-        | EInterpolatedString(parts, span) ->
-            EInterpolatedString(parts |> List.map (function IPExpr value -> IPExpr(annotate value) | text -> text), span)
-        | _ -> expr
+    let private mapExpressionChildren = CallArguments.mapExpressionChildren
 
     // The compiler consumes the resolved tree. Keep interpreter evidence on its
     // copy of the AST so closures retain it across tasks and REPL submissions.
@@ -2335,6 +2297,7 @@ module TypeInfer =
             mapTypedExpressions rewrite typed, expressions |> List.map (fun item -> { item with Expr = rewrite item.Expr })
 
     let private inferProgramWithExternsRawAndLocals memberProbe callProbe (captureTelemetry: bool) (registration: ExtensionRegistration) (program: Program) : TypedProgram * LocalVariableTypeInfo list * ResolvedExpressionType list =
+        let program = if Option.isSome callProbe then program else CallArguments.lower program
         let attributes, program = unwrapProgramAttributes program
         let externs = registration.Functions
         let hostDefinitions =
@@ -2726,26 +2689,20 @@ module TypeInfer =
     /// checked again with the concrete external signatures.
     let prepareMemberCallsWithObserver registration program discover observer =
         let replacements = System.Collections.Generic.Dictionary<Expr, MemberReplacement>(HashIdentity.Reference)
-        let arities = System.Collections.Generic.Dictionary<Expr,int>(HashIdentity.Reference)
-        let rec mapProgram visit = function
-            | SLet(n,p,t,e,r,x,s) -> SLet(n,p,t,visit e,r,x,s)
-            | SLetPattern(p,e,x,s) -> SLetPattern(p,visit e,x,s)
-            | SLetRecGroup(bs,x,s) -> SLetRecGroup(bs |> List.map (fun (n,p,t,e,b) -> n,p,t,visit e,b),x,s)
-            | SAttributed(a,stmt,s) -> SAttributed(a,mapProgram visit stmt,s)
-            | SExpr e -> SExpr(visit e)
-            | stmt -> stmt
+        let arities = System.Collections.Generic.Dictionary<Expr,Expr list>(HashIdentity.Reference)
+        let mapProgram = CallArguments.mapProgram
         let rec count supplied expr =
             match expr with
-            | EApply(fn,arg,_) -> count (supplied+1) fn |> ignore; count 0 arg |> ignore
+            | EApply(fn,arg,_) -> count (arg::supplied) fn |> ignore; count [] arg |> ignore
             | EParen(e,_) -> count supplied e |> ignore
             | _ ->
-                if supplied > 0 then arities[expr] <- supplied
-                mapExpressionChildren (fun _ -> id) (count 0) expr |> ignore
+                if not supplied.IsEmpty then arities[expr] <- supplied
+                mapExpressionChildren (fun _ -> id) (count []) expr |> ignore
             expr
-        program |> List.iter (mapProgram (count 0) >> ignore)
+        program |> List.iter (mapProgram (count []) >> ignore)
         let deferred = ResizeArray<Expr * Expr>()
         let select receiver expr =
-            let supplied = match arities.TryGetValue expr with true,n -> n | _ -> 0
+            let supplied = match arities.TryGetValue expr with true,n -> n | _ -> []
             discover receiver expr supplied |> Option.map (fun (replacement,scheme) ->
                 replacements[expr] <- replacement
                 scheme)
@@ -2796,14 +2753,14 @@ module TypeInfer =
                 | true,FlagExtension(target,name,op) ->
                     // A partial application captures the receiver once, at binding time.
                     let span = Ast.spanOfExpr expr
-                    let other = { Name = "#other"; Annotation = Some(TRName name); Span = span }
+                    let other = { Name = "#other"; Annotation = Some(TRName name); Default = None; Span = span }
                     let body = flagExpression op (EVar("#flags",span)) (EVar(other.Name,span)) span
                     ELet("#flags",rewrite target,ELambda(other,body,span),false,None,0,span)
                 | _ -> children expr
         program |> List.map (mapProgram rewrite), resolvedLater
 
     let prepareMemberCalls registration program discover =
-        prepareMemberCallsWithObserver registration program discover None
+        prepareMemberCallsWithObserver registration program (fun t e args -> discover t e args.Length) None
 
     let private requiresEvaluationEvidence registration =
         registration.Functions |> List.exists (fun ext -> ext.Name = JsonDeserialization.name)
@@ -2864,6 +2821,7 @@ module TypeInfer =
     let inferResolvedProgramWithRegistration (registration: ExtensionRegistration) (program: Program) : ResolvedProgram =
         let externs = registration.Functions
         validateProgramBindings externs program
+        let program = CallArguments.lower program
         let statementAttributes, _ = unwrapProgramAttributes program
         let typed, _, expressions = inferProgramWithExternsRawAndLocals None None true registration program
         let expressionTypes = expressions |> List.fold (fun state item -> Map.add item.Expr item.Type state) Map.empty
@@ -3036,7 +2994,7 @@ module TypeInfer =
             | ERecordUpdate(target, fields, _) | EStructuralRecordUpdate(target, fields, _) -> visitSame target; fields |> List.iter (snd >> visitSame)
             | EFieldGet(EVar(moduleName, _), fieldName, span) when Map.containsKey $"{moduleName}.{fieldName}" environment -> recordReference environment $"{moduleName}.{fieldName}" expression span
             | EFieldGet(target, _, _) -> visitSame target
-            | EComplement(item, _) | ESome(item, _) | EParen(item, _) | ERaise(item, _) -> visitSame item
+            | EComplement(item, _) | ESome(item, _) | ENamedArgument(_,item,_) | EParen(item, _) | ERaise(item, _) -> visitSame item
             | ERange(first, last, _) -> visitSame first; visitSame last
             | EInterpolatedString(parts, _) -> parts |> List.iter (function IPText _ -> () | IPExpr item -> visitSame item)
             | EUnit _ | ELiteral _ | ENone _ -> ()
@@ -3203,7 +3161,7 @@ module TypeInfer =
                 | EUnit _ -> ResolvedConstant ResolvedUnit
                 | ELiteral(value, _) -> ResolvedConstant(resolvedLiteral value)
                 | EVar _ | ETypeApply _ -> ResolvedReference(Option.get reference)
-                | EEvaluationType(inner, _) | EClosureSignature(inner, _) | EParen(inner, _) -> (resolveExpression inner).Node
+                | EEvaluationType(inner, _) | EClosureSignature(inner, _) | ENamedArgument(_,inner,_) | EParen(inner, _) -> (resolveExpression inner).Node
                 | ELambda(parameter, body, _) ->
                     let parameterType = match expressionType with TFun(argument, _) -> argument | _ -> Types.freshVar()
                     ResolvedLambda(bindingAt ParameterSymbol parameter.Name parameter.Span parameterType, resolveExpression body)
@@ -3331,7 +3289,7 @@ module TypeInfer =
                     match statement with
                     | TSLet(name, _, _, _, true, span) -> Some { Name = name; Metadata = metadata; Span = span }
                     | TSLetPattern(_, _, _, true, span) -> Some { Name = "<pattern>"; Metadata = metadata; Span = span }
-                    | TSLetRecGroup(bindings, true, span) -> Some { Name = bindings |> List.map (fun (name, _, _, _) -> name) |> String.concat ","; Metadata = metadata; Span = span }
+                    | TSLetRecGroup(bindings, true, span) -> Some { Name = CallArguments.sourceBindings bindings |> List.map (fun (name, _, _, _) -> name) |> String.concat ","; Metadata = metadata; Span = span }
                     | _ -> None
                 let attributes =
                     match statement with

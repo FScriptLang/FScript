@@ -1,5 +1,24 @@
 # Typed IR and Backend Architecture
 
+## Named and optional calls
+
+The parser stores default expressions on parameters. It accepts a single
+named group at the end of an application and expands the group into labeled
+operands in source order. Each operand retains its own span. This expansion
+introduces no runtime tuple. After module qualification, `CallArguments`
+resolves labels in lexical scope. Ordered temporary bindings preserve source
+evaluation order when a call supplies arguments out of declaration order.
+A defaulted declaration produces a full implementation and a public function
+with required arity. The latter supplies constants and checks their types.
+The interactive session retains source declarations for subsequent named calls.
+
+For direct imports, candidate signatures follow the written input order.
+Each candidate keeps its original CLR projection and a mapping from native
+slots to supplied arguments or metadata defaults. After selection a curried
+adapter restores native order, preserving receiver evaluation and the original
+output positions. Ordinary applications and exact CLR linkage enter typed HIR.
+The evaluator, serialized IR and native backends need no named-call protocol.
+
 ## Direct .NET imports
 
 `IncludeResolver` keeps namespace directives separate from file paths. Its
