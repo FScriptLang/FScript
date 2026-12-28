@@ -4,6 +4,7 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Call supported .NET static methods directly from trusted scripts with namespace aliases and automatic list and array conversions.
 - Speed up interpreted calls to built-in functions on large collections.
 - Reuse list lengths and accelerate repeated indexed reads in the .NET and JavaScript interpreters.
 - Share repeated formatting and normalization across .NET list callbacks, including callbacks that build a result list.

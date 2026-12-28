@@ -7,6 +7,7 @@ This document describes the concrete syntax accepted by the interpreter and the 
 - A program is a sequence of top-level statements.
 - Top-level statements are:
   - `import "relative/path/file.fss" as Alias` directives
+  - [`import dotnet::System.IO as IO`](./direct-dotnet-interop.md) for trusted .NET scripts
   - `type` / `type rec` declarations
   - `let` / `let rec` bindings
   - `[<export>] let` / `[<export>] let rec` bindings

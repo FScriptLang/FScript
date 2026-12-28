@@ -1,0 +1,12 @@
+import dotnet::System as Bcl
+import dotnet::System.IO as IO
+
+// The process arguments include the launcher. Env.Arguments contains only script arguments.
+let processArgs: string list = Bcl.Environment.GetCommandLineArgs()
+let names = ["reports"; "2026"; "sales.csv"]
+let relativePath = IO.Path.Combine names
+let magnitude = Bcl.Math.Abs (-42)
+let scale = Bcl.Math.Abs (0.0 - 0.5)
+let summary = Bcl.String.Join ", " ["red"; "blue"]
+
+(List.length processArgs > 0, IO.Path.GetFileName relativePath, magnitude, scale, summary)

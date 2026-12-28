@@ -1657,6 +1657,7 @@ module Parser =
                     ELet("_", e, body, false, None, 0, mkSpanFrom (Ast.spanOfExpr e) (Ast.spanOfExpr body))
                 | SType def :: _ ->
                     raise (ParseException { Message = "Type declarations are only supported at top level"; Span = def.Span })
+                | SDotNetImport (_, _, span) :: _
                 | SImport (_, _, span) :: _ ->
                     raise (ParseException { Message = "'import' is only supported at top level"; Span = span })
                 | SAttributed(_, _, span) :: _ ->
@@ -1925,19 +1926,22 @@ module Parser =
                         raise (ParseException { Message = "Attributes are not supported on 'import' directives"; Span = stream.Peek().Span })
                     let importTok = stream.Next()
                     let pathTok = stream.Next()
-                    match pathTok.Kind with
-                    | StringLit path when not (System.String.IsNullOrWhiteSpace path) ->
-                        stream.Expect(As, "Expected 'as' in import directive. Use: import \"file.fss\" as Alias") |> ignore
-                        let aliasTok = stream.ExpectIdent("Expected module alias after 'as'")
-                        let alias =
-                            match aliasTok.Kind with
-                            | Ident value -> value
-                            | _ -> ""
-                        SImport(alias, path, mkSpanFrom importTok.Span aliasTok.Span)
-                    | StringLit _ ->
-                        raise (ParseException { Message = "Import path cannot be empty"; Span = pathTok.Span })
-                    | _ ->
-                        raise (ParseException { Message = "Expected string literal import path after 'import'"; Span = pathTok.Span })
+                    let makeImport =
+                        match pathTok.Kind with
+                        | Ident "dotnet" ->
+                            stream.Expect(Cons, "Expected '::' after 'dotnet'") |> ignore
+                            let ns = parseQualifiedTypeName()
+                            fun alias span -> SDotNetImport(alias, ns, span)
+                        | StringLit path when not (System.String.IsNullOrWhiteSpace path) ->
+                            fun alias span -> SImport(alias, path, span)
+                        | StringLit _ ->
+                            raise (ParseException { Message = "Import path cannot be empty"; Span = pathTok.Span })
+                        | _ ->
+                            raise (ParseException { Message = "Expected string literal import path after 'import'"; Span = pathTok.Span })
+                    stream.Expect(As, "Expected 'as' in import directive. Use: import \"file.fss\" as Alias") |> ignore
+                    let aliasTok = stream.ExpectIdent("Expected module alias after 'as'")
+                    let alias = match aliasTok.Kind with Ident value -> value | _ -> ""
+                    makeImport alias (mkSpanFrom importTok.Span aliasTok.Span)
                 | Module ->
                     raise (ParseException { Message = "'module' declarations are not supported in scripts"; Span = stream.Peek().Span })
                 | Type ->

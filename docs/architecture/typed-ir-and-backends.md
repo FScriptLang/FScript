@@ -1,5 +1,25 @@
 # Typed IR and Backend Architecture
 
+## Direct .NET imports
+
+`IncludeResolver` keeps namespace directives separate from file paths. Its
+optional resolver assigns an internal external name per static member use.
+`DotNetImports` in Runtime inspects the active framework's metadata by exact
+type name, caches candidates within one preparation, and builds ordinary
+permission-checked descriptors. There is no assembly scan or method invocation
+during inference. If several signatures remain, a provisional scheme preserves
+common type information. Inference narrows the candidate sets until each use
+has a single signature or no further progress is possible. Only exact
+descriptors enter the final type check and evaluation.
+
+HIR and optimization see effectful host externals. After optimization,
+`ClrBindings.bindDotNetImports` replaces reachable declarations with exact
+CLR target imports. The serialized direct-import flag enables null checks on
+compiled reference results without changing existing provider conversions.
+Executable LIR matches the supplied descriptors against the original linkage.
+The C# and IL backends reuse existing static argument conversion and method
+emission. See [supported signatures](../specs/direct-dotnet-interop.md).
+
 ## Pipeline
 
 ```text

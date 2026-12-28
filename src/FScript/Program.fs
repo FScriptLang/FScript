@@ -85,18 +85,21 @@ let runCompileCommand (argv: string array) =
                     let complete path =
                         report $"Compiled successfully in {timer.Elapsed.TotalSeconds:F1}s. Output: {path}"
                         0
-                    let program = FScript.parseFileWithIncludes sourceRoot scriptPath
                     settings.ConfigurationPath |> Option.iter (fun path -> report $"Loading configuration {path}...")
                     let loaded = EnvironmentLoader.loadWithInfoAndPermissions HostPermissions.All {settings with Permissions=None} |> function Ok environment -> environment | Error message -> failwith message
+                    let prepared = DotNetImports.prepareFileWithInference FScript.Compiler.Compiler.inferenceRegistration loaded.Registration [] sourceRoot scriptPath
                     let sdkReferences = if loaded.ProviderMethods.IsEmpty then [] else [typeof<FScript.Extensibility.ScriptValue>.Assembly.Location; typeof<Microsoft.FSharp.Core.Unit>.Assembly.Location]
                     let references = allOptions "--reference" @ loaded.AssemblyPaths @ sdkReferences |> List.distinct
                     let purity = FScript.Compiler.ClrBindings.providerPurity (loaded.ProviderMethods |> List.map snd)
-                    match FScript.Compiler.Compiler.compileWithRegistrationAndPurity loaded.Registration purity { Program = program; Externs = [] } with
+                    match FScript.Compiler.Compiler.compileWithRegistrationAndPurity prepared.Registration purity { Program = prepared.Program; Externs = [] } with
                     | Error diagnostics ->
                         diagnostics |> List.iter (fun diagnostic -> Console.Error.WriteLine($"{diagnostic.Code}: {diagnostic.Message}"))
                         4
                     | Ok compiled ->
                         let lir = loaded.ProviderMethods |> List.fold (fun program (names,method) -> FScript.Compiler.ClrBindings.bindProvider names method program) compiled.Lir
+                        let lir =
+                            let methods = prepared.Bindings |> List.map (fun b -> b.Function.Name, b.Method)
+                            FScript.Compiler.ClrBindings.bindDotNetImports methods lir
                         let nativeTarget = normalizedTarget = "dotnet" || normalizedTarget = "csharp"
                         let bundled =
                             if nativeTarget && settings.DefaultExterns then
@@ -238,10 +241,11 @@ let runAnalyzeCommand (argv: string array) =
             let loaded = EnvironmentLoader.loadWithInfoAndPermissions HostPermissions.All settings |> function Ok loaded -> loaded | Error message -> failwith message
             let providers = loaded.ProviderMethods |> List.map snd
             let purity = FScript.Compiler.ClrBindings.providerPurity providers
-            let options = TaskSharingContracts.fromProviders providers |> TaskSharingContracts.withRuntime loaded.Registration
-            let program = parseEnvironmentPrelude (Some(Path.GetFileName path)) [] @ FScript.parseFileWithIncludes settings.RootDirectory path
-            let resolved = TypeInfer.inferResolvedProgramWithRegistrationAndPurity loaded.Registration purity program
-            TaskSharingAnalysis.analyze loaded.Registration options resolved |> List.iter reportTaskSharingWarning
+            let prelude = parseEnvironmentPrelude (Some(Path.GetFileName path)) []
+            let prepared = DotNetImports.prepareFile loaded.Registration prelude settings.RootDirectory path
+            let options = TaskSharingContracts.fromProviders providers |> TaskSharingContracts.withRuntime prepared.Registration
+            let resolved = TypeInfer.inferResolvedProgramWithRegistrationAndPurity prepared.Registration purity prepared.Program
+            TaskSharingAnalysis.analyze prepared.Registration options resolved |> List.iter reportTaskSharingWarning
             0
     with
     | ParseException error -> reportError error.Span error.Message
@@ -258,15 +262,12 @@ let runFile printResult (registration: ExtensionRegistration) (rootDirectory: st
             | "" -> scriptPath
             | value -> value
         let envProgram = parseEnvironmentPrelude (Some scriptName) arguments
-        let scriptProgram = FScript.parseFileWithIncludes rootDirectory scriptPath
-        let program = envProgram @ scriptProgram
-        runTypedProgram printResult registration program
+        let prepared = DotNetImports.prepareFile registration envProgram rootDirectory scriptPath
+        runTypedProgram printResult prepared.Registration prepared.Program
 
 let runSource printResult (registration: ExtensionRegistration) (_rootDirectory: string) (source: string) (arguments: string list) =
-    let combinedSource = $"{environmentPrelude None arguments}\n{source}"
-    let loaded = ScriptHost.loadSourceWithRegistration registration combinedSource
-    if printResult then Console.WriteLine(Pretty.valueToString loaded.LastValue)
-    loaded.ExitCode
+    let prepared = DotNetImports.prepareSource registration (parseEnvironmentPrelude None arguments) source
+    runTypedProgram printResult prepared.Registration prepared.Program
 
 let tryGetLastExpressionType (typed: TypeInfer.TypedProgram) =
     typed

@@ -294,3 +294,8 @@ let ys = List.tail xs
 [item 90; item 75; item 400; xs[64] |> Option.defaultValue (-1); item 501; item 4294967296; List.length xs; List.length ys; ys[64] |> Option.defaultValue (-1)]`);
   assert.equal(formatValue(values), "[90;75;400;64;-1;-1;501;500;65]");
 });
+
+test("direct .NET imports require a capable host", () => {
+  assert.throws(() => run("import dotnet::System as Bcl\nBcl.Math.Abs 1"), /\.NET imports/);
+  assert.equal(formatValue(run("let dotnet = 1\ndotnet :: [2]")), "[1;2]");
+});

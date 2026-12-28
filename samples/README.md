@@ -21,6 +21,7 @@ Both runs should produce the same tuple. The first uses only core functions. The
 
 ## Explore by topic
 
+- **Direct .NET calls.** Run `fscript --permissions Native samples/dotnet/main.fss` to [join strings, combine paths and read process arguments](dotnet/main.fss). Only grant `Native` to trusted scripts. Expect `(true, "sales.csv", 42, 0.5, "red, blue")`.
 - **Layout and types.** Compare [compact literals](layout-styles.fss), [bounded integers](bounded-integers.fss), [generics](generics.fss) and [union types](types-showcase.fss).
 - **Patterns.** Try [map extraction](map-matching.fss), [tree traversal](tree.fss) and [mutual recursion](mutual-recursion.fss).
 - **Files.** Run [imports and exports](imports-and-exports.fss) and follow its alias to [common helpers](includes/common.fss).

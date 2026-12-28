@@ -15,6 +15,7 @@ Normative behavior for the language, runtime, and hosting. Editor/LSP specificat
 
 ## Standard library and extern model
 
+- [Direct .NET imports](./direct-dotnet-interop.md) (experimental)
 - HTTP requests: [`http.md`](./http.md)
 - Stdlib functions: [`stdlib-functions.md`](./stdlib-functions.md)
 - Host-managed types: [`host-managed-types.md`](./host-managed-types.md)

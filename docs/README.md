@@ -1,5 +1,7 @@
 # Documentation
 
+[Direct .NET interop experiment and acceptance tests](./direct-dotnet-interop-plan.md)
+
 This folder is organized into three layers:
 
 - Getting started and comparative docs (`docs/guides/`)

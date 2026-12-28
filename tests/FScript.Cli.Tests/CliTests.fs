@@ -1449,3 +1449,33 @@ let upper = String.toUpper snapshot
         let code, _, error = runCliRaw repo repo ["compile"; script; "--permissions"; "All"] None
         Assert.That(code, Is.Not.Zero)
         Assert.That(error, Does.Contain("not compilation"))
+
+    [<Test>]
+    member _.``Direct BCL calls require Native in scripts and publish standalone with AOT`` () =
+        let repo = findRepoRoot()
+        use temp = new PermissionDirectory("fscript-bcl-")
+        let root = temp.FullName
+        let script = Path.Combine(root, "bcl.fss")
+        let source = """import dotnet::System as Bcl
+let args = Bcl.Environment.GetCommandLineArgs()
+let suffix = args |> List.rev |> List.tryHead |> Option.defaultValue "missing"
+let n = Bcl.Math.Abs (List.length Env.Arguments)
+(Bcl.String.Join "-" ["hello"; suffix], n)"""
+        File.WriteAllText(script, source)
+        let denied, _, reason = runCliRaw repo root [script] None
+        Assert.That(denied, Is.Not.Zero)
+        Assert.That(reason, Does.Contain("Native"))
+        let code, text, error = runCliRaw repo root ["--permissions"; "Native"; script; "--"; "test"] None
+        Assert.That(code, Is.Zero, error)
+        Assert.That(text, Does.Contain("hello-test"))
+        let output = Path.Combine(root, "compiled")
+        let status, _, diagnostics = runCliRaw repo root ["compile"; script; "--target"; "dotnet"; "--aot"; "--output"; output] None
+        Assert.That(status, Is.Zero, diagnostics)
+        let executable = Directory.GetFiles(output) |> Array.exactlyOne
+        let start = ProcessStartInfo(executable, WorkingDirectory=root, RedirectStandardOutput=true, UseShellExecute=false)
+        start.ArgumentList.Add("standalone")
+        use proc = Process.Start(start) |> nonNull
+        let text = proc.StandardOutput.ReadToEnd()
+        proc.WaitForExit()
+        Assert.That(proc.ExitCode, Is.Zero)
+        Assert.That(text, Does.Contain("hello-standalone").And.Contain(", 1)"))

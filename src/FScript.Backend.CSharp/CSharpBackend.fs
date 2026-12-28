@@ -720,7 +720,13 @@ module CSharpBackend =
                             let receiver=if receiverCount=1 then args.[0]+(if converted="" then "" else comma) else ""
                             name+"("+receiver+converted+")"
                         else call
-                    if returnType.ContainsGenericParameters then call else fromClr returnType result call)
+                    if link.DirectImport && (returnType = typeof<string> || returnType.IsArray) then
+                        let message = quote $".NET method '{declaring.FullName}.{memberName}' returned null or an unsupported value."
+                        let checkedCall = $"({call} ?? throw new global::System.InvalidOperationException({message}))"
+                        if returnType = typeof<string[]> then
+                            $"{checkedCall}.Select(item => item ?? throw new global::System.InvalidOperationException({message})).ToArray()"
+                        else fromClr returnType result checkedCall
+                    elif returnType.ContainsGenericParameters then call else fromClr returnType result call)
         for declaration in program.Declarations do knownBindings.[declaration.Id] <- declaration.Value
         let mutable recursiveClosureEnvironment: Map<Lir.SymbolId,string> option=None
         let mutable available=Set.ofSeq globalIds

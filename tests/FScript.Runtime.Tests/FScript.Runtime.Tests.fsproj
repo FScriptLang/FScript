@@ -18,6 +18,7 @@
     <Compile Include="TaskPropertyTests.fs" />
     <Compile Include="RegistryTests.fs" />
     <Compile Include="HostPermissionsTests.fs" />
+    <Compile Include="DotNetImportTests.fs" />
     <Compile Include="HttpTestServer.fs" />
     <Compile Include="HttpTests.fs" />
     <Compile Include="Processes/ProcessTests.fs" />

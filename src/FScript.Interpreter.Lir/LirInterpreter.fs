@@ -951,3 +951,43 @@ module LirInterpreter =
 
     let execute (context: InterpreterContext) (program: Lir.Program) : Result<ExecutionResult, CompilerDiagnostic> =
         executeWithHostExternals context [] program
+
+    /// Executable IR is data, never authority to load an arbitrary CLR method.
+    /// The caller supplies the same trusted descriptors used during inference.
+    let executeWithDotNetImports context permissions (bindings: (ExternalFunction * System.Reflection.MethodInfo) list) (program: Lir.Program) =
+        let rec toScript = function
+            | VUnit -> Value.VUnit
+            | VInt n -> Value.VInt n
+            | VBool b -> Value.VBool b
+            | VFloat x -> Value.VFloat x
+            | VString s -> Value.VString s
+            | VList values -> Value.VList(List.map toScript values)
+            | _ -> invalidArg "value" "Unsupported .NET argument."
+        let rec fromScript = function
+            | Value.VUnit -> VUnit
+            | Value.VInt n -> VInt n
+            | Value.VBool b -> VBool b
+            | Value.VFloat x -> VFloat x
+            | Value.VString s -> VString s
+            | Value.VList values -> VList(List.map fromScript values)
+            | _ -> invalidArg "value" "Unsupported .NET result."
+        let supplied = bindings |> List.map (fun (fn, method) -> fn.Name, (fn, method)) |> Map.ofList
+        let externals = ResizeArray<HostExternal>()
+        let bind (declaration: Lir.Declaration) =
+            match declaration.Value.Node, supplied.TryFind declaration.Name with
+            | Lir.TargetImport(path, memberName), Some(fn, method)
+                when method.Name = memberName && ClrBindings.directMethodLink method = path ->
+                let invoke arguments =
+                    if permissions &&& HostPermissions.Native <> HostPermissions.Native then Error "Direct .NET imports require Native permission."
+                    else
+                        try
+                            let result = Eval.invokeValueWithPermissionsAndExitCode permissions Map.empty (Value.VExternal(fn, [])) (List.map toScript arguments)
+                            Ok(fromScript result.Value)
+                        with
+                        | EvalException error -> Error error.Message
+                        | :? System.ArgumentException as ex -> Error ex.Message
+                externals.Add { Name = fn.Name; Invoke = invoke }
+                { declaration with Value = { declaration.Value with Node = Lir.HostExternal(fn.Name, fn.Arity) } }
+            | _ -> declaration
+        let linked = { program with Declarations = List.map bind program.Declarations }
+        executeWithHostExternals context (List.ofSeq externals) linked

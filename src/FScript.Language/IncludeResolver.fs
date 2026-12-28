@@ -9,6 +9,11 @@ open System.Runtime.InteropServices
 #endif
 
 module IncludeResolver =
+    /// The resolver returns an external binding name for each static member use.
+    type DotNetResolver =
+        { Import: string -> Span -> unit
+          Member: string -> string -> string -> int -> Span -> string }
+
 #if FABLE_COMPILER
     let private pathComparison = StringComparison.Ordinal
     let private pathsEqual left right =
@@ -345,7 +350,7 @@ module IncludeResolver =
         | TRStructuralRecord fields ->
             TRStructuralRecord (fields |> List.map (fun (name, t) -> name, rewriteTypeRef aliases selfPrefix selfTypeNames t))
 
-    let private rewriteModuleScopedStatements (selfPrefix: string option) (aliases: Map<string, string>) (statements: Stmt list) : Stmt list =
+    let private rewriteModuleScopedStatements (namespaces: Map<string, string * DotNetResolver>) (selfPrefix: string option) (aliases: Map<string, string>) (statements: Stmt list) : Stmt list =
         let rec unwrap = function
             | SAttributed(_, statement, _) -> unwrap statement
             | statement -> statement
@@ -409,7 +414,8 @@ module IncludeResolver =
                 rewriteNameWithAliases aliases name
                 |> rewriteNameWithSelfPrefix selfPrefix topLevelValueNames boundNames
 
-        let rec rewriteExpr (boundNames: Set<string>) (expr: Expr) : Expr =
+        let rec rewriteExpr boundNames expr = rewriteApplied 0 boundNames expr
+        and rewriteApplied supplied (boundNames: Set<string>) (expr: Expr) : Expr =
             match expr with
             | EUnit _
             | ELiteral _
@@ -424,13 +430,13 @@ module IncludeResolver =
             | ETypeOf (name, span) ->
                 ETypeOf(rewriteTypeName aliases selfPrefix topLevelTypeNames name, span)
             | EParen (inner, span) ->
-                EParen(rewriteExpr boundNames inner, span)
+                EParen(rewriteApplied supplied boundNames inner, span)
             | ELambda (param, body, span) ->
                 let rewrittenParam =
                     { param with Annotation = param.Annotation |> Option.map (rewriteTypeRef aliases selfPrefix topLevelTypeNames) }
                 ELambda(rewrittenParam, rewriteExpr (Set.add param.Name boundNames) body, span)
             | EApply (fn, arg, span) ->
-                EApply(rewriteExpr boundNames fn, rewriteExpr boundNames arg, span)
+                EApply(rewriteApplied (supplied + 1) boundNames fn, rewriteExpr boundNames arg, span)
             | EIf (cond, thenExpr, elseExpr, span) ->
                 EIf(rewriteExpr boundNames cond, rewriteExpr boundNames thenExpr, rewriteExpr boundNames elseExpr, span)
             | ERaise (valueExpr, span) ->
@@ -497,6 +503,11 @@ module IncludeResolver =
                 // Resolve just the module member. Further dots may project fields
                 // whose visibility depends on the type of the imported value.
                 match target with
+                | EFieldGet(EVar(root, _), typeName, _) when namespaces.ContainsKey root && not (boundNames.Contains root) ->
+                    let ns, resolver = namespaces[root]
+                    EVar(resolver.Member ns typeName fieldName supplied span, span)
+                | EVar(root, _) when namespaces.ContainsKey root && not (boundNames.Contains root) ->
+                    raise (ParseException { Message = $"Expected a static method after '{root}.{fieldName}'."; Span = span })
                 | EVar(root, _) when aliases.ContainsKey root && not (boundNames.Contains root) ->
                     EVar(aliases[root] + "." + fieldName, span)
                 | EVar(root, _) when topLevelTypeNames.Contains root && not (boundNames.Contains root) ->
@@ -593,7 +604,7 @@ module IncludeResolver =
                 SBackendImport(qualifySelfName name, rewriteTypeRef aliases selfPrefix topLevelTypeNames signature, import, span)
             | SExpr expr ->
                 SExpr (rewriteExpr Set.empty expr)
-            | SImport _ -> failwith "Unexpected unresolved import directive"
+            | SImport _ | SDotNetImport _ -> failwith "Unexpected unresolved import directive"
         statements |> List.map rewriteStatement
 
     // Flattening loses direct import edges. Retain them only on receiver
@@ -609,7 +620,49 @@ module IncludeResolver =
                 SAttributed(attrs @ List.ofSeq edges, inner, span)
             | other -> other)
 
+    let private splitImports (dotnet: DotNetResolver option) (program: Program) =
+        let mutable seenCode = false
+        let imports = ResizeArray<string * string * Span>()
+        let localCode = ResizeArray<Stmt>()
+
+        let mutable namespaces = Map.empty
+        let mutable seenAliases = Set.empty
+        let checkAlias alias span =
+            if seenCode then
+                raise (ParseException { Message = "'import' directives must appear before code"; Span = span })
+            if not (isValidAliasName alias) then
+                raise (ParseException { Message = $"Invalid import alias '{alias}'"; Span = span })
+            if seenAliases.Contains alias then
+                raise (ParseException { Message = $"Duplicate import alias '{alias}'"; Span = span })
+            seenAliases <- seenAliases.Add alias
+        for stmt in program do
+            match stmt with
+            | SImport(alias, path, span) ->
+                checkAlias alias span
+                imports.Add(alias, path, span)
+            | SDotNetImport(alias, ns, span) ->
+                checkAlias alias span
+                match dotnet with
+                | None -> raise (ParseException { Message = "This host does not enable direct .NET imports."; Span = span })
+                | Some resolver ->
+                    resolver.Import ns span
+                    namespaces <- namespaces.Add(alias, (ns, resolver))
+            | _ ->
+                seenCode <- true
+                localCode.Add(stmt)
+        namespaces, imports, List.ofSeq localCode
+
+    /// A source-only host does not gain file access by enabling CLR imports.
+    let resolveDotNetImports resolver program =
+        let namespaces, imports, statements = splitImports (Some resolver) program
+        if imports.Count > 0 then
+            let _,_,span = imports[0]
+            raise (ParseException { Message = "File imports require a file-backed host."; Span = span })
+        if namespaces.IsEmpty then statements
+        else rewriteModuleScopedStatements namespaces None Map.empty statements
+
     let private expandProgram
+        (dotnet: DotNetResolver option)
         (sites: ResizeArray<string * Span>)
         (rootDirectoryWithSeparator: string)
         (fileSpan: string -> Span)
@@ -621,27 +674,10 @@ module IncludeResolver =
         (currentPrefix: string option)
         (program: Program)
         : Program =
-        let mutable seenCode = false
-        let imports = ResizeArray<string * string * Span>()
-        let localCode = ResizeArray<Stmt>()
-
-        for stmt in program do
-            match stmt with
-            | SImport(alias, importPath, span) ->
-                if seenCode then
-                    raise (ParseException { Message = "'import' directives must appear before code"; Span = span })
-                imports.Add(alias, importPath, span)
-            | _ ->
-                seenCode <- true
-                localCode.Add(stmt)
-
+        let namespaces, imports, localStatements = splitImports dotnet program
         let aliasMappings =
             imports
             |> Seq.fold (fun (acc: Map<string, string>) (alias, importPath, span) ->
-                if not (isValidAliasName alias) then
-                    raise (ParseException { Message = $"Invalid import alias '{alias}'"; Span = span })
-                if acc.ContainsKey(alias) then
-                    raise (ParseException { Message = $"Duplicate import alias '{alias}'"; Span = span })
                 let resolvedPath = resolveImportPath currentFile importPath rootDirectoryWithSeparator span
                 let fullPrefix = getOrCreatePrefix resolvedPath
                 acc |> Map.add alias fullPrefix) Map.empty
@@ -655,9 +691,8 @@ module IncludeResolver =
                 let childPrefix = aliasMappings[alias]
                 loadFileRef.Value stack false resolvedPath (Some childPrefix))
 
-        let localStatements = localCode |> Seq.toList
         let rewrittenLocalStatements =
-            rewriteModuleScopedStatements (if isMainFile then None else currentPrefix) aliasMappings localStatements
+            rewriteModuleScopedStatements namespaces (if isMainFile then None else currentPrefix) aliasMappings localStatements
 
         importedStatements @ rewrittenLocalStatements
 
@@ -687,9 +722,9 @@ module IncludeResolver =
                 |> List.head
             raise (ParseException { Message = "Embedded source does not support 'import'"; Span = importSpan })
         let prefix = tryGetSourceModulePrefix sourceName
-        expandProgram (ResizeArray()) dummyRoot fileSpan getOrCreatePrefix loadRef [] false sourceName prefix program
+        expandProgram None (ResizeArray()) dummyRoot fileSpan getOrCreatePrefix loadRef [] false sourceName prefix program
 
-    let parseProgramFromFile (rootDirectory: string) (entryFile: string) : Program =
+    let private parseFile dotnet (rootDirectory: string) (entryFile: string) : Program =
 #if FABLE_COMPILER
         let p = Span.posInFile entryFile 1 1
         raise (ParseException { Message = "File-backed imports are not supported in Fable builds; use resolver-backed source imports"; Span = Span.mk p p })
@@ -732,10 +767,13 @@ module IncludeResolver =
                 let source = File.ReadAllText(sandboxedPath)
                 let program = Parser.parseProgramWithSourceName (Some sandboxedPath) source
                 let loadRef = ref loadFile
-                expandProgram sites rootDirectoryWithSeparator fileSpan getOrCreatePrefix loadRef (sandboxedPath :: stack) isMainFile sandboxedPath prefix program
+                expandProgram dotnet sites rootDirectoryWithSeparator fileSpan getOrCreatePrefix loadRef (sandboxedPath :: stack) isMainFile sandboxedPath prefix program
 
         loadFile [] true entryFile None |> attachImportSites sites
 #endif
+
+    let parseProgramFromFile root entry = parseFile None root entry
+    let parseFileWithDotNet resolver root entry = parseFile (Some resolver) root entry
 
     let private parseProgramFromSourceWithIncludesCore
         (parseSource: string option -> string -> Program)
@@ -803,7 +841,7 @@ module IncludeResolver =
 #endif
                 let program = parseSource (Some sandboxedPath) source
                 let loadRef = ref loadFile
-                expandProgram sites rootDirectoryWithSeparator fileSpan getOrCreatePrefix loadRef (sandboxedPath :: stack) isMainFile sandboxedPath prefix program
+                expandProgram None sites rootDirectoryWithSeparator fileSpan getOrCreatePrefix loadRef (sandboxedPath :: stack) isMainFile sandboxedPath prefix program
 
         let program = loadFile [] true entrySandboxedPath None |> attachImportSites sites
         program, (pathPrefixes |> Seq.map (fun pair -> pair.Key,pair.Value) |> Map.ofSeq)

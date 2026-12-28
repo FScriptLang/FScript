@@ -21,7 +21,9 @@ type ClrMethodLink =
       [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)>]
       GenericArity: int
       [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)>]
-      SchedulesWorker: bool }
+      SchedulesWorker: bool
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)>]
+      DirectImport: bool }
 
 module ClrBindings =
     /// Keep only explicitly supplied dependencies referenced by the emitted PE and their
@@ -111,11 +113,29 @@ module ClrBindings =
           IsConstructor = method.IsConstructor
           Inline = false
           GenericArity = if generic then method.GetGenericArguments().Length else 0
-          SchedulesWorker = schedulesWorker }
+          SchedulesWorker = schedulesWorker
+          DirectImport = false }
 
     let private serializeMethod link = "clr:" + JsonSerializer.Serialize<ClrMethodLink>(link)
 
     let methodLink method = describeMethod false method |> serializeMethod
+
+    let directMethodLink (method: MethodInfo) =
+        serializeMethod { describeMethod false method with DirectImport = true }
+
+    /// Bind only reachable declarations. Each occurrence has its own overload.
+    let bindDotNetImports (bindings: (string * MethodInfo) list) (program: Lir.Program) =
+        if bindings.IsEmpty then program
+        else
+            let methods = Map.ofList bindings
+            let bind (declaration: Lir.Declaration) =
+                match declaration.Value.Node with
+                | Lir.HostExternal(name, _) when methods.ContainsKey name ->
+                    let method = methods[name]
+                    let node = Lir.TargetImport(directMethodLink method, method.Name)
+                    { declaration with Value = { declaration.Value with Node = node } }
+                | _ -> declaration
+            { program with Declarations = List.map bind program.Declarations }
 
     let tryMethodLink (path: string) : ClrMethodLink option =
         if path.StartsWith("clr:{", StringComparison.Ordinal) then

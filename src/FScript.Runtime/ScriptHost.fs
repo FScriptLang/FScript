@@ -150,6 +150,17 @@ module ScriptHost =
             raise (HostCommon.evalError "'import' is only supported when loading scripts from files")
         loadProgram registration program
 
+    /// Enables BCL static methods for a trusted host. Native permission is still required.
+    let loadSourceWithDotNetImports registration source =
+        let prepared = DotNetImports.prepareSource (HostInterop.permitted registration) [] source
+        loadProgram prepared.Registration prepared.Program
+
+    let loadFileWithDotNetImports registration path =
+        let fullPath = Path.GetFullPath path
+        let root = Path.GetDirectoryName fullPath |> Option.ofObj |> Option.defaultValue (Directory.GetCurrentDirectory())
+        let prepared = DotNetImports.prepareFile (HostInterop.permitted registration) [] root fullPath
+        loadProgram prepared.Registration prepared.Program
+
     let loadFileWithRegistration (registration: ExtensionRegistration) (path: string) : LoadedScript =
         let fullPath = Path.GetFullPath(path)
         let rootDirectory =
