@@ -2692,7 +2692,7 @@ module TypeInfer =
     /// Discover members on statically known receivers after extension lookup.
     /// This pass never supplies executable evidence. The returned source must be
     /// checked again with the concrete external signatures.
-    let prepareMemberCallsWithObserver registration program discover observer =
+    let prepareMemberCallsWithReceiverHints registration program discover observer receiverHint =
         let replacements = System.Collections.Generic.Dictionary<Expr, MemberReplacement>(HashIdentity.Reference)
         let arities = System.Collections.Generic.Dictionary<Expr,Expr list>(HashIdentity.Reference)
         let mapProgram = CallArguments.mapProgram
@@ -2731,8 +2731,18 @@ module TypeInfer =
             let evidence = observed |> List.map (fun entry -> Ast.spanOfExpr entry.Expr,entry.Type) |> Map.ofList
             for target,expr in deferred do
                 match evidence.TryFind(Ast.spanOfExpr target) with
-                | Some t when (select t expr).IsSome -> resolvedLater <- true
-                | _ -> ()
+                | Some t ->
+                    match expr,receiverHint t expr with
+                    | EFieldGet(_,field,span),Some annotation ->
+                        // Retry normal extension lookup with the receiver type
+                        // inferred from the enclosing call. The typed let keeps
+                        // the receiver single-evaluation and is checked again.
+                        let at = Ast.spanOfExpr target
+                        let typed = ELet("#receiver",target,EVar("#receiver",at),false,Some annotation,0,at)
+                        replacements[expr] <- MemberExpression(EFieldGet(typed,field,span))
+                        resolvedLater <- true
+                    | _ -> if (select t expr).IsSome then resolvedLater <- true
+                | None -> ()
         let flagExpression op target mask span =
             match op with
             | Combine -> EBinOp("|||",target,mask,span)
@@ -2763,6 +2773,9 @@ module TypeInfer =
                     ELet("#flags",rewrite target,ELambda(other,body,span),false,None,0,span)
                 | _ -> children expr
         program |> List.map (mapProgram rewrite), resolvedLater
+
+    let prepareMemberCallsWithObserver registration program discover observer =
+        prepareMemberCallsWithReceiverHints registration program discover observer (fun _ _ -> None)
 
     let prepareMemberCalls registration program discover =
         prepareMemberCallsWithObserver registration program (fun t e args -> discover t e args.Length) None

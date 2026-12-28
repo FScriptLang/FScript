@@ -84,11 +84,20 @@ This preserves source order and evaluates the base only once. The rewritten
 program goes through ordinary overload resolution and final type checking.
 The language layer imports no CLR reflection machinery.
 
+The runtime tracks explicit `System` imports by source file and checks the
+member access span before looking up a primitive receiver. The receiver
+becomes the first input of an ordinary import call with its canonical CLR
+type. This keeps the existing LIR representation and backend call paths.
+When callback inference reveals a primitive receiver late, a typed local
+binding preserves single evaluation and lets extension lookup run again
+before CLR lookup.
+
 During direct import preparation the optional call observer in
-`TypeInfer.prepareMemberCallsWithObserver` records argument spans, inferred input types,
+`TypeInfer.prepareMemberCallsWithReceiverHints` records argument spans, inferred input types,
 failed applications and member selections. A selection on an unresolved
-partial call can determine its arity. Runtime then repeats member discovery
-with the matching overloads. Lexical
+partial call can determine its arity. Observed arguments also narrow
+overloads and close generic methods when a subsequent member selection
+needs the result type. The runtime repeats discovery with these candidates. Lexical
 bindings track the original call and the number of applied arguments through
 aliases and pipelines. Runtime maps those observations to the occurrence's
 candidate set and removes the implicit receiver from user-facing positions.

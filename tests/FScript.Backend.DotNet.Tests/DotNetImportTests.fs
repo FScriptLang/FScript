@@ -19,6 +19,30 @@ type DotNetImportTests() =
         prepared, IrArtifact.deserialize (IrArtifact.serialize program) |> unwrap
 
     [<Test>]
+    member _.``Primitive receivers retain their representation and precedence in compiled and serialized calls`` () =
+        let prepared,program = prepare """import dotnet::System as Bcl
+import dotnet::System.Linq as Linq
+let Trim (this text: string) = "extension"
+let labels = [" a "] |> List.map (fun s -> s.Trim())
+let parts = " a,b ".Split "," (options => Bcl.StringSplitOptions.TrimEntries)
+let hex = Linq.Enumerable.Select [42;4294967296] (fun n -> n.ToString "X")
+let number = Bcl.Math.Abs (-42)
+[labels = ["extension"]; parts = ["a";"b"]; hex = ["2A";"100000000"];
+ "abc".ToUpperInvariant().Length = 3; number.ToString "X" = "2A";
+ (1.5).CompareTo 1.0 = 1; true.ToString() = "True"]"""
+        let context = { ScriptName = None; Arguments = [] }
+        let bindings = prepared.Bindings |> List.map (fun b -> b.Function, b.Method)
+        match (LirInterpreter.executeWithDotNetImports context HostPermissions.Native bindings program |> unwrap).Value with
+        | VList values -> Assert.That(values, Is.EqualTo(List.replicate 7 (VBool true)))
+        | value -> Assert.Fail(sprintf "Unexpected result %A" value)
+        let expected = "[true;true;true;true;true;true;true]"
+        Assert.That(Harness.execute program, Is.EqualTo(expected))
+        let target = (Harness.csharpAssembly [] program).GetType("Generated.Program") |> nonNull
+        let value = (target.GetMethod("Run") |> nonNull).Invoke(null,[||])
+        let formatted = (target.GetMethod("FormatResult") |> nonNull).Invoke(null,[|value|])
+        Assert.That(formatted, Is.EqualTo(expected))
+
+    [<Test>]
     member _.``A failing deferred callback aborts both LIR and compiled execution`` () =
         let prepared,program = prepare """import dotnet::System.Linq as Linq
 Linq.Enumerable.Select [1;2] (fun n -> 10 / (2 - n))"""

@@ -1,11 +1,11 @@
 # Direct .NET imports — BCL compatibility review
 
-With synchronous callbacks, **62 of 81 tasks worked on the first attempt**.
-One more worked after changing how the same member was called, bringing
-the total to **63 of 81 (77.8%)**. One remaining task had indistinguishable
-overloads and 17 hit an unsupported type, signature or receiver.
+With primitive instance members, **71 of 89 tasks worked on the first attempt**.
+Two more worked after changing how the same member was called, bringing
+the total to **73 of 89 (82.0%)**. One remaining task had indistinguishable
+overloads and 15 hit an unsupported type or signature.
 
-All 63 successes and two separately tested alternatives returned the expected
+All 73 successes and two separately tested alternatives returned the expected
 results in the AST interpreter, executable serialized LIR, generated C#,
 .NET IL and Native AOT. The largest observed gap was in resolving usable
 signatures. We saw no target-specific failures in this set.
@@ -20,8 +20,8 @@ The HTTP cases only construct or inspect objects. No requests are sent.
 | Area | Direct | After retry | Blocked | Total |
 | --- | ---: | ---: | ---: | ---: |
 | Files and paths | 5 | 0 | 2 | 7 |
-| Text | 4 | 0 | 3 | 7 |
-| Math and parsing | 5 | 1 | 1 | 7 |
+| Text | 9 | 1 | 1 | 11 |
+| Math and parsing | 9 | 1 | 1 | 11 |
 | Dates and times | 7 | 0 | 0 | 7 |
 | Collections | 20 | 0 | 1 | 21 |
 | Regular expressions | 6 | 0 | 1 | 7 |
@@ -30,7 +30,7 @@ The HTTP cases only construct or inspect objects. No requests are sent.
 | HTTP | 0 | 0 | 4 | 4 |
 | Byte conversions and hashing | 4 | 0 | 1 | 5 |
 | Process and environment | 4 | 0 | 2 | 6 |
-| **Total** | **62** | **1** | **18** | **81** |
+| **Total** | **71** | **2** | **16** | **89** |
 
 The [probe list](../benchmarks/bcl-compatibility/review.py) contains the
 exact expressions and assertions. Successful examples include reading files
@@ -50,7 +50,18 @@ On the previous 74 tasks, callbacks raised the success count from 54 to
 The seven new cases also passed directly. They cover `Where`, `Any`,
 `All`, `Count`, `Aggregate`, `OrderBy` and `Array.Exists`.
 
+On the previous 81 tasks, primitive receivers raised the success count
+from 63 to 65. `String.Trim` works directly and `String.Split` works with
+a named option. All eight new probes passed directly. They cover casing,
+length, substring extraction, prefix testing, numeric and Boolean formatting,
+and a comparison beyond the 32-bit integer range.
+
 ## Calls that needed help
+
+In `text.Split "," Bcl.StringSplitOptions.None`, the second positional
+argument is a count. The retry uses
+`text.Split "," (options => Bcl.StringSplitOptions.None)`.
+For the default behavior, `text.Split ","` is sufficient.
 
 `let abs = Bcl.Math.Abs` is ambiguous between integer and floating-point
 overloads at the binding. A typed parameter selects the integer overload.
@@ -80,7 +91,7 @@ let bytes = (Text.UTF8Encoding()).GetBytes "A" // [65]
 let count = Rx.Regex.Count "ab" "."           // 2
 ```
 
-## Why 18 tasks were blocked
+## Why 16 tasks were blocked
 
 Each row counts a task once by its main obstacle. Several tasks would still
 need additional features after that obstacle was removed. The explanations
@@ -89,7 +100,6 @@ combine observed diagnostics, local .NET 11 metadata and the
 
 | Tasks | Calls | Main obstacle |
 | ---: | --- | --- |
-| 2 | `String.Trim`, `String.Split` | FScript strings have no automatic CLR instance lookup. The script can use `String.trim` and `String.split` for these examples. |
 | 1 | `String.Format` | The tested overload needs boxing an integer as `Object`. FScript interpolation already handles this example. |
 | 1 | `Math.BigMul` returning a single integer | Signed and unsigned 32-bit overloads both project to the same FScript signature. An `int` result annotation cannot distinguish them. |
 | 2 | `Dictionary<string,int>()`, `Environment.GetEnvironmentVariables` | A generic dictionary constructor and a non-generic `IDictionary` return need different projections. Neither is supported. |
@@ -103,9 +113,9 @@ combine observed diagnostics, local .NET 11 metadata and the
 
 1. **Review the trusted assembly set.** Evaluate `HttpMethod.Get` separately
    before adding HTTP assemblies. Keep resource lifetime decisions explicit.
-2. **Assess string instance methods.** Test `String.Trim` and `String.Split`
-   alongside the existing FScript functions. Check precedence for extensions
-   and how overloads interact with the current string projection.
+2. **Assess dictionary interoperability.** Evaluate typed dictionary
+   projections separately from the non-generic `IDictionary` returned by
+   `Environment.GetEnvironmentVariables`. Check key equality and snapshot semantics.
 3. **Review resource lifetime before HTTP or stream support.** Seven blocked
    tasks involve disposable objects, including three HTTP types. Adding
    assemblies alone would leave those cases blocked. Keep asynchronous callbacks, task

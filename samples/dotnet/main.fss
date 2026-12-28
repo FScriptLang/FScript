@@ -16,9 +16,12 @@ let relativePath = IO.Path.Combine names
 let number = Json.JsonElement.Parse (json => "-42")
 let magnitude = Bcl.Math.Abs (number.GetInt32())
 let scale = Bcl.Math.Abs (0.0 - 0.5)
+// Importing System enables instance members on strings, integers, floats and booleans.
+let raw = " red,red, blue ".Trim()
+let items = raw.Split "," (options => Bcl.StringSplitOptions.TrimEntries)
 // Distinct infers string from the list. Empty needs a result annotation.
 let empty: string list = Linq.Enumerable.Empty()
-let colors = Linq.Enumerable.Distinct ["red"; "red"; "blue"]
+let colors = Linq.Enumerable.Distinct items
 // The indexed Select overload passes the element first, then its zero-based index.
 let labels = Linq.Enumerable.Select (Linq.Enumerable.Concat empty colors) (fun color i -> $"{i + 1}. {color}")
 let summary = Bcl.String.Join ", " labels

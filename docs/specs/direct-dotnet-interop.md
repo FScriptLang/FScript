@@ -33,6 +33,41 @@ argument per parameter for multiple parameters. A tuple counts as one argument.
 A method with a determined signature can be passed as a function, for example
 `paths |> List.map IO.File.ReadAllText`.
 
+## Primitive instance members
+
+With the `Native` permission, import `System` under any alias to use CLR
+instance methods and readable properties directly on primitive values.
+Each file opts in separately. Importing only a subnamespace such as
+`System.Linq` leaves primitive lookup unchanged.
+
+| FScript receiver | CLR type |
+| --- | --- |
+| `string` | `System.String` |
+| `int` | `System.Int64` |
+| `float` | `System.Double` |
+| `bool` | `System.Boolean` |
+
+```fsharp
+import dotnet::System as Bcl
+
+let text = "  Hello, World  "
+let clean = text.Trim()
+let words = clean.Split "," (options => Bcl.StringSplitOptions.TrimEntries)
+let n = 42
+let hex = n.ToString "X"
+(clean.ToUpperInvariant(), clean.Length, words, hex, true.ToString())
+```
+
+The result is `("HELLO, WORLD", 12, ["Hello";"World"], "2A", "True")`.
+Omit the named group with `clean.Split ","` to keep the space in `" World"`.
+A second positional argument selects a count, so pass `options` by name.
+
+A visible FScript extension with the same name takes precedence, including
+inside callbacks. The usual .NET overload and conversion rules apply.
+Lookup includes only members declared on the types above. Inherited
+`Object` members such as `GetType`, boxing, `Char` signatures and bounded
+integer receivers remain unsupported.
+
 ## Constructors, methods and properties
 
 Use the namespace alias and type name as a constructor. Supply each argument

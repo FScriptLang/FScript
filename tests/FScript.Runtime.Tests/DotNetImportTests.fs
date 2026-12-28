@@ -25,6 +25,70 @@ type DotNetImportTests() =
     let genericImports = prelude + "import dotnet::System.Linq as Linq\n"
 
     [<Test>]
+    member _.``A System import alone enables primitive properties and methods with canonical widths`` () =
+        let source = """import dotnet::System as Framework
+let format (n: int) = n.ToString "X"
+let big = 4294967296
+let text = "  hello ".Trim().ToUpperInvariant()
+(text, text.Length, format big, (42).ToString "X", big.CompareTo 1, (1.5).CompareTo 1.0, true.ToString())"""
+        Assert.That(run source, Is.EqualTo("""("HELLO", 5, "100000000", "2A", 1, 1, "True")"""))
+        let prepared = DotNetImports.prepareSource trusted [] source
+        let owners = prepared.Bindings |> List.map (fun b -> b.Method.DeclaringType) |> List.distinct
+        Assert.That(owners, Is.EquivalentTo([typeof<string>; typeof<int64>; typeof<double>; typeof<bool>]))
+        Assert.That(prepared.Bindings |> List.forall (fun b -> b.Function.RequiredPermissions = HostPermissions.Native), Is.True)
+
+    [<Test>]
+    member _.``Primitive lookup handles overloaded producers named options and imported interface arguments`` () =
+        let result = run (genericImports + """import dotnet::System.Globalization as Culture
+let largest = Linq.Enumerable.Max [1;2]
+let text = " a,b "
+let plain = text.Split ","
+let trimmed = text.Split "," (options => Bcl.StringSplitOptions.TrimEntries)
+let n = Bcl.Math.Abs (-42)
+let price = 3.5
+(plain, trimmed, n.ToString "X", price.ToString "F2" Culture.CultureInfo.InvariantCulture, largest.ToString "X")""")
+        Assert.That(result, Is.EqualTo("""([" a";"b "], ["a";"b"], "2A", "3.50", "2")"""))
+
+    [<Test>]
+    member _.``Primitive extensions win even when the receiver is inferred from a callback`` () =
+        let result = run (genericImports + """let Trim (this value: string) = "extension"
+let ToString (this n: int) = "integer"
+let fromList = ["abc"] |> List.map (fun s -> s.Trim())
+let fromLinq = Linq.Enumerable.Select [1;2] (fun n -> n.ToString())
+(" a ".Trim(), (42).ToString(), fromList, fromLinq, false.ToString())""")
+        Assert.That(result, Is.EqualTo("""("extension", "integer", ["extension"], ["integer";"integer"], "False")"""))
+
+    [<TestCase("\"abc\".Trim()")>]
+    [<TestCase("import dotnet::System.Text as Text\n\"abc\".Length")>]
+    [<TestCase("import dotnet::System.Linq as Linq\nLinq.Enumerable.Select [1] (fun n -> n.ToString())")>]
+    [<TestCase("import dotnet::System as Bcl\n\"abc\".ToCharArray()")>]
+    [<TestCase("import dotnet::System as Bcl\n(42).GetType()")>]
+    [<TestCase("import dotnet::System as Bcl\n\"abc\".Equals 42")>]
+    [<TestCase("import dotnet::System as Bcl\n\"a,b\".Split \",\" Bcl.StringSplitOptions.None")>]
+    member _.``Primitive CLR access respects opt in and existing projection rules`` (source: string) =
+        Assert.Throws<TypeException>(Action(fun () -> run source |> ignore)) |> ignore
+
+    [<Test>]
+    member _.``System receiver opt in does not cross file boundaries in either direction`` () =
+        let directory = Directory.CreateTempSubdirectory()
+        try
+            let child = Path.Combine(directory.FullName, "child.fss")
+            let entry = Path.Combine(directory.FullName, "entry.fss")
+            let includeChild = "import \"child.fss\" as Child\n"
+            let declaration = "let text = \" a \".Trim()"
+            let load () = ScriptHost.loadFileWithDotNetImports trusted entry
+            File.WriteAllText(child, prelude + declaration)
+            File.WriteAllText(entry, includeChild + "Child.text")
+            Assert.That(Pretty.valueToString (load()).LastValue, Is.EqualTo("\"a\""))
+            File.WriteAllText(entry, includeChild + "Child.text.Length")
+            Assert.Throws<TypeException>(Action(fun () -> load() |> ignore)) |> ignore
+            File.WriteAllText(entry, prelude + includeChild + "Child.text.Length")
+            Assert.That(Pretty.valueToString (load()).LastValue, Is.EqualTo("1"))
+            File.WriteAllText(child, declaration)
+            Assert.Throws<TypeException>(Action(fun () -> load() |> ignore)) |> ignore
+        finally directory.Delete(true)
+
+    [<Test>]
     member _.``Indexed and nested callbacks infer their argument and result types`` () =
         let result = run (genericImports + """let factor = 2
 let multiply n = n * factor

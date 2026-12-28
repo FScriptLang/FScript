@@ -135,6 +135,15 @@ module DotNetImports =
              typeof<IAsyncDisposable>.IsAssignableFrom t || typeof<Collections.IEnumerable>.IsAssignableFrom t) &&
         List.contains t.Assembly framework.Value
 
+    // Use the canonical FScript widths for receivers. Narrow numeric
+    // projections are argument conversions, never alternative receiver types.
+    let private primitiveReceivers =
+        [ TString, typeof<string>; TInt, typeof<int64>; TFloat, typeof<double>; TBool, typeof<bool> ]
+
+    let private receiverType register declaring =
+        primitiveReceivers |> List.tryPick (fun (t,native) -> if native = declaring then Some t else None)
+        |> Option.defaultWith (fun () -> TNamed(register declaring))
+
     let private project register input info (native: System.Type) =
         let optional info (t: System.Type) projections =
             if Nullable.GetUnderlyingType(t) <> null || (not t.IsValueType && Nullability.nullable input info) then
@@ -279,7 +288,7 @@ module DotNetImports =
                         | TUnit, items -> TTuple items
                         | t, items -> TTuple(t :: items)
                     let types = if args.IsEmpty && not (getter && instance) then [TUnit] else List.map _.Script args
-                    let types = if instance then TNamed(register declaring) :: types else types
+                    let types = if instance then receiverType register declaring :: types else types
                     yield { Method = method; Plan = None; Arity = types.Length; Return = returnType; Outputs = projectedOutputs
                             Rank = (List.sumBy _.CollectionCost args, List.sumBy _.Numeric args, List.sumBy _.Lift args)
                             Signature = List.foldBack (fun arg rest -> TFun(arg, rest)) types resultType } ]
@@ -333,7 +342,11 @@ module DotNetImports =
 
     let private discover register span (declaring: System.Type) instance memberName updating =
         let name = memberDisplay declaring memberName
-        let flags = BindingFlags.Public ||| (if instance then BindingFlags.Instance else BindingFlags.Static ||| BindingFlags.DeclaredOnly)
+        let flags =
+            if not instance then BindingFlags.Public ||| BindingFlags.Static ||| BindingFlags.DeclaredOnly
+            elif primitiveReceivers |> List.exists (fun (_,native) -> native = declaring) then
+                BindingFlags.Public ||| BindingFlags.Instance ||| BindingFlags.DeclaredOnly
+            else BindingFlags.Public ||| BindingFlags.Instance
         // CLR reflection on an interface omits inherited instance members.
         // Query each supported base interface once, retaining its declaring type.
         let owners =
@@ -562,6 +575,8 @@ module DotNetImports =
                         | VHostManaged host :: rest ->
                             // A setter or getter on a boxed struct must never change the original box.
                             System.Runtime.CompilerServices.RuntimeHelpers.GetObjectValue(host.Payload), rest
+                        | ((VString _ | VInt _ | VFloat _ | VBool _) as value) :: rest ->
+                            argument (nonNull method.DeclaringType) value, rest
                         | _ -> invalidOp "Expected a .NET receiver."
                 let inputs = Array.zeroCreate<obj | null> parameters.Length
                 use scope : CallbackScope | null = if callbacks.Length > 0 then new CallbackScope() else null
@@ -893,12 +908,16 @@ module DotNetImports =
                              Rejections = rejected; Arguments = Collections.Generic.Dictionary() }
             uses.Add(name, span)
             EVar(name,span), selected
+        // Namespace imports are file-local, including when a file is inlined
+        // into another module. Source-only scripts use None as their file key.
+        let systemImports = Collections.Generic.HashSet<string option>()
         let resolver: IncludeResolver.DotNetResolver =
             { Import = fun ns span ->
                 if registration.Permissions &&& HostPermissions.Native <> HostPermissions.Native then
                     fail span "Direct .NET imports require Native permission."
                 if ns <> "System" && not (ns.StartsWith("System.", StringComparison.Ordinal)) then
                     fail span $"Unsupported .NET namespace '{ns}'. Only System namespaces are available."
+                if ns = "System" then systemImports.Add span.Start.File |> ignore
               TypeName = fun ns typ span ->
                 let name = ns + "." + typ
                 match findType name with
@@ -924,12 +943,24 @@ module DotNetImports =
         let extend functions =
             { registration with Functions = functions @ registration.Functions
                                 Types = (types.Keys |> Seq.map descriptor |> List.ofSeq) @ registration.Types }
+        let primitive receiver expr =
+            match expr with
+            | EFieldGet(_,_,span) when systemImports.Contains span.Start.File ->
+                let scalar = match receiver with TIntegerLiteral _ -> TInt | t -> t
+                primitiveReceivers |> List.tryFind (fun (t,_) -> t = scalar)
+            | _ -> None
+        let receiverHint receiver expr =
+            primitive receiver expr |> Option.map (fun (t,_) -> TRName(Types.typeToString t))
         let memberCall receiver expr supplied =
-            match receiver with
-            | TNamed name | THostManaged(name,_) when types.ContainsKey name ->
-                let declaring = types[name]
+            let owner =
+                match receiver with
+                | TNamed name | THostManaged(name,_) when types.ContainsKey name -> Some types[name]
+                | _ -> primitive receiver expr |> Option.map snd
+            match owner with
+            | Some declaring ->
                 match expr with
                 | EFieldGet(target,field,span) when declaring.IsEnum ->
+                    let name = nativeName declaring
                     match FlagOperation.TryParse field with
                     | Some op when Types.isFlagsName name ->
                         let fn = TypeInfer.FlagExtension(target,name,op)
@@ -950,23 +981,45 @@ module DotNetImports =
                     Some(TypeInfer.MemberExpression(List.fold update target updates),Forall([],receiver))
                 | _ -> None
             | _ -> None
+        let specialize site =
+            specializeInputs types site.Offset site.Arguments.ContainsKey
+        let applicable site typ c =
+            let projected =
+                if c.Method.IsGenericMethodDefinition then closeGeneric types typ c
+                else Ok c
+            match projected with
+            | Error reason -> Error reason
+            | Ok candidate when candidate.Method.IsGenericMethodDefinition -> Ok(Some(candidate,candidate))
+            | Ok candidate ->
+                let bound = specialize site typ candidate
+                Ok(if matches typ bound.Signature then Some(candidate,bound) else None)
         let rec prepareMembers program =
             // A member selection on a partially applied alias identifies the
             // end of the call even when overloads have different arities.
             let mutable changed = false
             let observe root index observation =
                 match root,observation with
-                | EVar(name,_),UnresolvedMember when partial.Contains name ->
+                | EVar(name,_),UnresolvedMember when sites.ContainsKey name ->
                     let site = sites[name]
-                    let exact = site.Choices |> List.filter (fun c -> c.Arity = index)
-                    if not exact.IsEmpty && exact.Length < site.Choices.Length then
+                    // A receiver such as (Math.Abs n) needs its result type
+                    // before member discovery can lower the following call.
+                    let observed = List.init index (fun i ->
+                        match site.Arguments.TryGetValue i with
+                        | true,(_,actual) -> actual
+                        | _ -> TVar 0)
+                    let inferred = withInputs (TVar 0) observed
+                    let exact = site.Choices |> List.choose (fun c ->
+                        if c.Arity <> index then None
+                        else applicable site inferred c |> Result.defaultValue None |> Option.map fst)
+                    if not exact.IsEmpty && (exact.Length < site.Choices.Length ||
+                            List.exists2 (fun before after -> before.Method <> after.Method) site.Choices exact) then
                         sites[name] <- { site with Choices = exact }
                         changed <- true
                 | _ -> observeCall sites root index observation
             let probe = uses |> Seq.map (fun (name,_) -> probeFor name sites[name].Choices) |> List.ofSeq |> extend
-            let lowered, again = TypeInfer.prepareMemberCallsWithObserver (forInference probe) program memberCall (Some observe)
+            let lowered, again = TypeInfer.prepareMemberCallsWithReceiverHints (forInference probe) program memberCall (Some observe) receiverHint
             if again || changed then prepareMembers lowered else lowered
-        let discoverMembers = types.Count > 0
+        let discoverMembers = types.Count > 0 || systemImports.Count > 0
         let program = if discoverMembers then prepareMembers program else program
         let infer pending =
             let probe = pending |> List.map (fun (name,_,choices) -> probeFor name choices) |> extend
@@ -979,7 +1032,7 @@ module DotNetImports =
                 | [c] when not c.Method.IsGenericMethodDefinition -> arguments c.Signature |> List.indexed |> List.exists (fun (i,t) -> flexible types sites[name].Offset i t)
                 | _ -> true
             if not (List.exists needsEvidence pending) then
-                // Primitive-only programs skip discovery. Property updates only
+                // Programs without member lookup skip discovery. Property updates only
                 // become applications after discovery lowers the setters.
                 if first && not pending.IsEmpty &&
                    (not discoverMembers || pending |> List.exists (fun (_,_,cs) -> accessor cs.Head.Method "set_")) then
@@ -1007,27 +1060,17 @@ module DotNetImports =
                             TFun(actual,fill (index+1) rest)
                         | _ -> typ
                     observed |> Map.tryFind name |> Option.defaultValue (TVar 0) |> fill 0
-                let specialize name =
-                    let site = sites[name]
-                    specializeInputs types site.Offset site.Arguments.ContainsKey
                 let mutable changed = false
                 let narrowed = pending |> List.map (fun (name,span,choices) ->
                     let typ = evidence name
                     let mutable rejection = None
                     let compatible = choices |> List.choose (fun c ->
-                        let projected =
-                            if c.Method.IsGenericMethodDefinition then closeGeneric types typ c
-                            else Ok c
-                        match projected with
+                        match applicable sites[name] typ c with
                         | Error reason -> rejection <- Some reason; None
-                        | Ok candidate when candidate.Method.IsGenericMethodDefinition ->
-                            Some(candidate,arguments candidate.Signature)
-                        | Ok candidate ->
-                            let bound = specialize name typ candidate
-                            if matches typ bound.Signature then
-                                if c.Method.IsGenericMethodDefinition then changed <- true
-                                Some(candidate,arguments bound.Signature)
-                            else None)
+                        | Ok None -> None
+                        | Ok(Some(candidate,bound)) ->
+                            if c.Method.IsGenericMethodDefinition && not candidate.Method.IsGenericMethodDefinition then changed <- true
+                            Some(candidate,arguments bound.Signature))
                     let remaining = compatible |> List.choose (fun (c,inputs) ->
                         let dominated = compatible |> List.exists (fun (other,otherInputs) ->
                             inputs = otherInputs && moreSpecific types (arguments other.Signature) (arguments c.Signature))
@@ -1067,7 +1110,7 @@ module DotNetImports =
                             diagnose sites[name] span cs (GenericInference "Cannot infer all type arguments. Add a concrete argument or result type annotation.")
                     match narrowed |> List.tryFind (fun (_,_,xs) -> xs.Length > 1) with
                     | Some(name,span,choices) -> diagnose sites[name] span choices Ambiguous
-                    | None -> narrowed |> List.map (fun (name,span,cs) -> name,span,specialize name (evidence name) cs.Head)
+                    | None -> narrowed |> List.map (fun (name,span,cs) -> name,span,specialize sites[name] (evidence name) cs.Head)
         let bindings = ResizeArray<Binding>()
         let wrappers = Collections.Generic.Dictionary<string,Expr>()
         let zero span (t: System.Type) =

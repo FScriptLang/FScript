@@ -1478,6 +1478,8 @@ import dotnet::System.Text.RegularExpressions as Rx
 let factor = 2
 let doubled = Linq.Enumerable.Select [1;2] (fun n -> n * factor)
 let replaced = Rx.Regex.Replace "ab" "." (fun m -> $"[{m.Value}]")
+let partsFromText = " a,b ".Split "," (options => Bcl.StringSplitOptions.TrimEntries)
+let primitives = (partsFromText, (42).ToString "X", (1.5).CompareTo 1.0, true.ToString())
 let callbacks = (doubled, replaced)
 let dateFromText = Bcl.DateTime.ParseExact "20261225" (provider => Culture.CultureInfo.InvariantCulture, format => "yyyyMMdd")
 let bytes = Text.Encoding.UTF8.GetBytes "A"
@@ -1489,7 +1491,7 @@ let computed = scale (factor => 2, x => answer.GetInt32())
 let (parsed, number) = Bcl.Int32.TryParse (s => "42")
 let (valid, address) = Net.IPAddress.TryParse "bad"
 let parts = (Bcl.DateOnly 2026 12 25).Deconstruct()
-let outputs = (parsed, number, valid, address, parts, computed, scale 2 (factor => 3), dateFromText.Year, bytes, List.length generic, callbacks)
+let outputs = (parsed, number, valid, address, parts, computed, scale 2 (factor => 3), dateFromText.Year, bytes, List.length generic, callbacks, primitives)
 let (accepted, url) = Bcl.Uri.TryCreate "https://example.com" Bcl.UriKind.Absolute
 let options = Bcl.StringSplitOptions.TrimEntries ||| Bcl.StringSplitOptions.RemoveEmptyEntries
 let enums = (accepted, (options &&& ~Bcl.StringSplitOptions.RemoveEmptyEntries).has Bcl.StringSplitOptions.TrimEntries, (Bcl.DateTime 2026 12 25).DayOfWeek)
@@ -1523,6 +1525,7 @@ let n = Bcl.Math.Abs (List.length Env.Arguments)
         proc.WaitForExit()
         Assert.That(proc.ExitCode, Is.Zero)
         Assert.That(text, Does.Contain("https://example.com:8080/native").And.Contain("8080, 1, 9, 26"))
-        Assert.That(text, Does.Contain("(true, 42, false, None, (2026, 12, 25), 42, 6, 2026, [65], 2, ([2;4], \"[a][b]\"))"))
+        Assert.That(text, Does.Contain("(true, 42, false, None, (2026, 12, 25), 42, 6, 2026, [65], 2, ([2;4], \"[a][b]\"),"))
+        Assert.That(text, Does.Contain("([\"a\";\"b\"], \"2A\", 1, \"True\")"))
         Assert.That(text, Does.Contain("(true, true, Friday)"))
         Assert.That(text, Does.Contain("hello-standalone").And.Contain("AQIDBA==").And.Contain("Some 7, 4, 1)"))
