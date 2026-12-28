@@ -107,3 +107,27 @@ type NestedCollections =
 
     static member Invalid(rows: int[,]) = rows
     static member Recursive() = RecursiveRows()
+
+type IReadSlot<'T> =
+    abstract Item: int -> 'T with get
+    abstract Value: 'T
+
+type Slot<'T>(value: 'T) =
+    member val Value = value with get,set
+    member this.Item
+        with get (index: int) = if index = 0 then this.Value else raise (System.IndexOutOfRangeException())
+    member this.Item
+        with get (name: string) = if name = "first" then this.Value else raise (System.ArgumentException())
+    member _.Echo<'U>(other: 'U) = other
+    interface IReadSlot<'T> with
+        member this.Value = this.Value
+        member this.Item with get (index: int) = this[index]
+
+type Slots =
+    static member Make<'T>(value: 'T) = Slot<'T>(value)
+    static member Read(slot: IReadSlot<int64>) = slot[0]
+    static member View<'T>(slot: IReadSlot<'T>) = slot
+    static member StringSlot(value: string) = Slot<string>(value)
+
+type ReferenceOnly<'T when 'T : not struct>(value: 'T) =
+    member _.Value = value

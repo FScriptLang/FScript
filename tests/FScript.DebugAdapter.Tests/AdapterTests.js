@@ -362,3 +362,25 @@ List.length tables`);
   await client.request('continue',{threadId});
   await client.wait(m=>m.event==='terminated');
 });
+
+test('generic CLR inspection leaves getters and indexers unevaluated', async t => {
+  const {client,program} = await clrFixture(t,`import dotnet::System as Bcl
+import dotnet::System.Text.Json as J
+let cell = Bcl.Lazy<int> 42
+let root = (J.JsonDocument.Parse "[7]").RootElement
+let number = root[0].GetInt32()
+number`);
+  await client.request('setBreakpoints',{source:{path:program},breakpoints:[{line:6}]});
+  await client.request('configurationDone');
+  const {threadId} = (await client.wait(m=>m.event==='stopped')).body;
+  const frameId = (await client.request('stackTrace',{threadId})).body.stackFrames[0].id;
+  const evaluate = expression => client.request('evaluate',{frameId,expression});
+  const cell = (await evaluate('cell')).body;
+  assert.equal(cell.type,'System.Lazy<int>');
+  const props = (await client.request('variables',{variablesReference:cell.variablesReference})).body.variables;
+  assert.equal(props.find(p=>p.name==='Value').value,'<getter not evaluated>');
+  assert.equal((await evaluate('root[0]')).success,false);
+  assert.equal((await evaluate('number')).body.result,'7');
+  await client.request('continue',{threadId});
+  await client.wait(m=>m.event==='terminated');
+});

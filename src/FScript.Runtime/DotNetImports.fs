@@ -30,7 +30,9 @@ module DotNetImports =
           Outputs: (int * FScript.Language.Type) list
           Rank: int * int * int
           Arity: int
-          Plan: (Candidate * Input list) option }
+          Plan: (Candidate * Input list) option
+          // Constructed nominal types involving a method parameter (IComparer<T>).
+          Shapes: Map<int,System.Type> }
 
     let private fail span message = raise (TypeException { Span = span; Message = message })
 
@@ -118,12 +120,26 @@ module DotNetImports =
         t.IsEnum && t.IsVisible && not t.ContainsGenericParameters && available t.Assembly &&
         List.contains (Enum.GetUnderlyingType t) [typeof<byte>;typeof<sbyte>;typeof<int16>;typeof<uint16>;typeof<int>;typeof<uint32>;typeof<int64>;typeof<uint64>]
 
+    // Keep closed types distinct without embedding assembly versions in
+    // script signatures. The actual CLR identity stays in NativeTypes.
+    let rec private displayType (t: System.Type) =
+        if t.IsArray then displayType (t.GetElementType() |> nonNull) + "[]"
+        elif t.IsGenericType then
+            let name = t.GetGenericTypeDefinition().FullName |> nonNull
+            let args = t.GetGenericArguments() |> Array.map displayType |> String.concat ", "
+            name.Substring(0,name.IndexOf('`')) + "<" + args + ">"
+        elif t = typeof<int64> then "int"
+        elif t = typeof<double> then "float"
+        elif t = typeof<string> then "string"
+        elif t = typeof<bool> then "bool"
+        else nonNull t.FullName
+
     let private nativeName (t: System.Type) =
         let prefix =
             if not t.IsEnum then Types.dotNetPrefix
             elif t.IsDefined(typeof<FlagsAttribute>,false) then Types.flagsPrefix
             else Types.enumPrefix
-        prefix + t.FullName
+        prefix + displayType t
 
     // A snapshot of a flag array should share one immutable name table.
     let private flagNames = Collections.Concurrent.ConcurrentDictionary<System.Type,(int64 * string) list>()
@@ -160,14 +176,18 @@ module DotNetImports =
 
     // Keep delegates, generic containers and alternative numeric
     // representations out of the object fallback.
-    let private objectType available (t: System.Type) =
-        t.IsVisible && not (t.IsNested || (t.IsAbstract && t.IsSealed) || t.IsGenericType || t.IsPrimitive ||
+    let private objectSurface available (t: System.Type) =
+        t.IsVisible && not (t.IsNested || (t.IsAbstract && t.IsSealed) || t.IsPrimitive ||
             t.IsEnum || t.IsByRefLike || t.HasElementType || t.IsPointer) &&
+        not (t.IsGenericType && (t.IsValueType || t.GetGenericTypeDefinition() = typedefof<Collections.Generic.IAsyncEnumerable<_>>)) &&
         t <> typeof<ValueType> && t <> typeof<Enum> &&
         t <> typeof<Threading.Tasks.ValueTask> && t <> typeof<obj> && t <> typeof<string> && t <> typeof<Void> && t <> typeof<decimal> &&
         not (List.contains t.FullName ["System.Int128"; "System.UInt128"; "System.Half"; "System.Numerics.BFloat16"]) &&
         not (typeof<Delegate>.IsAssignableFrom t || unsupportedLifetime t || typeof<Collections.IEnumerable>.IsAssignableFrom t) &&
         available t.Assembly
+
+    let private objectType available (t: System.Type) =
+        not t.ContainsGenericParameters && objectSurface available t
 
     // Use the canonical FScript widths for receivers. Narrow numeric
     // projections are argument conversions, never alternative receiver types.
@@ -178,13 +198,15 @@ module DotNetImports =
         primitiveReceivers |> List.tryPick (fun (t,native) -> if native = declaring then Some t else None)
         |> Option.defaultWith (fun () -> TNamed(register declaring))
 
+    let private optional input info (t: System.Type) projections =
+        if Nullable.GetUnderlyingType(t) <> null || (not t.IsValueType && Nullability.nullable input info) then
+            [ for p in projections do
+                if input then yield { p with Lift = p.Lift + 1 }
+                yield { p with Script = TOption p.Script } ]
+        else projections
+
     let private project available register input info (native: System.Type) =
-        let optional info (t: System.Type) projections =
-            if Nullable.GetUnderlyingType(t) <> null || (not t.IsValueType && Nullability.nullable input info) then
-                [ for p in projections do
-                    if input then yield { p with Lift = p.Lift + 1 }
-                    yield { p with Script = TOption p.Script } ]
-            else projections
+        let optional = optional input
         let scalar info (t: System.Type) =
             let core = Nullable.GetUnderlyingType(t) |> Option.ofObj |> Option.defaultValue t
             let projections =
@@ -318,6 +340,38 @@ module DotNetImports =
                 else None)
             |> Set.ofArray
 
+    let private nullableSlot (p: ParameterInfo) =
+        let annotation name (attrs: seq<CustomAttributeData>) =
+            attrs |> Seq.tryPick (fun a ->
+                if a.AttributeType.FullName = "System.Runtime.CompilerServices." + name then
+                    match a.ConstructorArguments[0].Value with
+                    | :? byte as flag -> Some(flag = 2uy)
+                    | _ -> None
+                else None)
+        annotation "NullableAttribute" p.CustomAttributes
+        |> Option.orElseWith (fun () -> annotation "NullableContextAttribute" p.Member.CustomAttributes)
+        |> Option.orElseWith (fun () -> annotation "NullableContextAttribute" (nonNull p.Member.DeclaringType).CustomAttributes)
+        |> Option.defaultValue false
+
+    // NullabilityInfoContext describes an unconstrained T as nullable even
+    // after substitution. Distinguish a plain T from T? at its declaration.
+    let private readClosedSlot read (p: ParameterInfo) =
+        let owner = p.Member.DeclaringType |> nonNull
+        let info = read p
+        if not owner.IsConstructedGenericType || p.ParameterType.IsValueType ||
+           not (Nullability.nullable (p.Position >= 0) info) || nullableSlot p ||
+           (p.CustomAttributes |> Seq.exists (fun a -> a.AttributeType.FullName = "System.Diagnostics.CodeAnalysis.MaybeNullAttribute")) then info
+        else
+            let flags = BindingFlags.Public ||| BindingFlags.Static ||| BindingFlags.Instance ||| BindingFlags.DeclaredOnly
+            let original =
+                owner.GetGenericTypeDefinition().GetMembers(flags)
+                |> Array.tryPick (function
+                    | :? MethodBase as m when m.MetadataToken = p.Member.MetadataToken ->
+                        if p.Position >= 0 then Some(m.GetParameters().[p.Position].ParameterType)
+                        else Some((m :?> MethodInfo).ReturnType)
+                    | _ -> None)
+            if original |> Option.exists (fun t -> t.IsGenericParameter && isNull t.DeclaringMethod) then None else info
+
     let private candidate available register read (rejections: ResizeArray<Rejection>) (declaring: System.Type) (method: MethodBase) =
         let setter = accessor method "set_"
         let getter = accessor method "get_"
@@ -348,6 +402,18 @@ module DotNetImports =
             let outputs, parameters =
                 method.GetParameters() |> Array.toList |> List.partition (fun p ->
                     p.ParameterType.IsByRef && p.IsOut && not p.IsIn && not method.IsConstructor)
+            let mutable shapes = Map.empty
+            let projectSlot input info (t: System.Type) =
+                let normal =
+                    if input then project available register true info t
+                    else projectReturn available register info t
+                if normal.IsEmpty && method.IsGenericMethodDefinition && t.IsConstructedGenericType &&
+                   t.ContainsGenericParameters && objectSurface available t &&
+                   (t.GenericTypeArguments |> Array.forall (fun a -> a.IsGenericParameter || not a.ContainsGenericParameters)) then
+                    let id = method.GetGenericArguments().Length + shapes.Count + 1
+                    shapes <- Map.add id t shapes
+                    optional input info t [plain (TVar id)]
+                else normal
             let projectedOutputs =
                 outputs |> List.choose (fun p ->
                     match project available register false (read p) (p.ParameterType.GetElementType() |> nonNull) with
@@ -356,7 +422,7 @@ module DotNetImports =
             let inputs = parameters |> List.map (fun p ->
                 if isDelegate p.ParameterType && synchronous declaring method.Name then
                     callbackProjection available register read p
-                else project available register true (read p) p.ParameterType)
+                else projectSlot true (read p) p.ParameterType)
             let result, attributes =
                 match method with
                 | :? MethodInfo as m when not setter ->
@@ -366,7 +432,7 @@ module DotNetImports =
                         // IDictionary signature. Never infer object projections.
                         elif declaring = typeof<Environment> && m.Name = "GetEnvironmentVariables" && m.ReturnType = typeof<Collections.IDictionary> then
                             [plain (TMap(TString,TString))]
-                        else projectReturn available register (read m.ReturnParameter) m.ReturnType
+                        else projectSlot false (read m.ReturnParameter) m.ReturnType
                     output, m.ReturnParameter.CustomAttributes
                 | _ when method.IsConstructor && dictionaryShape false declaring ->
                     project available register false None declaring, Seq.empty
@@ -386,12 +452,12 @@ module DotNetImports =
                 [ for args in combinations do
                     let guaranteed =
                         List.exists2 (fun (p: ParameterInfo) a ->
-                            conditions.Contains(p.Name |> nonNull) && (match a.Script with TOption _ -> false | _ -> true)) parameters args
+                            (Option.ofObj p.Name |> Option.exists conditions.Contains) && (match a.Script with TOption _ -> false | _ -> true)) parameters args
                     let returnType = match output.Script with TOption t when guaranteed -> t | t -> t
                     let resultType = combinedResult returnType projectedOutputs
                     let types = if args.IsEmpty && not (getter && instance) then [TUnit] else List.map _.Script args
                     let types = if instance then receiverType register declaring :: types else types
-                    yield { Method = method; Plan = None; Arity = types.Length; Return = returnType; Outputs = projectedOutputs
+                    yield { Method = method; Shapes = shapes; Plan = None; Arity = types.Length; Return = returnType; Outputs = projectedOutputs
                             Rank = (List.sumBy _.CollectionCost args, List.sumBy _.Numeric args, List.sumBy _.Lift args)
                             Signature = List.foldBack (fun arg rest -> TFun(arg, rest)) types resultType } ]
             | _ ->
@@ -430,9 +496,13 @@ module DotNetImports =
         | Some _ -> report span name (UnsupportedType "Open generic types are unsupported.") [] []
         | None -> report span name UnknownType [] []
 
+    let private indexer = "#index"
+
     let private memberDisplay (declaring: System.Type) memberName =
-        if memberName = ".ctor" then declaring.FullName + " constructor"
-        else declaring.FullName + "." + memberName
+        let label = if declaring.IsGenericType then displayType declaring else nonNull declaring.FullName
+        if memberName = ".ctor" then label + " constructor"
+        elif memberName = indexer then label + "[]"
+        else label + "." + memberName
 
     let private discover available register span (declaring: System.Type) instance memberName updating =
         let name = memberDisplay declaring memberName
@@ -451,6 +521,16 @@ module DotNetImports =
             if instance && memberName = Ast.disposeMember then
                 // Bind the contract even for explicit interface implementations.
                 [| (typeof<IDisposable>.GetMethod("Dispose") |> nonNull) :> MethodBase |]
+            elif memberName = indexer then
+                // Only the default indexed property can use C# bracket access.
+                // Inspect metadata without executing any attributes or getters.
+                owners |> Array.collect (fun owner ->
+                    owner.GetDefaultMembers()
+                    |> Array.choose (function
+                        | :? PropertyInfo as p when p.GetIndexParameters().Length = 1 ->
+                            p.GetGetMethod() |> Option.ofObj |> Option.filter (fun m -> not m.IsStatic)
+                            |> Option.map (fun m -> m :> MethodBase)
+                        | _ -> None))
             elif memberName = ".ctor" then
                 if declaring.IsAbstract || not (objectType available declaring || dictionaryShape true declaring) then report span name (UnsupportedType (unsupported available declaring)) [] []
                 let constructors = declaring.GetConstructors() |> Array.map (fun c -> c :> MethodBase)
@@ -485,9 +565,12 @@ module DotNetImports =
                         (nonNull m.DeclaringType).IsAssignableFrom(other.DeclaringType) &&
                         Array.map (fun (p: ParameterInfo) -> p.ParameterType) (m.GetParameters()) = Array.map (fun (p: ParameterInfo) -> p.ParameterType) (other.GetParameters())) |> not)
         if methods.Length = 0 then
-            let kind = if instance then "instance method or property" else "static method or property"
+            let kind =
+                if memberName = indexer then "readable single-argument indexer"
+                elif instance then "instance method or property"
+                else "static method or property"
             report span name (MissingMember ("public " + kind)) [] []
-        let read = Nullability.reader ()
+        let read = readClosedSlot (Nullability.reader ())
         let rejected = ResizeArray<Rejection>()
         let choices =
             methods |> Array.toList |> List.collect (candidate available register read rejected declaring)
@@ -535,7 +618,7 @@ module DotNetImports =
         let named = List.exists (CallArguments.label >> Option.isSome) args
         if not named && not (ps |> List.exists _.IsOptional) then Ok c
         else
-            let parameters = ps |> List.map (fun p -> nonNull p.Name,p.IsOptional)
+            let parameters = ps |> List.map (fun p -> defaultArg (Option.ofObj p.Name) $"arg{p.Position+1}",p.IsOptional)
             let required = parameters |> List.indexed |> List.choose (fun (i,(_,opt)) -> if opt then None else Some i)
             let positions =
                 if named then CallArguments.positions parameters args
@@ -777,17 +860,7 @@ module DotNetImports =
     let private nullableGenericResult (method: MethodBase) =
         match method with
         | :? MethodInfo as m when m.IsGenericMethodDefinition && m.ReturnType.IsGenericParameter ->
-            let annotation name (attrs: seq<CustomAttributeData>) =
-                attrs |> Seq.tryPick (fun a ->
-                    if a.AttributeType.FullName = "System.Runtime.CompilerServices." + name then
-                        match a.ConstructorArguments[0].Value with
-                        | :? byte as flag -> Some(flag = 2uy)
-                        | _ -> None
-                    else None)
-            annotation "NullableAttribute" m.ReturnParameter.CustomAttributes
-            |> Option.orElseWith (fun () -> annotation "NullableContextAttribute" m.CustomAttributes)
-            |> Option.orElseWith (fun () -> annotation "NullableContextAttribute" (nonNull m.DeclaringType).CustomAttributes)
-            |> Option.defaultValue false
+            nullableSlot m.ReturnParameter
         | _ -> false
 
     // Give each occurrence an independent provisional type. Preserve the parts
@@ -796,7 +869,7 @@ module DotNetImports =
     let private provisional flexible name (choices: Candidate list) =
         // Template variables use the method's one-based generic positions.
         let mutable id = choices |> List.map (fun c ->
-            if c.Method.IsGenericMethodDefinition then c.Method.GetGenericArguments().Length else 0) |> List.max
+            if c.Method.IsGenericMethodDefinition then c.Method.GetGenericArguments().Length + c.Shapes.Count else 0) |> List.max
         let rec common types =
             match List.distinct types with
             | [t] -> t
@@ -861,7 +934,33 @@ module DotNetImports =
             if t.IsValueType then typedefof<Nullable<_>>.MakeGenericType(t) else t)
         | _ -> None
 
-    let private closeGeneric (types: Collections.Generic.Dictionary<string,System.Type>) inferred (choice: Candidate) =
+    let private closeType (types: Collections.Generic.Dictionary<string,System.Type>) (lookup: Span -> string -> System.Type option) ns typ arguments span =
+        let name = ns + "." + typ
+        let rec annotation = function
+            | TRName "string" -> TString
+            | TRName "bool" -> TBool
+            | TRName "int" -> TInt
+            | TRName "float" -> TFloat
+            | TRName n when types.ContainsKey n -> TNamed n
+            | TRPostfix(t,"list") -> TList(annotation t)
+            | TRPostfix(t,"map") -> TMap(TString,annotation t)
+            | TRMap(k,v) -> TMap(annotation k,annotation v)
+            | _ -> fail span "Expected a supported scalar, list, map or imported CLR type argument."
+        let args = arguments |> List.map annotation
+        let definition =
+            lookup span (name + "`" + string args.Length)
+            |> Option.filter _.IsGenericTypeDefinition
+            |> Option.defaultWith (fun () -> fail span $"No public generic type '{name}' with {args.Length} type argument(s).")
+        if definition = dictionary then
+            match args with
+            | (TString | TInt | TBool)::_ -> ()
+            | _ -> fail span "Dictionary keys must be string, int or bool."
+        let native = args |> List.map (fun arg ->
+            nativeArgument types arg |> Option.defaultWith (fun () -> fail span "Unsupported CLR type argument or map key."))
+        try definition.MakeGenericType(Array.ofList native)
+        with :? ArgumentException -> fail span $"Type arguments do not satisfy the CLR constraints for '{name}'."
+
+    let private closeGeneric available register (types: Collections.Generic.Dictionary<string,System.Type>) inferred (choice: Candidate) =
         let definition = choice.Method :?> MethodInfo
         let parameters = definition.GetGenericArguments()
         let mutable substitutions = Map.empty
@@ -871,6 +970,25 @@ module DotNetImports =
         let rec collect template actual =
             match template,actual with
             | _, (TVar _ | TNumeric _ | TBitwise _) -> ()
+            | TVar i, t when choice.Shapes.ContainsKey i ->
+                // Infer from a matching closed interface when it is the only
+                // source of evidence. Validate assignability after closing.
+                let template = choice.Shapes[i]
+                match nativeArgument types t with
+                | Some actual ->
+                    let matches =
+                        Array.append [|actual|] (actual.GetInterfaces())
+                        |> Array.filter (fun t -> t.IsGenericType && t.GetGenericTypeDefinition() = template.GetGenericTypeDefinition())
+                    match matches with
+                    | [|matched|] ->
+                        Array.iter2 (fun (formal:System.Type) actual ->
+                            if formal.IsGenericParameter then
+                                match project available register false None actual with
+                                | [p] when nativeArgument types p.Script = Some actual ->
+                                    collect (TVar(formal.GenericParameterPosition+1)) p.Script
+                                | _ -> ()) template.GenericTypeArguments matched.GenericTypeArguments
+                    | _ -> ()
+                | None -> ()
             | TVar i, t ->
                 let t = match t with TIntegerLiteral _ -> TInt | _ -> t
                 match Map.tryFind i substitutions with
@@ -900,6 +1018,11 @@ module DotNetImports =
             else
                 try
                     let method = definition.MakeGenericMethod(nativeArgs)
+                    for KeyValue(id,shape) in choice.Shapes do
+                        let args = shape.GenericTypeArguments |> Array.map (fun t ->
+                            if t.IsGenericParameter then nativeArgs[t.GenericParameterPosition] else t)
+                        let closed = shape.GetGenericTypeDefinition().MakeGenericType(args)
+                        substitutions <- Map.add id (TNamed(register closed)) substitutions
                     let substitute = Types.substitute substitutions
                     let optional t = match t with TOption _ -> t | _ -> TOption t
                     let returned = substitute choice.Return
@@ -969,6 +1092,7 @@ module DotNetImports =
 
     type private Site =
         { Display: string
+          Location: Span
           Offset: int
           Choices: Candidate list
           Rejections: Rejection list
@@ -1018,7 +1142,7 @@ module DotNetImports =
                     let missing = remaining |> List.map (fun c ->
                         inputParameters c |> List.filter (fun p -> not p.IsOptional)
                         |> List.skip (max 0 (index-site.Offset))
-                        |> List.map (fun p -> { Name = nonNull p.Name; ClrType = string p.ParameterType; Optional = p.IsOptional }))
+                        |> List.map (fun p -> { Name = defaultArg (Option.ofObj p.Name) $"arg{p.Position+1}"; ClrType = string p.ParameterType; Optional = p.IsOptional }))
                     diagnose site span remaining (IncompleteApplication (List.distinct missing))
             | _ -> ()
         | _ -> ()
@@ -1058,7 +1182,7 @@ module DotNetImports =
                     let found = discover available (register span) span declaring instance memberName updating
                     cache.Add(key, found)
                     found
-            let name = $"#dotnet{uses.Count}.{declaring.FullName}.{memberName}"
+            let name = $"#dotnet{uses.Count}.{displayType declaring}.{memberName}"
             let offset = if instance then 1 else 0
             let supplied = List.length args
             let attempts = choices |> List.map (adapt span offset args)
@@ -1084,7 +1208,7 @@ module DotNetImports =
                             arguments c.Signature |> List.tryItem (i+offset)
                             |> Option.exists (fun t -> (arguments t).Length = count))
                         if matching.IsEmpty then remaining else matching) selected
-            sites[name] <- { Display = memberDisplay declaring memberName; Offset = offset; Choices = selected
+            sites[name] <- { Display = memberDisplay declaring memberName; Location = span; Offset = offset; Choices = selected
                              Rejections = rejected; Arguments = Collections.Generic.Dictionary() }
             uses.Add(name, span)
             EVar(name,span), selected
@@ -1101,6 +1225,10 @@ module DotNetImports =
                     let t = lookup span name |> Option.filter (fun t -> not t.ContainsGenericParameters)
                     typeCache.Add(name,t)
                     t
+            let closeType = closeType types lookup
+            let memberExpression declaring memberName supplied span =
+                let fn, choices = add declaring false memberName false supplied span
+                if accessor choices.Head.Method "get_" then EApply(fn,EUnit span,span) else fn
             { Import = fun ns span ->
                 if registration.Permissions &&& HostPermissions.Native <> HostPermissions.Native then
                     fail span "Direct .NET imports require Native permission."
@@ -1125,31 +1253,19 @@ module DotNetImports =
                         Some(LEnum(enumValue t (f.GetRawConstantValue() |> nonNull)))
                     | _ -> fail span $"Unknown enum constant '{typ}.{field}'."
                 | _ -> None
-              GenericConstructor = fun ns typ arguments supplied span ->
-                let name = ns + "." + typ
-                let rec annotation = function
-                    | TRName "string" -> TString
-                    | TRName "bool" -> TBool
-                    | TRName "int" -> TInt
-                    | TRName "float" -> TFloat
-                    | TRName n when types.ContainsKey n -> TNamed n
-                    | TRPostfix(t,"list") -> TList(annotation t)
-                    | TRPostfix(t,"map") -> TMap(TString,annotation t)
-                    | TRMap(k,v) -> TMap(annotation k,annotation v)
-                    | _ -> fail span "Unsupported Dictionary type argument."
-                match name,arguments with
-                | "System.Collections.Generic.Dictionary",[key;value] when not library ->
-                    let declaring =
-                        nativeArgument types (TMap(annotation key,annotation value))
-                        |> Option.defaultWith (fun () -> fail span "Dictionary keys must be string, int or bool.")
-                    add declaring false ".ctor" false supplied span |> fst
-                | "System.Collections.Generic.Dictionary",_ when not library -> fail span "Dictionary requires a key type and a value type."
-                | _ -> report span name (UnsupportedType "Only Dictionary supports explicit generic construction.") [] []
+              GenericType = fun ns typ arguments span ->
+                let t = closeType ns typ arguments span
+                if not (objectType available t) then report span (displayType t) (UnsupportedType (unsupported available t)) [] []
+                register span t
+              GenericMember = fun ns typ arguments memberName supplied span ->
+                let t = closeType ns typ arguments span
+                if not (objectType available t || (memberName = ".ctor" && dictionaryShape true t)) then
+                    report span (displayType t) (UnsupportedType (unsupported available t)) [] []
+                memberExpression t memberName supplied span
               Member = fun ns typ memberName supplied span ->
                 let typeName = ns + "." + typ
                 let declaring = findType span typeName |> Option.defaultWith (fun () -> unknownType (lookup span) span typeName)
-                let fn, choices = add declaring false memberName false supplied span
-                if accessor choices.Head.Method "get_" then EApply(fn,EUnit span,span) else fn }
+                memberExpression declaring memberName supplied span }
         let program = CallArguments.lower (prelude @ parse (resolver false,Some(resolver true)))
         let probeFor name choices = provisional (flexible types sites[name].Offset) name choices
         let extend functions =
@@ -1192,6 +1308,14 @@ module DotNetImports =
                     match signature with
                     | TFun(_,result) -> Some(TypeInfer.MemberExpression(EApply(fn,target,span)),Forall(vars,result))
                     | _ -> fail span "Missing .NET receiver."
+                | EIndexGet(target,key,span) ->
+                    let fn, choices = add declaring true indexer false [key] span
+                    let (Forall(vars,signature)) = (provisional (flexible types 1) "" choices).Scheme
+                    match signature with
+                    | TFun(_,TFun(_,result)) ->
+                        let call = EApply(EApply(fn,target,span),key,span)
+                        Some(TypeInfer.MemberExpression call,Forall(vars,result))
+                    | _ -> fail span "Invalid .NET indexer."
                 | ERecordUpdate(target,updates,span) ->
                     let update current (field,value) =
                         let fn,_ = add declaring true field true [value] (Ast.spanOfExpr value)
@@ -1203,7 +1327,7 @@ module DotNetImports =
             specializeInputs types site.Offset site.Arguments.ContainsKey
         let applicable site typ c =
             let projected =
-                if c.Method.IsGenericMethodDefinition then closeGeneric types typ c
+                if c.Method.IsGenericMethodDefinition then closeGeneric available (register site.Location) types typ c
                 else Ok c
             match projected with
             | Error reason -> Error reason
@@ -1237,7 +1361,9 @@ module DotNetImports =
             let probe = uses |> Seq.map (fun (name,_) -> probeFor name sites[name].Choices) |> List.ofSeq |> extend
             let lowered, again = TypeInfer.prepareMemberCallsWithReceiverHints (forInference probe) program memberCall (Some observe) receiverHint
             if again || changed then prepareMembers lowered else lowered
-        let discoverMembers = types.Count > 0 || systemImports.Count > 0
+        let discoverMembers =
+            types.Count > 0 || systemImports.Count > 0 ||
+            (sites.Values |> Seq.exists (fun site -> site.Choices |> List.exists (fun c -> not c.Shapes.IsEmpty)))
         let program = if discoverMembers then prepareMembers program else program
         let infer pending =
             let probe = pending |> List.map (fun (name,_,choices) -> probeFor name choices) |> extend
@@ -1253,7 +1379,7 @@ module DotNetImports =
                 // Programs without member lookup skip discovery. Property updates only
                 // become applications after discovery lowers the setters.
                 if first && not pending.IsEmpty &&
-                   (not discoverMembers || pending |> List.exists (fun (_,_,cs) -> accessor cs.Head.Method "set_")) then
+                   (not discoverMembers || pending |> List.exists (fun (n,_,cs) -> n.EndsWith("." + indexer,StringComparison.Ordinal) || accessor cs.Head.Method "set_")) then
                     infer pending |> ignore
                 pending |> List.map (fun (name,span,choices) -> name,span,List.head choices)
             else
@@ -1442,12 +1568,12 @@ module DotNetImports =
                 try
                     let choices,_ = discover available nativeName span t instance name false
                     choices |> List.map (fun c ->
-                        let property = accessor c.Method "get_"
+                        let property = name <> indexer && accessor c.Method "get_"
                         let signature =
                             match c.Signature with
                             | TFun(_,result) when instance || property -> result
                             | other -> other
-                        { Name = if name = ".ctor" then t.Name else name
+                        { Name = if name = ".ctor" then t.Name.Split('`')[0] else name
                           Property = property
                           Signature = signature
                           Parameters = inputParameters c |> List.mapi (fun i p ->
@@ -1467,10 +1593,12 @@ module DotNetImports =
             else
                 let flags = BindingFlags.Public ||| (if instance then BindingFlags.Instance else BindingFlags.Static ||| BindingFlags.DeclaredOnly)
                 let owners = if instance && t.IsInterface then t :: List.ofArray(t.GetInterfaces()) else [t]
-                [ if not instance && not t.IsAbstract && objectType available t then yield ".ctor"
+                [ if not instance && not t.IsAbstract && (objectType available t || dictionaryShape true t) then yield ".ctor"
                   for owner in owners do
                       for p in owner.GetProperties flags do
-                          if p.GetIndexParameters().Length = 0 && p.GetGetMethod() <> null then yield p.Name
+                          if p.GetGetMethod() <> null then
+                              if p.GetIndexParameters().Length = 0 then yield p.Name
+                              elif instance then yield indexer
                       for m in owner.GetMethods flags do
                           if not m.IsSpecialName then yield m.Name
                   if instance && disposable t then yield Ast.disposeMember ]
@@ -1485,10 +1613,12 @@ module DotNetImports =
                 with :? System.IO.FileNotFoundException | :? System.IO.FileLoadException | :? TypeLoadException -> [])
         let listTypes library ns =
             types library ns |> Map.toList |> List.choose (function
-                | _,[t] when t = dictionary && not library -> Some "Dictionary"
+                | _,[t] when t.IsGenericTypeDefinition && not t.IsNested &&
+                             (t = dictionary || objectSurface available t) ->
+                    Some(t.Name.Split('`')[0])
                 | _,[t] when not t.IsNested && not t.ContainsGenericParameters &&
                              (objectType available t || enumType available t || not (members false t).IsEmpty) -> Some t.Name
-                | _ -> None)
+                | _ -> None) |> List.distinct
         member _.Namespaces library = index library |> Map.toList |> List.map fst
         member _.Types library ns =
             visibleTypes.GetOrAdd((library,ns),fun _ -> listTypes library ns)
@@ -1496,12 +1626,54 @@ module DotNetImports =
             match (types library ns).TryFind (ns + "." + name) with
             | Some [t] when not t.IsNested && not t.ContainsGenericParameters -> members false t
             | _ -> []
-        member _.Instance systemImported (nativeTypes: (string * System.Type) list) receiver =
+        /// Parse a type expression in the file's alias scope. No constructors
+        /// or members run while completing a partial call in the editor.
+        member _.ClosedStatic (aliases: (string * bool * string) list) source =
+            let known = Collections.Generic.Dictionary<string,System.Type>()
+            let resolve span name =
+                match (name:string).Split('.') with
+                | [|alias;typ|] ->
+                    let _,library,ns = aliases |> List.tryFind (fun (n,_,_) -> n = alias)
+                                       |> Option.defaultWith (fun () -> fail span "Unknown alias.")
+                    let lookup _ key =
+                        match (types library ns).TryFind key with Some [t] -> Some t | _ -> None
+                    ns,typ,lookup
+                | _ -> fail span "Expected a qualified CLR name."
+            let rec argument span = function
+                | TRPostfix(t,suffix) -> TRPostfix(argument span t,suffix)
+                | TRMap(k,v) -> TRMap(argument span k,argument span v)
+                | TRName name when name.Contains('.') ->
+                    let ns,typ,lookup = resolve span name
+                    lookup span (ns+"."+typ) |> Option.map (register span) |> Option.defaultWith (fun () -> fail span "Unknown type.")
+                | TRApplied(name,args) ->
+                    let ns,typ,lookup = resolve span name
+                    closeType known lookup ns typ (List.map (argument span) args) span |> register span
+                | t -> t
+            and register span t =
+                if not (objectType available t || enumType available t) then fail span "Unsupported type argument."
+                let key = nativeName t
+                known[key] <- t
+                TRName key
+            try
+                match FScript.parse source with
+                | [SExpr(ETypeApply(EFieldGet(EVar(alias,_),name,_),args,span))] ->
+                    let ns,typ,lookup = resolve span (alias+"."+name)
+                    let t = closeType known lookup ns typ (List.map (argument span) args) span
+                    if objectType available t || dictionaryShape true t then members false t else []
+                | _ -> []
+            with ParseException _ | TypeException _ | :? TypeLoadException | :? System.IO.FileNotFoundException -> []
+        member private _.Receiver systemImported (nativeTypes: (string * System.Type) list) receiver =
             match receiver with
             | TNamed n | THostManaged(n,_) -> nativeTypes |> List.tryPick (fun (key,t) -> if key = n && available t.Assembly then Some t else None)
             | t when systemImported -> primitiveReceivers |> List.tryPick (fun (key,v) -> if key = t then Some v else None)
             | _ -> None
             |> Option.map (members true) |> Option.defaultValue []
+
+        member this.Instance systemImported nativeTypes receiver =
+            this.Receiver systemImported nativeTypes receiver |> List.filter (fun m -> m.Name <> indexer)
+
+        member this.Indexers nativeTypes receiver =
+            this.Receiver false nativeTypes receiver |> List.filter (fun m -> m.Name = indexer)
 
     let internal prepareInteractive libraries registration program =
         prepare libraries id registration [] (fun resolver -> IncludeResolver.resolveClrImports resolver program)

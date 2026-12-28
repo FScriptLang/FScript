@@ -122,6 +122,7 @@ Expressions, literal patterns and range endpoints accept decimal digits or a `$`
   - index access `xs[0]`
   - list index keys must infer to `int`
   - list index access returns an option value
+  - [imported CLR indexers](direct-dotnet-interop.md#read-only-clr-indexers) use the same syntax and return the projected getter result
   - `[a; b; c]`
   - multiline examples:
   ```fsharp

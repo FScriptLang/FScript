@@ -57,9 +57,21 @@ The framework set includes `System.Net.Http`. Synchronous HTTP operations
 use the same direct imports and resource cleanup as other framework calls.
 Concrete collection results must expose one unambiguous `IEnumerable<T>`.
 Dictionary detection precedes enumerable projection to retain key and value
-types. Only a closed `Dictionary<K,V>` constructor can use the explicit
-generic constructor hook. The resolver specializes both map positions and
-checks conditional nullability on generic outputs after closing the method.
+types. The closed `Dictionary<K,V>` constructor produces a map snapshot.
+
+Include resolution passes explicit type arguments to the import resolver
+for annotations, constructors and static members. The resolver checks CLR
+constraints and registers closed classes and interfaces under nominal names.
+During method inference a signature such as `IComparer<T>` retains its CLR
+definition until argument evidence identifies `T`. The resolver then checks
+assignability and applies nullability metadata to the specialized signature.
+
+The member inference pass lowers indexed access on an imported receiver to
+a getter call. The same overload selection and conversion checks apply as
+for other imported methods. Serialized LIR retains the closed declaring type
+and getter binding. C# emits bracket syntax while .NET IL calls the getter.
+Editor metadata lists indexers separately so ordinary property discovery
+does not suggest or invoke them.
 
 Projection descends through element types and dictionary values, carrying
 nullability metadata and summing conversion costs. A concrete enumerable

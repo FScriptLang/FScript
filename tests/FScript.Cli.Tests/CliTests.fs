@@ -1672,3 +1672,24 @@ parse "17"
         Assert.That(output.ToString(), Does.Contain("42" + Environment.NewLine))
         Assert.That(output.ToString(), Does.Contain("17" + Environment.NewLine))
         Assert.That(errors.ToString(), Does.Contain("Duplicate import alias"))
+
+    [<TestCase("dotnet")>]
+    [<TestCase("csharp")>]
+    member _.``Generic NuGet classes and interface indexers compile with concrete arguments`` (target:string) =
+        use fixture = new NuGetFixture()
+        fixture.AddProvider "1.0.0"
+        fixture.WriteManifest "1.0.0"
+        File.AppendAllText(fixture.ConfigPath,"mode = 'library'\n")
+        let dir = fixture.Directory
+        let script = Path.Combine(dir,"main.fss")
+        let source = """import nuget::FScript.Cli.Tests.Fixtures.Valid as Api
+let slot: Api.Slot<int> = Api.Slot<int> 10
+let view: Api.IReadSlot<int> = Api.Slots.View slot
+let before = slot[0]
+let updated = { slot with Value = 42 }
+let text = Api.Slots.StringSlot "abc"
+(before, slot["first"], view[0], Api.Slots.Read slot, updated.Echo "ok", text.Value)
+"""
+        File.WriteAllText(script,source)
+        let stdout = compiledOutput dir script target (Path.Combine(dir,"output"))
+        Assert.That(stdout.Trim(), Is.EqualTo("""(10, 42, 42, 42, "ok", "abc")"""))

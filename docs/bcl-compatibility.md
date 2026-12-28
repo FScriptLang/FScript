@@ -169,7 +169,7 @@ combine observed diagnostics, local .NET 11 metadata and the
 | ---: | --- | --- |
 | 1 | `String.Format` | The tested overload needs boxing an integer as `Object`. FScript interpolation already handles this example. |
 | 1 | `Math.BigMul` returning a single integer | Signed and unsigned 32-bit overloads both project to the same FScript signature. An `int` result annotation cannot distinguish them. |
-| 2 | `JsonSerializer.Serialize`, `Deserialize` | The reflection-based overloads require dynamic code or unreferenced metadata. The metadata-based overloads require unsupported serializer types. |
+| 2 | `JsonSerializer.Serialize`, `Deserialize` | The reflection-based overloads require dynamic code or unreferenced metadata. The metadata-based overloads require an explicit argument such as a closed `JsonTypeInfo<T>`. The one-argument probes leave a partially applied function. |
 
 ## Recommended next steps
 

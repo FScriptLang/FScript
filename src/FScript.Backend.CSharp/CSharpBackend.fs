@@ -881,7 +881,8 @@ module CSharpBackend =
                                 elif link.DirectImport && (declaring.IsValueType || declaring.IsInterface) then $"(({typeName declaring})({args.Head}))"
                                 else $"({args.Head})"
                             if link.DirectImport && method.IsSpecialName && memberName.StartsWith("get_",StringComparison.Ordinal) then
-                                $"{target}.@{memberName.Substring(4)}"
+                                if parameterTypes.Length = 1 then $"{target}[{converted}]"
+                                else $"{target}.@{memberName.Substring(4)}"
                             else $"{target}.@{memberName}{genericSuffix}({converted})"
                     let call =
                         if assemblyMode && link.Inline then

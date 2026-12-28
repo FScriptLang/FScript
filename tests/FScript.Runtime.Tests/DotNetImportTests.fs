@@ -31,6 +31,35 @@ type DotNetImportTests() =
     let asyncHost = HostInterop.ofExternsWithPermissions (HostPermissions.Native ||| HostPermissions.Threading) TaskFunctions.all
 
     [<Test>]
+    member _.``Nested generic classes preserve type arguments and collection projections``() =
+        let body = """let t: Bcl.Lazy<Bcl.Lazy<int>> = Bcl.Lazy<Bcl.Lazy<int>> (Bcl.Lazy<int> 10)
+let nums = Bcl.Lazy<int list> [1;2]
+let pair = Bcl.Tuple.Create "a" 23
+(t.Value.Value, nums.Value[0], pair.Item1, pair.Item2)"""
+        Assert.That(run (prelude + body), Is.EqualTo("""(10, Some 1, "a", 23)"""))
+
+    [<Test>]
+    member _.``Indexer receivers can be inferred in callbacks``() =
+        let source = """import dotnet::System.Text.Json as J
+use document = J.JsonDocument.Parse "[41,42]"
+List.map (fun x -> x[1].GetInt32()) [document.RootElement]"""
+        Assert.That(run source, Is.EqualTo("[42]"))
+
+    [<Test>]
+    member _.``Partial JSON serialization selects the overload requiring closed generic metadata``() =
+        let prepared = DotNetImports.prepareSource trusted [] "import dotnet::System.Text.Json as Json\nJson.JsonSerializer.Serialize 42"
+        let serialize = prepared.Bindings |> List.find (fun b -> b.Method.Name = "Serialize")
+        let metadata = serialize.Method.GetParameters().[1].ParameterType
+        Assert.That(metadata.GetGenericTypeDefinition().FullName, Is.EqualTo("System.Text.Json.Serialization.Metadata.JsonTypeInfo`1"))
+
+    [<TestCase("Bcl.Lazy<int, int, int>()")>]
+    [<TestCase("Bcl.Lazy<string> (fun () -> \"hi\")")>]
+    [<TestCase("let cell: Bcl.Lazy<int> = Bcl.Lazy<string> \"hi\"\ncell.Value")>]
+    [<TestCase("Linq.Enumerable.OrderBy [3;2;1] (fun n -> n) Generic.Comparer<string>.Default")>]
+    member _.``Generic types enforce arity identity and callback restrictions``(body:string) =
+        Assert.Throws<TypeException>(Action(fun () -> run (collectionImports + body) |> ignore)) |> ignore
+
+    [<Test>]
     member _.``Async imports support default tokens and preserve nullable results and collection projections``() =
         let source = """import dotnet::System.IO as IO
 import dotnet::System.Net.Http as Http
@@ -411,7 +440,7 @@ let random = Bcl.Random 42
     [<TestCase("Bcl.ArgumentOutOfRangeException.ThrowIfNegative \"abc\"", "constraints")>]
     [<TestCase("Linq.Enumerable.Where [1] (fun n -> n)", "Argument 2")>]
     [<TestCase("Bcl.GC.RegisterNoGCRegionCallback 1 (fun () -> ())", "synchronous")>]
-    [<TestCase("import dotnet::System.Text.Json as Json\nJson.JsonSerializer.Serialize 42", "dynamic code")>]
+    [<TestCase("import dotnet::System.Text.Json as Json\nJson.JsonSerializer.Serialize 42 None", "dynamic code")>]
     member _.``Invalid generic calls fail during preparation`` (body: string, reason: string) =
         let error = Assert.Throws<TypeException>(Action(fun () -> DotNetImports.prepareSource trusted [] (genericImports + body) |> ignore))
         Assert.That((nonNull error).Message, Does.Contain(reason))

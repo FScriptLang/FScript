@@ -25,6 +25,30 @@ type DotNetImportTests() =
         LirInterpreter.executeWithDotNetImports { ScriptName = None; Arguments = [] } grants bindings program
 
     [<Test>]
+    member _.``Closed generic types and indexers survive LIR serialization and compilation``() =
+        let prepared,program = prepare """import dotnet::System as Bcl
+import dotnet::System.Collections.Generic as Generic
+import dotnet::System.Linq as Linq
+import dotnet::System.Text.Json as Json
+
+let label: Bcl.Lazy<string> = Bcl.Lazy<string> "scores"
+let comparer = Generic.Comparer<int>.Default
+let sorted = Linq.Enumerable.OrderBy [3;1;2] (fun n -> n) comparer
+let pair = Bcl.Tuple<string,int> label.Value (List.length sorted)
+
+use document = Json.JsonDocument.Parse "[41,42]"
+let score = document.RootElement[1].GetInt32()
+(pair.Item1, pair.Item2, score, sorted[0])
+"""
+        let expected = """("scores", 3, 42, Some 1)"""
+        let result = executeLir HostPermissions.Native prepared program |> unwrap
+        Assert.That(result.Value, Is.EqualTo(VTuple [VString "scores"; VInt 3L; VInt 42L; VOption(Some(VInt 1L))]))
+        Assert.That(Harness.execute program,Is.EqualTo(expected))
+        let target = (Harness.csharpAssembly [] program).GetType("Generated.Program") |> nonNull
+        let value = (target.GetMethod("Run") |> nonNull).Invoke(null,[||])
+        Assert.That((target.GetMethod("FormatResult") |> nonNull).Invoke(null,[|value|]),Is.EqualTo(expected))
+
+    [<Test>]
     member _.``Nested snapshots survive serialization callbacks and compiled dictionary lookups``() =
         let prepared,program = prepare """import dotnet::System.Linq as Linq
 import dotnet::System.Collections.Generic as Generic

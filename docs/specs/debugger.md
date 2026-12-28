@@ -79,7 +79,8 @@ Variables show imported type names and projected properties. Safe snapshots
 include supported scalar auto-property backing fields and selected components
 of `DateTime`, `TimeSpan` and `System.Drawing.Point`. Other properties show
 `<getter not evaluated>`. To inspect one, bind its result in the script and
-break on the following line. Inspection never calls package getters, enumerates
+break on the following line. A watch such as `root[0]` cannot execute a CLR indexer. Bind the indexed
+result in the script to inspect it. Inspection never calls package getters, enumerates
 arbitrary CLR collections or invokes user-defined `ToString`. Collections
 already converted to FScript lists or maps expand normally.
 

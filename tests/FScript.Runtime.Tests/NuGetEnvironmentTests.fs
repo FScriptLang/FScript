@@ -309,3 +309,27 @@ let nullable = Api.NestedCollections.NullableRows [None;Some ["hi"]]
         Assert.Throws<EvalException>(Action(fun () -> submit result "Api.NestedCollections.Tables { [\"a\"] = [256] }" |> ignore)) |> ignore
         for expr in ["Api.NestedCollections.Invalid rows"; "Api.NestedCollections.Recursive()"] do
             Assert.Throws<TypeException>(Action(fun () -> submit result expr |> ignore)) |> ignore
+
+    [<Test>]
+    member _.``Generic NuGet classes implement typed indexers and interfaces in the REPL``() =
+        use fixture = new NuGetFixture()
+        fixture.AddProvider("1.0.0")
+        File.WriteAllText(fixture.ConfigPath,libraryManifest fixture.Name)
+        let loaded = EnvironmentLoader.loadWithInfoAndPermissions HostPermissions.Native (settings fixture) |> get
+        let submit (prior:ClrInteractive.Submission) text = ClrInteractive.submit prior.Session (FScript.parse text)
+        let factory = submit (ClrInteractive.create loaded []) "import nuget::FScript.Cli.Tests.Fixtures.Valid as Api"
+        let indexed = submit factory "(Api.Slots.Make 17)[0]"
+        Assert.That(Pretty.valueToString indexed.State.LastValue, Is.EqualTo("17"))
+        let source = """import nuget::FScript.Cli.Tests.Fixtures.Valid as Api
+let slot: Api.Slot<int> = Api.Slot<int> 10
+let view: Api.IReadSlot<int> = Api.Slots.View slot
+let before = slot[0]
+let updated = { slot with Value = 42 }
+let text = Api.Slots.StringSlot "abc"
+(before, slot["first"], view[0], Api.Slots.Read slot, updated.Echo "ok", text.Value)
+"""
+        let result = source.Split('\n',StringSplitOptions.RemoveEmptyEntries) |> Array.fold submit (ClrInteractive.create loaded [])
+        Assert.That(Pretty.valueToString result.State.LastValue,Is.EqualTo("""(10, 42, 42, 42, "ok", "abc")"""))
+        for expr in ["Api.ReferenceOnly<int> 1"; "slot[true]"; "Api.Slots.Read text"; "slot.Item"; "slot.get_Item 1"] do
+            Assert.Throws<TypeException>(Action(fun () -> submit result expr |> ignore),expr) |> ignore
+        Assert.Throws<EvalException>(Action(fun () -> submit result "slot[2]" |> ignore)) |> ignore

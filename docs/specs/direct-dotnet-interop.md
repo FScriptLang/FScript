@@ -686,12 +686,69 @@ fail before evaluation. For example, `Bcl.Math.BigMul 1 2` selects the exact
 Int64 inputs and returns the high and low halves `(0, 2)`. Constraining the
 result to a single `int` leaves the Int32 and UInt32 overloads tied.
 
-Parameter arrays require an explicit list. Object projection covers public, non-nested, non-generic
-classes, interfaces and structs from the framework set and the library graph. The scalar and collection rules
+Parameter arrays require an explicit list. Object projection covers public, non-nested
+classes, interfaces and non-generic structs from the framework set and the library graph. The scalar and collection rules
 above take precedence. Async-only disposable objects, standalone delegate values,
 enumerables outside the supported shapes, byref-like types and additional numeric
-types are excluded. Fields other than enum constants, indexers and task
+types are excluded. Fields other than enum constants and task
 arguments remain unsupported.
+
+### Closed generic classes and interfaces
+
+Write the type arguments after the imported name, including in annotations
+and before a static member. Both framework and NuGet library imports support
+this syntax.
+
+```fsharp
+import dotnet::System as Bcl
+import dotnet::System.Collections.Generic as Generic
+import dotnet::System.Linq as Linq
+
+let label: Bcl.Lazy<string> = Bcl.Lazy<string> "scores"
+let comparer = Generic.Comparer<int>.Default
+let sorted = Linq.Enumerable.OrderBy [3;1;2] (fun n -> n) comparer
+let pair = Bcl.Tuple<string,int> label.Value (List.length sorted)
+pair.Item1
+```
+
+Here `label.Value` is a `string`. A plain type parameter preserves the
+chosen type, while a nullable reference result can introduce an option.
+FScript specializes constructors, methods, properties and interface members
+using the closed type. The comparer satisfies `IComparer<int>` at the call
+to `OrderBy`. This conversion preserves the object and leaves the binding's
+type unchanged. A method can also return a closed interface directly.
+
+Explicit arguments can be `bool`, `string`, `int` (Int64), `float` (Double),
+imported nominal types including other closed classes and interfaces, and
+supported lists and maps. Lists select arrays and maps select dictionaries.
+The CLR checks generic constraints during binding. Supply every type
+argument. Open types and general-purpose generic structs are unsupported.
+The usual callback restrictions apply, so a constructor that stores an
+FScript function for later invocation is unavailable.
+
+Collection projection takes precedence. The [dictionary constructor](#dictionaries-and-maps)
+produces a map snapshot. There is no live `Generic.List<int>` constructor.
+
+### Read-only CLR indexers
+
+```fsharp
+import dotnet::System.Text.Json as Json
+
+use document = Json.JsonDocument.Parse "[41,42]"
+document.RootElement[1].GetInt32()
+```
+
+For an imported object, `value[key]` calls a public instance getter on the
+default indexed property. The key must select a supported overload taking
+one argument. For example, a JSON element accepts an integer array position
+or a string property name. The getter determines the projected result type.
+A missing property or invalid position that throws in .NET fails at the
+access in FScript. List and map snapshots still return options on lookup.
+Index assignments, multi-argument indexers and direct calls to property
+accessors are unavailable.
+
+See the [framework example](../../samples/dotnet/generic-types.fss) and
+the [NodaTime zone lookup](../../samples/nuget/indexer.fss).
 
 ### Generic methods
 
@@ -733,9 +790,7 @@ output parameter.
   parameter such as `List<List<T>>` still receives that exact shape. Inside
   a CLR call, equality follows the CLR type. For example, LINQ `Distinct`
   keeps both rows of `[[1];[1]]` because each row is a separate array.
-  Use FScript equality for structural comparisons. The
-  [dictionary constructor](#dictionaries-and-maps) is the only supported
-  generic class constructor.
+  Use FScript equality for structural comparisons.
 - A plain `T` preserves the chosen type. A nullable generic return can add
   an option for a reference. For example, `Linq.Enumerable.FirstOrDefault empty`
   returns `None` for the empty string list above. An empty list of plain

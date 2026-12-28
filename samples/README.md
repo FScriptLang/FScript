@@ -22,6 +22,8 @@ Both runs should produce the same tuple. The first uses only core functions. The
 ## Explore by topic
 
 - **Direct .NET calls.** Run `fscript --permissions Native samples/dotnet/main.fss` to [join strings, combine paths and read process arguments](dotnet/main.fss). Only grant `Native` to trusted scripts. Expect `(true, "sales.csv", 42, 0.5, "red, blue")`.
+- **Generic types and indexers.** Run `fscript --permissions Native samples/dotnet/generic-types.fss` to [sort with a comparer and index a JSON array](dotnet/generic-types.fss). Expect `("scores", 3, 42, Some 1)`. The JSON getter returns a value directly, while the list lookup returns an option.
+- **NuGet indexers.** Run `fscript --permissions Native samples/nuget/indexer.fss` to [look up a time zone](nuget/indexer.fss) using the NodaTime library declared in [fscript.toml](nuget/fscript.toml). Expect `"Europe/Paris"`.
 - **Layout and types.** Compare [compact literals](layout-styles.fss), [bounded integers](bounded-integers.fss), [generics](generics.fss) and [union types](types-showcase.fss).
 - **Patterns.** Try [map extraction](map-matching.fss), [tree traversal](tree.fss) and [mutual recursion](mutual-recursion.fss).
 - **Files.** Run [imports and exports](imports-and-exports.fss) and follow its alias to [common helpers](includes/common.fss).

@@ -14,7 +14,8 @@ module IncludeResolver =
         { Import: string -> Span -> unit
           TypeName: string -> string -> Span -> string
           EnumLiteral: string -> string -> string -> Span -> Literal option
-          GenericConstructor: string -> string -> TypeRef list -> Expr list -> Span -> Expr
+          GenericType: string -> string -> TypeRef list -> Span -> string
+          GenericMember: string -> string -> TypeRef list -> string -> Expr list -> Span -> Expr
           Member: string -> string -> string -> Expr list -> Span -> Expr }
 
 #if FABLE_COMPILER
@@ -334,10 +335,10 @@ module IncludeResolver =
         match tref with
         | TRRange _ -> tref
         | TRName name ->
-            TRName (rename name)
+            rename name []
         | TRVariable _ -> tref
         | TRApplied (name, arguments) ->
-            TRApplied (rename name, List.map (rewriteTypeRef rename) arguments)
+            rename name (List.map (rewriteTypeRef rename) arguments)
         | TRForall (parameters, result) ->
             TRForall (parameters, Option.map (rewriteTypeRef rename) result)
         | TRTuple ts ->
@@ -377,6 +378,14 @@ module IncludeResolver =
                 let ns, resolver = namespaces[alias]
                 resolver.TypeName ns (String.concat "+" parts) span
             | _ -> rewriteTypeName aliases selfPrefix topLevelTypeNames name
+
+        let typeRef span name arguments =
+            match arguments, parseDotted name with
+            | [],_ -> TRName(typeName span name)
+            | _,[alias;typ] when namespaces.ContainsKey alias ->
+                let ns,resolver = namespaces[alias]
+                TRName(resolver.GenericType ns typ arguments span)
+            | _ -> TRApplied(typeName span name, arguments)
 
         // A private case never participates in another file's unqualified
         // constructor lookup, even if both files declare the same case.
@@ -420,7 +429,7 @@ module IncludeResolver =
                     payload |> Option.map (rewritePattern rename),
                     span)
             | PTypeRef (tref, span) ->
-                PTypeRef(rewriteTypeRef (typeName span) tref, span)
+                PTypeRef(rewriteTypeRef (typeRef span) tref, span)
 
         let rewriteValueName boundNames name =
             match privateCases.TryFind name with
@@ -442,9 +451,9 @@ module IncludeResolver =
             | ETypeApply (EFieldGet(EVar(root,_),typ,_), arguments, span)
                 when namespaces.ContainsKey root && not (boundNames.Contains root) ->
                 let ns,resolver = namespaces[root]
-                resolver.GenericConstructor ns typ (List.map (rewriteTypeRef (typeName span)) arguments) supplied span
+                resolver.GenericMember ns typ (List.map (rewriteTypeRef (typeRef span)) arguments) ".ctor" supplied span
             | ETypeApply (target, arguments, span) ->
-                ETypeApply (rewriteExpr boundNames target, List.map (rewriteTypeRef (typeName span)) arguments, span)
+                ETypeApply (rewriteExpr boundNames target, List.map (rewriteTypeRef (typeRef span)) arguments, span)
             | ENameOf (name, span) ->
                 ENameOf(rewriteValueName boundNames name, span)
             | ETypeOf (name, span) ->
@@ -454,7 +463,7 @@ module IncludeResolver =
                 EParen(rewriteApplied supplied boundNames inner, span)
             | ELambda (param, body, span) ->
                 let rewrittenParam =
-                    { param with Default = Option.map (rewriteExpr Set.empty) param.Default; Annotation = param.Annotation |> Option.map (rewriteTypeRef (typeName param.Span)) }
+                    { param with Default = Option.map (rewriteExpr Set.empty) param.Default; Annotation = param.Annotation |> Option.map (rewriteTypeRef (typeRef param.Span)) }
                 ELambda(rewrittenParam, rewriteExpr (Set.add param.Name boundNames) body, span)
             | EApply (fn, arg, span) ->
                 EApply(rewriteApplied (arg::supplied) boundNames fn, rewriteExpr boundNames arg, span)
@@ -474,7 +483,7 @@ module IncludeResolver =
                 EMatch(rewriteExpr boundNames scrutinee, rewrittenCases, span)
             | ELet (name, valueExpr, bodyExpr, isRec, returnAnnotation, arity, span) ->
                 let rewrittenReturnAnnotation =
-                    returnAnnotation |> Option.map (rewriteTypeRef (typeName span))
+                    returnAnnotation |> Option.map (rewriteTypeRef (typeRef span))
                 if isRec then
                     let boundWithName = Set.add name boundNames
                     ELet(name, rewriteExpr boundWithName valueExpr, rewriteExpr boundWithName bodyExpr, true, rewrittenReturnAnnotation, arity, span)
@@ -493,9 +502,9 @@ module IncludeResolver =
                         let rewrittenArgs =
                             args
                             |> List.map (fun p ->
-                                { p with Default = Option.map (rewriteExpr Set.empty) p.Default; Annotation = p.Annotation |> Option.map (rewriteTypeRef (typeName p.Span)) })
+                                { p with Default = Option.map (rewriteExpr Set.empty) p.Default; Annotation = p.Annotation |> Option.map (rewriteTypeRef (typeRef p.Span)) })
                         let rewrittenReturnAnnotation =
-                            returnAnnotation |> Option.map (rewriteTypeRef (typeName span))
+                            returnAnnotation |> Option.map (rewriteTypeRef (typeRef span))
                         let boundWithArgs = rewrittenArgs |> List.fold (fun s p -> Set.add p.Name s) recursiveBound
                         name, rewrittenArgs, rewrittenReturnAnnotation, rewriteExpr boundWithArgs valueExpr, bindingSpan)
                 ELetRecGroup(rewrittenBindings, rewriteExpr recursiveBound body, span)
@@ -532,6 +541,9 @@ module IncludeResolver =
                 let literal = if namespaces.IsEmpty then None else enumLiteral [] target
                 match target with
                 | _ when literal.IsSome -> ELiteral(literal.Value,span)
+                | ETypeApply(EFieldGet(EVar(root,_),typ,_),arguments,_) when namespaces.ContainsKey root && not (boundNames.Contains root) ->
+                    let ns,resolver = namespaces[root]
+                    resolver.GenericMember ns typ (List.map (rewriteTypeRef (typeRef span)) arguments) fieldName supplied span
                 | EFieldGet(EVar(root, _), typeName, _) when namespaces.ContainsKey root && not (boundNames.Contains root) ->
                     let ns, resolver = namespaces[root]
                     resolver.Member ns typeName fieldName supplied span
@@ -569,17 +581,17 @@ module IncludeResolver =
             | None -> name
 
         let rewriteParam (param: Param) =
-            { param with Default = Option.map (rewriteExpr Set.empty) param.Default; Annotation = param.Annotation |> Option.map (rewriteTypeRef (typeName param.Span)) }
+            { param with Default = Option.map (rewriteExpr Set.empty) param.Default; Annotation = param.Annotation |> Option.map (rewriteTypeRef (typeRef param.Span)) }
 
         let rewriteTypeDef (def: TypeDef) =
             { def with
                 Name = qualifySelfName def.Name
                 Fields =
                     def.Fields
-                    |> List.map (fun (name, t) -> name, rewriteTypeRef (typeName def.Span) t)
+                    |> List.map (fun (name, t) -> name, rewriteTypeRef (typeRef def.Span) t)
                 Cases =
                     def.Cases
-                    |> List.map (fun (name, payload) -> name, payload |> Option.map (rewriteTypeRef (typeName def.Span))) }
+                    |> List.map (fun (name, payload) -> name, payload |> Option.map (rewriteTypeRef (typeRef def.Span))) }
 
         let localConstructors =
             statements |> List.collect (unwrap >> function
@@ -612,7 +624,7 @@ module IncludeResolver =
                 let rewrittenName = qualifySelfName name
                 let rewrittenArgs = args |> List.map rewriteParam
                 let rewrittenReturnAnnotation =
-                    returnAnnotation |> Option.map (rewriteTypeRef (typeName span))
+                    returnAnnotation |> Option.map (rewriteTypeRef (typeRef span))
                 let bound = rewrittenArgs |> List.fold (fun s p -> Set.add p.Name s) Set.empty
                 let bodyBound = if isRec then Set.add rewrittenName bound else bound
                 SLet(rewrittenName, rewrittenArgs, rewrittenReturnAnnotation, rewriteExpr bodyBound valueExpr, isRec, isExported, span)
@@ -627,12 +639,12 @@ module IncludeResolver =
                         let rewrittenName = qualifySelfName name
                         let rewrittenArgs = args |> List.map rewriteParam
                         let rewrittenReturnAnnotation =
-                            returnAnnotation |> Option.map (rewriteTypeRef (typeName span))
+                            returnAnnotation |> Option.map (rewriteTypeRef (typeRef span))
                         let bound = rewrittenArgs |> List.fold (fun s p -> Set.add p.Name s) names
                         rewrittenName, rewrittenArgs, rewrittenReturnAnnotation, rewriteExpr bound valueExpr, bindingSpan)
                 SLetRecGroup(rewrittenBindings, isExported, span)
             | SBackendImport(name, signature, import, span) ->
-                SBackendImport(qualifySelfName name, rewriteTypeRef (typeName span) signature, import, span)
+                SBackendImport(qualifySelfName name, rewriteTypeRef (typeRef span) signature, import, span)
             | SExpr expr ->
                 SExpr (rewriteExpr Set.empty expr)
             | SImport _ | SNuGetImport _ | SDotNetImport _ -> failwith "Unexpected unresolved import directive"

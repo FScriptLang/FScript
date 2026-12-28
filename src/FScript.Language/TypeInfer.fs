@@ -1865,41 +1865,53 @@ module TypeInfer =
             let s2, tKey, _ = inferExpr telemetry typeDefs constructors scope env2 keyExpr
             let targetType = applyType s2 tTarget
             let keyType = applyType s2 tKey
-            match targetType, keyType with
-            | TList itemType, _ ->
-                let s3 = unify typeDefs keyType TInt span
-                let s = compose s3 (compose s2 s1)
-                let tRes = TOption (applyType s itemType)
-                s, tRes, asTyped telemetry expr tRes
-            | TMap (mapKeyType, valueType), _ ->
-                let s3 = unify typeDefs keyType mapKeyType span
-                let s = compose s3 (compose s2 s1)
-                ensureSupportedMapKeyType typeDefs span (applyType s mapKeyType)
-                let tRes = TOption (applyType s valueType)
-                s, tRes, asTyped telemetry expr tRes
-            | TVar _, TInt ->
-                let itemType = Types.freshVar()
-                let s3 = unify typeDefs targetType (TList itemType) span
-                let s = compose s3 (compose s2 s1)
-                let tRes = TOption (applyType s itemType)
-                s, tRes, asTyped telemetry expr tRes
-            | TVar _, (TString | TBool | TNamed _) ->
-                let valueType = Types.freshVar()
-                ensureSupportedMapKeyType typeDefs span keyType
-                let s3 = unify typeDefs targetType (TMap (keyType, valueType)) span
-                let s = compose s3 (compose s2 s1)
-                let tRes = TOption (applyType s valueType)
-                s, tRes, asTyped telemetry expr tRes
-            | TVar _, TVar _ ->
-                raise (TypeException { Message = "Ambiguous index access: annotate the list or map target"; Span = span })
-            | _ ->
-                let expectedKind =
-                    match keyType with
-                    | TInt -> "list"
-                    | TString -> "map"
-                    | _ -> "list or map"
+            match env.CallProbe, env.MemberProbe, targetType with
+            | Some observe, Some _, TVar _ ->
+                let root,count = env.CallOrigin target
+                observe root count UnresolvedMember
+            | _ -> ()
+            // Imported indexers become calls before final inference. Their
+            // getters determine the result, including any nullable projection.
+            match env.MemberProbe |> Option.bind (fun probe -> probe targetType expr) with
+            | Some scheme ->
+                let result = instantiate scheme
+                compose s2 s1, result, asTyped telemetry expr result
+            | None ->
+                match targetType, keyType with
+                | TList itemType, _ ->
+                    let s3 = unify typeDefs keyType TInt span
+                    let s = compose s3 (compose s2 s1)
+                    let tRes = TOption (applyType s itemType)
+                    s, tRes, asTyped telemetry expr tRes
+                | TMap (mapKeyType, valueType), _ ->
+                    let s3 = unify typeDefs keyType mapKeyType span
+                    let s = compose s3 (compose s2 s1)
+                    ensureSupportedMapKeyType typeDefs span (applyType s mapKeyType)
+                    let tRes = TOption (applyType s valueType)
+                    s, tRes, asTyped telemetry expr tRes
+                | TVar _, TInt ->
+                    let itemType = Types.freshVar()
+                    let s3 = unify typeDefs targetType (TList itemType) span
+                    let s = compose s3 (compose s2 s1)
+                    let tRes = TOption (applyType s itemType)
+                    s, tRes, asTyped telemetry expr tRes
+                | TVar _, (TString | TBool | TNamed _) ->
+                    let valueType = Types.freshVar()
+                    ensureSupportedMapKeyType typeDefs span keyType
+                    let s3 = unify typeDefs targetType (TMap (keyType, valueType)) span
+                    let s = compose s3 (compose s2 s1)
+                    let tRes = TOption (applyType s valueType)
+                    s, tRes, asTyped telemetry expr tRes
+                | TVar _, TVar _ ->
+                    raise (TypeException { Message = "Ambiguous index access: annotate the list or map target"; Span = span })
+                | _ ->
+                    let expectedKind =
+                        match keyType with
+                        | TInt -> "list"
+                        | TString -> "map"
+                        | _ -> "list or map"
 
-                raise (TypeException { Message = $"Index access requires a {expectedKind} target with a compatible index type"; Span = span })
+                    raise (TypeException { Message = $"Index access requires a {expectedKind} target with a compatible index type"; Span = span })
         | EComplement(item,span) ->
             let s,t,_ = inferExpr telemetry typeDefs constructors scope env item
             let constraintSubst,result = constrainBitwise typeDefs (applyType s t) span
@@ -2718,7 +2730,7 @@ module TypeInfer =
         // after its body. Delay structural record constraints for this probe.
         let probe receiver expr =
             match receiver, expr with
-            | TVar _, (EFieldGet(target,_,_) | ERecordUpdate(target,_,_)) ->
+            | TVar _, (EFieldGet(target,_,_) | ERecordUpdate(target,_,_) | EIndexGet(target,_,_)) ->
                 deferred.Add(target,expr)
                 Some(Forall([],Types.freshVar()))
             | _ -> select receiver expr
