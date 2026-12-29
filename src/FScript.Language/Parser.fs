@@ -179,24 +179,6 @@ module Parser =
         let tokens = Lexer.tokenizeArrayWithSourceNameAndOrigin sourceName startLine startColumn src
         let stream = TokenStream(tokens)
 
-        // Keep "use" available as an identifier outside binding heads.
-        let useBinding () =
-            match stream.PeekAt(1).Kind with
-            | Ident _ -> stream.PeekAt(2).Kind = Equals || stream.PeekAt(2).Kind = Colon
-            | _ -> false
-
-        // Save the result before cleanup. Names introduced by the body
-        // cannot shadow the resource in the cleanup call.
-        let disposeAfter name span body =
-            let result = "#useResult"
-            // Multiple file-level resources share the same final expression.
-            // Include the acquisition site so each generated local is distinct.
-            let at = mkSpanFrom span (Ast.spanOfExpr body)
-            let dispose = EFieldGet(EVar(name,span), Ast.disposeMember, span)
-            let cleanup = EApply(dispose, EUnit span, span)
-            let finish = ELet("_", cleanup, EVar(result,at), false, None, 0, at)
-            ELet(result, body, finish, false, None, 0, at)
-
         let fieldPath message =
             let rec loop acc =
                 let token = stream.ExpectIdent message
@@ -1745,7 +1727,6 @@ module Parser =
 
         and parseBlock () : Expr =
             let statements = ResizeArray<Stmt>()
-            let mutable resources = Set.empty
             let mutable doneBlock = false
             let mutable blockStatementColumn: int option = None
             while not doneBlock do
@@ -1780,11 +1761,6 @@ module Parser =
                 | RBrace ->
                     doneBlock <- true
                 | EOF -> doneBlock <- true
-                | Ident "use" when useBinding() ->
-                    let _,span,binding = parseUseStmt()
-                    if blockStatementColumn.IsNone then blockStatementColumn <- Some span.Start.Column
-                    resources <- Set.add span.Start resources
-                    statements.Add binding
                 | Let ->
                     if blockStatementColumn.IsNone then
                         blockStatementColumn <- Some ((stream.Peek()).Span.Start.Column)
@@ -1808,8 +1784,6 @@ module Parser =
                 match stmts with
                 | [] -> EUnit (stream.Peek().Span)
                 | [SExpr e] -> e
-                | [SLet(_, _, _, _, _, _, span)] when resources.Contains span.Start ->
-                    raise (ParseException { Message = "Block cannot end with a use binding; add a final expression"; Span = span })
                 | [SLet(_, _, _, _, _, _, span)] ->
                     raise (ParseException { Message = "Block cannot end with a let binding; add a final expression"; Span = span })
                 | [SLetPattern(_, _, _, span)] ->
@@ -1821,7 +1795,6 @@ module Parser =
                 | SLet(name, args, returnAnnotation, value, isRec, _, span) :: rest ->
                     let valExpr = Seq.foldBack (fun arg acc -> ELambda(arg, acc, span)) args value
                     let body = desugar rest
-                    let body = if resources.Contains span.Start then disposeAfter name span body else body
                     ELet(name, valExpr, body, isRec, returnAnnotation, args.Length, mkSpanFrom span (Ast.spanOfExpr body))
                 | SLetPattern(pattern, value, _, span) :: rest ->
                     let body = desugar rest
@@ -1841,20 +1814,6 @@ module Parser =
                 | SAttributed(_, _, span) :: _ ->
                     raise (ParseException { Message = "Attributes are only supported at top level"; Span = span })
             desugar (statements |> Seq.toList)
-
-        and parseUseStmt () =
-            let start = stream.Next().Span
-            let token = stream.ExpectIdent("Expected resource name")
-            let name =
-                match token.Kind with
-                | Ident "_" -> $"#unused{start.Start.Line}_{start.Start.Column}"
-                | Ident name -> name
-                | _ -> failwith "Expected resource name"
-            let annotation = if stream.Match Colon then Some(parseTypeRef()) else None
-            stream.Expect(Equals, "Expected '=' in use binding") |> ignore
-            let value = parseExprOrBlock()
-            let span = mkSpanFrom start (Ast.spanOfExpr value)
-            name,span,SLet(name,[],annotation,value,false,false,span)
 
         and parseVisibility (attributes: ResizeArray<Attribute> option) exported =
             let token = stream.Peek()
@@ -2156,33 +2115,15 @@ module Parser =
             else SAttributed(structuredAttributes |> Seq.toList, statement, Ast.spanOfStmt statement)
 
         let program = ResizeArray<Stmt>()
-        let resources = ResizeArray<string * Span>()
         stream.SkipNewlines()
         while not stream.AtEnd do
             match stream.Peek().Kind with
             | EOF -> stream.Next() |> ignore
             | Dedent -> stream.Next() |> ignore
-            | Ident "use" when useBinding() ->
-                // Keep an unspellable alias so a later declaration cannot
-                // redirect cleanup to a different object.
-                let name,span,binding = parseUseStmt()
-                let saved = $"#resource{resources.Count}"
-                program.Add binding
-                program.Add(SLet(saved,[],None,EVar(name,span),false,false,span))
-                resources.Add(saved,span)
             | _ ->
                 let stmt = parseStmt()
                 program.Add(stmt)
                 stream.SkipNewlines()
-        if resources.Count > 0 then
-            let body =
-                match program[program.Count-1] with
-                | SExpr value ->
-                    program.RemoveAt(program.Count-1)
-                    value
-                | stmt -> EUnit(Ast.spanOfStmt stmt)
-            let finished = Seq.fold (fun body (name,span) -> disposeAfter name span body) body (Seq.rev resources)
-            program.Add(SExpr finished)
         program |> Seq.toList
 
     let parseProgramWithSourceName (sourceName: string option) (src: string) : Program =

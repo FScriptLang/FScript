@@ -333,3 +333,21 @@ let text = Api.Slots.StringSlot "abc"
         for expr in ["Api.ReferenceOnly<int> 1"; "slot[true]"; "Api.Slots.Read text"; "slot.Item"; "slot.get_Item 1"] do
             Assert.Throws<TypeException>(Action(fun () -> submit result expr |> ignore),expr) |> ignore
         Assert.Throws<EvalException>(Action(fun () -> submit result "slot[2]" |> ignore)) |> ignore
+
+    [<Test>]
+    member _.``Explicit interface members preserve public and extension precedence and diagnose collisions`` () =
+        use fixture = new NuGetFixture()
+        fixture.AddProvider "1.0.0"
+        File.WriteAllText(fixture.ConfigPath,libraryManifest fixture.Name)
+        let env = EnvironmentLoader.loadWithInfoAndPermissions HostPermissions.Native (settings fixture) |> get
+        let run body =
+            let source = "import nuget::FScript.Cli.Tests.Fixtures.Valid as Api\nlet item = Api.ExplicitResource 40\n" + body
+            (ScriptHost.loadSourceWithEnvironment env source).LastValue |> Pretty.valueToString
+        let result = run """let updated = { item with Value = 41 }
+let values = (item.Value, updated[1], item.Read (offset: 2), item.Read "ok", item.Label(), Api.IAlternate.Shared item, Api.IReading.Label item, Api.IReading.Value item, Api.IReading.Read item (offset: 3))
+item.Dispose()
+(values, item.Closed)"""
+        Assert.That(result,Is.EqualTo("""((41, 42, 43, "ok", "public", -41, "interface", 41, 44), true)"""))
+        Assert.That(run "let Read (this r: Api.ExplicitResource) n = 7\nitem.Read 1",Is.EqualTo("7"))
+        let error = Assert.Throws<TypeException>(Action(fun () -> run "item.Shared()" |> ignore)) |> nonNull
+        Assert.That(error.Message,Does.Contain("IReading").And.Contain("IAlternate"))

@@ -1771,8 +1771,6 @@ module TypeInfer =
             sAcc, tRes, asTyped telemetry expr tRes
         | EFieldGet (target, fieldName, span) ->
             let inferRecordField s1 tTarget =
-                if fieldName = Ast.disposeMember then
-                    raise (TypeException { Message = "A 'use' binding requires a .NET object implementing System.IDisposable"; Span = span })
                 match applyType s1 tTarget |> Types.expand typeDefs with
                 | TRecordShape (id, fields, constructible) ->
                     match fields.TryFind fieldName with

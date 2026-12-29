@@ -7,13 +7,9 @@ open FScript.Language
 [<TestFixture>]
 type ParserTests () =
     [<Test>]
-    member _.``Use is contextual and a block binding requires a final expression`` () =
-        match Helpers.parse "let use x = x\nuse 42" with
-        | [SLet("use",_,_,_,_,_,_); SExpr(EApply(EVar("use",_),_,_))] -> ()
-        | _ -> Assert.Fail("Expected a regular identifier")
-        let error = Assert.Throws<ParseException>(System.Action(fun () ->
-            Helpers.parse "let f () =\n    use stream = openStream()" |> ignore)) |> nonNull
-        Assert.That(error.Message, Does.Contain("use binding"))
+    member _.``Use is an ordinary identifier even at the start of a comparison`` () =
+        Helpers.evalToString "let use x = x + 1\nlet n = 41\nuse n = 42" |> should equal "true"
+        Helpers.evalToString "let use x = x\nlet check n =\n    use n = 42\ncheck 42" |> should equal "true"
 
     [<Test>]
     member _.``Parses top-level let binding`` () =

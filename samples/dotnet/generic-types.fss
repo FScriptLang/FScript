@@ -8,6 +8,7 @@ let comparer = Generic.Comparer<int>.Default
 let sorted = Linq.Enumerable.OrderBy [3;1;2] (fun n -> n) comparer
 let pair = Bcl.Tuple<string,int> label.Value (List.length sorted)
 
-use document = Json.JsonDocument.Parse "[41,42]"
+let document = Json.JsonDocument.Parse "[41,42]"
 let score = document.RootElement[1].GetInt32()
+document.Dispose()
 (pair.Item1, pair.Item2, score, sorted[0])

@@ -22,8 +22,8 @@ All notable changes to FScript are documented in this file.
 - Speed up compiled map lookups and .NET dictionary reads while preserving immutable updates and deterministic key order.
 - Import `System.Net.Http` to create HTTP messages and send synchronous requests from trusted scripts.
 - Read concrete .NET collections such as regex matches as lists and exchange immutable maps with .NET dictionaries.
-- Fix compilation of scripts with multiple top-level `use` bindings.
-- Manage disposable .NET objects with scoped `use` bindings or call `.Dispose()` explicitly on a `let` binding.
+- Remove scoped `use` bindings. Call `Dispose()` after the last operation that needs the resource.
+- Discover explicit .NET interface members on concrete objects and qualify calls to select an interface.
 - Import `System` to call .NET instance methods and read properties on `string`, `int`, `float` and `bool` values.
 - Pass FScript functions as synchronous .NET callbacks to methods such as `Enumerable.Select`, `Array.Exists` and `Regex.Replace`.
 - Call generic .NET methods such as `Enumerable.Distinct` and `Enumerable.Empty` with type arguments inferred from inputs and result annotations.

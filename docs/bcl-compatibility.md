@@ -59,7 +59,7 @@ and a comparison beyond the 32-bit integer range.
 
 On the previous 89 tasks, synchronous disposal raised the success count
 from 73 to 77. The probes for `File.OpenRead`, `JsonDocument.Parse`,
-`SHA256.Create` and `Process.GetCurrentProcess` now use scoped bindings.
+`SHA256.Create` and `Process.GetCurrentProcess` now call `Dispose()` explicitly.
 Two additional probes passed directly. One checks that explicit disposal
 closes an alias. The other checks that a nested writer flushes its bytes
 before the underlying stream closes.

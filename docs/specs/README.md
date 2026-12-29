@@ -18,7 +18,7 @@ Normative behavior for the language, runtime, and hosting. Editor/LSP specificat
 - [Direct .NET imports](./direct-dotnet-interop.md) (experimental)
   - [Framework and NuGet namespaces](./direct-dotnet-interop.md#nuget-libraries)
   - [Overload resolution](./direct-dotnet-interop.md#overloads) and [diagnostics](./direct-dotnet-interop.md#reading-overload-diagnostics)
-  - [Property updates](./direct-dotnet-interop.md#updating-properties-with-with) and [`use` bindings](./direct-dotnet-interop.md#disposable-objects)
+  - [Property updates](./direct-dotnet-interop.md#updating-properties-with-with) and [explicit disposal](./direct-dotnet-interop.md#disposable-objects)
   - [Trust and targets](./direct-dotnet-interop.md#trust-and-targets) and [BCL compatibility results](../bcl-compatibility.md)
 - HTTP requests: [`http.md`](./http.md)
 - Stdlib functions: [`stdlib-functions.md`](./stdlib-functions.md)

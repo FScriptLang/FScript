@@ -11,7 +11,6 @@ This document describes the concrete syntax accepted by the interpreter and the 
   - [`import nuget::NodaTime as Time`](./direct-dotnet-interop.md#nuget-libraries) for configured libraries
   - `type` / `type rec` declarations
   - `let` / `let rec` bindings
-  - [`use` bindings for disposable .NET objects](direct-dotnet-interop.md#disposable-objects)
   - `[<export>] let` / `[<export>] let rec` bindings
   - expressions
 - Parsing is layout-aware: the lexer emits `Indent`/`Dedent` tokens from leading whitespace.
@@ -230,18 +229,6 @@ let double (Distance x) = Distance (x * 2.0)
 let unwrap = fun (Distance x) -> x
 unwrap (double (Distance 3.0)) // 6.0
 ```
-
-### Resource bindings
-
-At the start of a statement, `use name = expression` and
-`use name: Type = expression` bind one synchronous .NET resource. The
-initializer may use an indented block. Write `use _ = expression` if only
-the lifetime matters. Elsewhere `use` remains an ordinary identifier.
-
-A local binding scopes over the remaining statements of its block, which
-must end in an expression. A top-level binding scopes over the rest of the
-file. See [disposable objects](direct-dotnet-interop.md#disposable-objects)
-for cleanup order, explicit disposal and fail-fast behavior.
 
 ### Let parameter alignment
 - Single-line function declarations remain valid:

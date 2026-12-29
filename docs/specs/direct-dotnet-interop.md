@@ -203,74 +203,30 @@ effectful even when their results are discarded.
 
 ## Disposable objects
 
-Use `use` when a block owns a synchronous .NET resource. The initializer
-runs once. FScript computes the block result, calls `IDisposable.Dispose()`
-on the original value, then returns the saved result. A top-level `use`
-lasts until that file finishes evaluating, including its final expression.
+Bind a resource with `let`. The owner calls `Dispose()` after the last
+dependent operation. A binding going out of scope schedules no cleanup.
+`use` is an ordinary identifier.
 
 ```fsharp
 import dotnet::System.IO as IO
-import dotnet::System.Text.Json as Json
 
 let readSize (path: string) =
-    use stream = IO.File.OpenRead path
-    stream.Length
-
-let countItems (text: string) =
-    use document = Json.JsonDocument.Parse text
-    document.RootElement.GetArrayLength()
-
-countItems "[10,20,30]"  // 3
+    let stream = IO.File.OpenRead path
+    let size = stream.Length
+    stream.Dispose()
+    size
 ```
 
-Nested bindings dispose in reverse order. For example, the writer below
-flushes its buffered text while the stream is still open. Cleanup calls the
-CLR interface directly, even if a script defines a `Dispose` extension or
-shadows the resource name later in the block.
+`Dispose()` follows [interface resolution](#interfaces-and-abstract-classes).
+With `import dotnet::System as Bcl`, `Bcl.IDisposable.Dispose stream` explicitly
+selects the interface on a compatible reference, even if a script extension
+hides the member. Async-only disposable types remain unsupported.
 
-```fsharp
-import dotnet::System.IO as IO
-
-let write (data: IO.MemoryStream) =
-    use stream = data
-    use writer = IO.StreamWriter stream
-    writer.Write "ok"
-    stream.Length
-
-let data = IO.MemoryStream()
-let during = write data
-(during, data.CanRead, data.ToArray())  // (0, false, [111;107])
-```
-
-Choose `let` when the caller controls the lifetime. FScript schedules no
-cleanup for `let`. Call `.Dispose()` explicitly when finished. Class aliases
-refer to the same object and observe the change immediately.
-
-```fsharp
-import dotnet::System.IO as IO
-
-let stream = IO.MemoryStream()
-let alias = stream
-let before = alias.CanRead
-stream.Dispose()
-(before, alias.CanRead)  // (true, false)
-```
-
-There is no ownership or escape analysis. Returning an alias or capturing
-one in a closure does not extend its lifetime. Read data that depends on a
-resource before leaving its scope. For instance, extract the count above
-while the JSON document is open. Calling `.Dispose()` inside a `use` scope
-does not cancel the scheduled call.
-
-Cleanup runs on normal completion. FScript remains fail-fast. If acquisition,
-the body or disposal fails, execution stops and pending cleanup calls are
-not guaranteed. There is no exception handler or unwinding construct.
-
-The static type must implement `System.IDisposable`. Unwrap an option before
-binding its contents. Types that also implement `IAsyncDisposable` use the
-synchronous contract. Async-only resources and `DisposeAsync` remain
-unsupported. Await a task before binding a disposable result with `use`. The usual framework, signature and
-`Native` permission checks apply.
+Class aliases share the same underlying resource. Extract independent values
+and await work that depends on the object before disposing it. Respect the
+library's ownership rules for wrappers and nested resources. FScript neither
+tracks aliases nor prevents double disposal. A failure stops execution, so
+put cleanup that must run on failure in the host or a provider.
 
 ## Synchronous HTTP
 
@@ -280,13 +236,16 @@ This example prepares a request locally without sending it.
 ```fsharp
 import dotnet::System.Net.Http as Http
 
-use client = Http.HttpClient()
-use request = Http.HttpRequestMessage Http.HttpMethod.Get "https://example.com"
-(request.Method.Method, client.Timeout.TotalSeconds > 0.0)  // ("GET", true)
+let client = Http.HttpClient()
+let request = Http.HttpRequestMessage Http.HttpMethod.Get "https://example.com"
+let result = (request.Method.Method, client.Timeout.TotalSeconds > 0.0)
+request.Dispose()
+client.Dispose()
+result  // ("GET", true)
 ```
 
 For synchronous network access, call `client.Send request`. Read the body
-before the response goes out of scope. The following function only sends a
+before disposing the response. The following function only sends a
 request when called.
 
 ```fsharp
@@ -294,10 +253,14 @@ import dotnet::System.Net.Http as Http
 import dotnet::System.IO as IO
 
 let readText (client: Http.HttpClient) (url: string) =
-    use request = Http.HttpRequestMessage Http.HttpMethod.Get url
-    use response = client.Send request
-    use reader = IO.StreamReader (response.Content.ReadAsStream())
-    (response.IsSuccessStatusCode, reader.ReadToEnd())
+    let request = Http.HttpRequestMessage Http.HttpMethod.Get url
+    let response = client.Send request
+    let reader = IO.StreamReader (response.Content.ReadAsStream())
+    let result = (response.IsSuccessStatusCode, reader.ReadToEnd())
+    reader.Dispose()
+    response.Dispose()
+    request.Dispose()
+    result
 ```
 
 Reuse the client across calls and dispose it when finished. Synchronous
@@ -328,15 +291,16 @@ order. You can also use `Task.continueWith`, `Task.whenAll` and `Task.whenAny`.
 An omitted optional `CancellationToken` receives `CancellationToken.None`.
 The caller cannot provide a token to an imported async method.
 
-Keep resources alive until the operation finishes. A `use` binding still
-disposes its value on normal scope exit, even if a pending task refers to it.
+Await dependent work before disposing the response.
 
 ```fsharp
 import dotnet::System.Net.Http as Http
 
 let fetch (client: Http.HttpClient) (url: string) =
-    use response = client.GetAsync url |> Task.await
-    response.Content.ReadAsStringAsync() |> Task.await
+    let response = client.GetAsync url |> Task.await
+    let body = response.Content.ReadAsStringAsync() |> Task.await
+    response.Dispose()
+    body
 ```
 
 A synchronous exception starting the call fails immediately. After a
@@ -367,6 +331,21 @@ let provider = Culture.CultureInfo.InvariantCulture
 let date = Bcl.DateTime.ParseExact "20261225" (provider: provider) (format: "yyyyMMdd")
 date.Year // 2026
 ```
+
+For a concrete imported object, visible FScript extensions take priority.
+Applicable public CLR members come next. Supported public interfaces can
+also expose explicitly implemented instance methods, properties and default
+indexers. The same projection and permission checks apply. Unrelated
+interfaces with equally applicable members produce an ambiguity error
+listing their declaring interfaces.
+
+Select a specific method or readable property with `Alias.IContract.Member value`.
+Pass additional arguments after the receiver. The receiver supplies the
+only argument for a parameterless method. For example, with `import
+dotnet::System as Bcl`, `Bcl.IDisposable.Dispose stream` selects that contract.
+A public static member on the interface keeps its existing spelling.
+For an ambiguous indexer, use a value already typed as the required interface.
+Interface-qualified calls do not introduce implicit boxing or downcasts.
 
 At an imported call, a nominal reference can stand in for an implemented
 interface or a base class. Here the provider is a `CultureInfo` and the
@@ -789,8 +768,10 @@ produces a map snapshot. There is no live `Generic.List<int>` constructor.
 ```fsharp
 import dotnet::System.Text.Json as Json
 
-use document = Json.JsonDocument.Parse "[41,42]"
-document.RootElement[1].GetInt32()
+let document = Json.JsonDocument.Parse "[41,42]"
+let score = document.RootElement[1].GetInt32()
+document.Dispose()
+score
 ```
 
 For an imported object, `value[key]` calls a public instance getter on the

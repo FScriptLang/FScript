@@ -36,8 +36,9 @@ let comparer = Generic.Comparer<int>.Default
 let sorted = Linq.Enumerable.OrderBy [3;1;2] (fun n -> n) comparer
 let pair = Bcl.Tuple<string,int> label.Value (List.length sorted)
 
-use document = Json.JsonDocument.Parse "[41,42]"
+let document = Json.JsonDocument.Parse "[41,42]"
 let score = document.RootElement[1].GetInt32()
+document.Dispose()
 (pair.Item1, pair.Item2, score, sorted[0])
 """
         let expected = """("scores", 3, 42, Some 1)"""
@@ -95,14 +96,17 @@ let moved = { shape with Location.X = 7; Location.Y = 10 }
         let prepared,program = prepareAsync """import dotnet::System.IO as IO
 import dotnet::System.Net.Http as Http
 import dotnet::System.Threading.Tasks as Tasks
-use content = Http.StringContent "hello"
-use reader = IO.StringReader ""
-use stream = IO.MemoryStream()
+let content = Http.StringContent "hello"
+let reader = IO.StringReader ""
+let stream = IO.MemoryStream()
 let flushed = stream.FlushAsync() |> Task.await
 let eof = reader.ReadLineAsync() |> Task.await
 let text = content.ReadAsStringAsync() |> Task.continueWith String.length
 let bytes = content.ReadAsByteArrayAsync() |> Task.await
 let results = Task.awaitAll [text; Tasks.Task.FromResult 42]
+stream.Dispose()
+reader.Dispose()
+content.Dispose()
 [flushed = (); eof = None; results = [5;42]; bytes = [104;101;108;108;111]]
 """
         Assert.That((executeLir HostPermissions.Native prepared program).IsError,Is.True)
@@ -124,10 +128,12 @@ let results = Task.awaitAll [text; Tasks.Task.FromResult 42]
         let source = $"""import dotnet::System.Net.Http as Net
 import dotnet::System as Bcl
 let handler = {{ Net.HttpClientHandler() with UseProxy = false }}
-use client = {{ Net.HttpClient handler with Timeout = Bcl.TimeSpan.FromSeconds 5.0 }}
+let client = {{ Net.HttpClient handler with Timeout = Bcl.TimeSpan.FromSeconds 5.0 }}
 let pending = client.GetStringAsync "http://127.0.0.1:{port}/"
 client.CancelPendingRequests()
-Task.await pending"""
+let result = Task.await pending
+client.Dispose()
+result"""
         let prepared,program = prepareAsync source
         match executeLir permissions prepared program with
         | Error error -> Assert.That(error.Message, Does.Contain("GetStringAsync").And.Not.Contain("Timeout"))
@@ -180,9 +186,9 @@ import dotnet::System.Net.Http as Http
 import dotnet::System.Text.RegularExpressions as Rx
 import dotnet::System.Linq as Linq
 import dotnet::System.Diagnostics as D
-use client = Http.HttpClient()
-use request = Http.HttpRequestMessage Http.HttpMethod.Get "https://example.com"
-use content = Http.StringContent "hello"
+let client = Http.HttpClient()
+let request = Http.HttpRequestMessage Http.HttpMethod.Get "https://example.com"
+let content = Http.StringContent "hello"
 let matches = Rx.Regex.Matches "ab" "."
 let values = matches |> List.map (fun m -> m.Value)
 let empty = Generic.Dictionary<string,int>()
@@ -194,8 +200,12 @@ let (ok, removed) = Generic.CollectionExtensions.Remove { [1] = "one" } 2
 let env: string option map = (D.ProcessStartInfo "demo").Environment
 let legacy: string map = Bcl.Environment.GetEnvironmentVariables()
 let nullable = Linq.Enumerable.ToDictionary [1;2] (fun n -> n = 1) (fun n -> if n = 1 then Some "yes" else None)
-[Map.count env = Map.count legacy; Map.values nullable = [None;Some "yes"]; request.Method.Method = "GET"; client.Timeout.TotalSeconds > 0.0; values = ["a";"b"];
- Map.count empty = 0; Map.keys nums = [1;2;3]; found = 6; added; Map.count ro = 3; (ok,removed) = (false,None)]"""
+let results = [Map.count env = Map.count legacy; Map.values nullable = [None;Some "yes"]; request.Method.Method = "GET"; client.Timeout.TotalSeconds > 0.0; values = ["a";"b"];
+ Map.count empty = 0; Map.keys nums = [1;2;3]; found = 6; added; Map.count ro = 3; (ok,removed) = (false,None)]
+content.Dispose()
+request.Dispose()
+client.Dispose()
+results"""
         let context = { ScriptName = None; Arguments = [] }
         let bindings = prepared.Bindings |> List.map (fun b -> b.Function, b.Method)
         match (LirInterpreter.executeWithDotNetImports context HostPermissions.Native bindings program |> unwrap).Value with
@@ -209,26 +219,32 @@ let nullable = Linq.Enumerable.ToDictionary [1;2] (fun n -> n = 1) (fun n -> if 
         Assert.That(formatted, Is.EqualTo(expected))
 
     [<Test>]
-    member _.``Use and manual disposal preserve identity order and results across serialized and compiled targets`` () =
+    member _.``Explicit disposal preserves identity order and results across serialized and compiled targets`` () =
         let prepared,program = prepare """import dotnet::System.IO as IO
 import dotnet::System.Text.Json as Json
 let write (data: IO.MemoryStream) =
-    use stream = data
-    use writer = IO.StreamWriter stream
+    let stream = data
+    let writer = IO.StreamWriter stream
     writer.Write "ok"
-    stream.Length
+    let size = stream.Length
+    writer.Dispose()
+    size
 let read () =
-    use doc = Json.JsonDocument.Parse "42"
-    doc.RootElement.GetInt32()
+    let doc = Json.JsonDocument.Parse "42"
+    let n = doc.RootElement.GetInt32()
+    doc.Dispose()
+    n
 let data = IO.MemoryStream()
 let during = write data
 let manual = IO.MemoryStream()
 let alias = manual
 let before = alias.CanRead
 manual.Dispose()
-use outer = IO.MemoryStream()
-[during = 0; data.CanRead = false; data.ToArray() = [111;107]; before;
- alias.CanRead = false; outer.CanRead; read() = 42]"""
+let outer = IO.MemoryStream()
+let results = [during = 0; data.CanRead = false; data.ToArray() = [111;107]; before;
+ alias.CanRead = false; outer.CanRead; read() = 42]
+outer.Dispose()
+results"""
         let context = { ScriptName = None; Arguments = [] }
         let bindings = prepared.Bindings |> List.map (fun b -> b.Function, b.Method)
         match (LirInterpreter.executeWithDotNetImports context HostPermissions.Native bindings program |> unwrap).Value with

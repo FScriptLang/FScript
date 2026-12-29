@@ -80,8 +80,10 @@ let pair = Bcl.Tuple.Create "a" 23
     [<Test>]
     member _.``Indexer receivers can be inferred in callbacks``() =
         let source = """import dotnet::System.Text.Json as J
-use document = J.JsonDocument.Parse "[41,42]"
-List.map (fun x -> x[1].GetInt32()) [document.RootElement]"""
+let document = J.JsonDocument.Parse "[41,42]"
+let scores = List.map (fun x -> x[1].GetInt32()) [document.RootElement]
+document.Dispose()
+scores"""
         Assert.That(run source, Is.EqualTo("[42]"))
 
     [<Test>]
@@ -103,14 +105,17 @@ List.map (fun x -> x[1].GetInt32()) [document.RootElement]"""
         let source = """import dotnet::System.IO as IO
 import dotnet::System.Net.Http as Http
 import dotnet::System.Threading.Tasks as Tasks
-use content = Http.StringContent "hello"
-use reader = IO.StringReader ""
-use stream = IO.MemoryStream()
+let content = Http.StringContent "hello"
+let reader = IO.StringReader ""
+let stream = IO.MemoryStream()
 let flushed = stream.FlushAsync() |> Task.await
 let eof = reader.ReadLineAsync() |> Task.await
 let text = content.ReadAsStringAsync() |> Task.continueWith String.length
 let bytes = content.ReadAsByteArrayAsync() |> Task.await
 let results = Task.awaitAll [text; Tasks.Task.FromResult 42]
+stream.Dispose()
+reader.Dispose()
+content.Dispose()
 [flushed = (); eof = None; results = [5;42]; bytes = [104;101;108;108;111]]
 """
         let result = ScriptHost.loadSourceWithDotNetImports asyncHost source
@@ -120,8 +125,10 @@ let results = Task.awaitAll [text; Tasks.Task.FromResult 42]
     member _.``Async HTTP calls type check without sending a request``() =
         let source = """import dotnet::System.Net.Http as Http
 let read (client: Http.HttpClient) (url: string) =
-    use response = client.GetAsync url |> Task.await
-    response.Content.ReadAsStringAsync() |> Task.await
+    let response = client.GetAsync url |> Task.await
+    let text = response.Content.ReadAsStringAsync() |> Task.await
+    response.Dispose()
+    text
 let get (client: Http.HttpClient) (url: string) = client.GetStringAsync url
 42"""
         Assert.That((ScriptHost.loadSourceWithDotNetImports asyncHost source).LastValue |> Pretty.valueToString,Is.EqualTo("42"))
@@ -152,11 +159,14 @@ let get (client: Http.HttpClient) (url: string) = client.GetStringAsync url
     [<Test>]
     member _.``HTTP messages and content can be inspected without sending a request`` () =
         let source = """import dotnet::System.Net.Http as Http
-use client = Http.HttpClient()
-use request = Http.HttpRequestMessage Http.HttpMethod.Post "https://example.com"
-use content = Http.StringContent "hello"
+let client = Http.HttpClient()
+let request = Http.HttpRequestMessage Http.HttpMethod.Post "https://example.com"
+let content = Http.StringContent "hello"
 let updated = { request with Content = content }
-(request.Method.Method, client.Timeout.TotalSeconds > 0.0, Option.isSome updated.Content)"""
+let result = (request.Method.Method, client.Timeout.TotalSeconds > 0.0, Option.isSome updated.Content)
+request.Dispose()
+client.Dispose()
+result"""
         Assert.That(run source, Is.EqualTo("""("POST", true, true)"""))
         Assert.Throws<TypeException>(Action(fun () -> DotNetImports.prepareSource HostInterop.empty [] source |> ignore)) |> ignore
 
@@ -233,73 +243,41 @@ let (present,found) = Generic.CollectionExtensions.Remove { [1] = "one" } 1
             DotNetImports.prepareSource trusted [] (collectionImports + body) |> ignore)) |> ignore
 
     [<Test>]
-    member _.``Nested use flushes a writer before closing the stream and preserves the body value`` () =
+    member _.``Disposing a writer flushes its bytes and closes the stream`` () =
         let result = run (io + """let write (data: IO.MemoryStream) =
-    use stream: IO.MemoryStream = data
-    use writer = IO.StreamWriter stream
+    let stream: IO.MemoryStream = data
+    let writer = IO.StreamWriter stream
     writer.Write "ok"
-    stream.Length
+    let size = stream.Length
+    writer.Dispose()
+    size
 let data = IO.MemoryStream()
 let during = write data
 (during, data.CanRead, data.ToArray())""")
         Assert.That(result, Is.EqualTo("(0, false, [111;107])"))
 
     [<Test>]
-    member _.``Use disposes the original even with shadowing and a Dispose extension`` () =
+    member _.``Dispose obeys extension precedence and an interface qualifier selects the contract`` () =
         let result = run (io + """let Dispose (this value: IO.MemoryStream) = ()
-let first = IO.MemoryStream()
-let second = IO.MemoryStream()
-let read () =
-    use stream = first
-    let stream = second
-    stream.CanRead
-let before = read()
-(before, first.CanRead, second.CanRead)""")
-        Assert.That(result, Is.EqualTo("(true, false, true)"))
-
-    [<Test>]
-    member _.``Let keeps aliases open until explicit Dispose and use supports IDisposable`` () =
-        let result = run (io + """let close (stream: IO.Stream) = stream.Dispose()
-let closeInterface (item: Bcl.IDisposable) =
-    use _ = item
-    ()
 let stream = IO.MemoryStream()
 let alias = stream
-let before = alias.CanRead
 stream.Dispose()
+let before = alias.CanRead
+Bcl.IDisposable.Dispose stream
 (before,alias.CanRead)""")
         Assert.That(result, Is.EqualTo("(true, false)"))
 
     [<Test>]
-    member _.``Top level use cleans up after computing the script result`` () =
-        let host = ScriptHost.loadSourceWithDotNetImports trusted (io + """use stream = IO.MemoryStream()
-(stream.CanRead,stream)""")
+    member _.``A returned resource stays open until its owner disposes it`` () =
+        let host = ScriptHost.loadSourceWithDotNetImports trusted (io + """let create () =
+    let stream = IO.MemoryStream()
+    stream
+create()""")
         match host.LastValue with
-        | VTuple [VBool true; VHostManaged value] -> Assert.That((value.Payload :?> MemoryStream).CanRead, Is.False)
+        | VHostManaged value ->
+            use stream = value.Payload :?> MemoryStream
+            Assert.That(stream.CanRead, Is.True)
         | value -> Assert.Fail(sprintf "Unexpected value %A" value)
-
-    [<Test>]
-    member _.``Use evaluates the initializer once and a captured alias observes disposal`` () =
-        let result = run (io + """let counter = IO.MemoryStream()
-let acquire () =
-    counter.WriteByte 1
-    IO.MemoryStream()
-let create () =
-    use stream =
-        acquire()
-    fun () -> stream.CanRead
-let after = create()
-let count = counter.Length
-counter.Dispose()
-(count, after())""")
-        Assert.That(result, Is.EqualTo("(1, false)"))
-
-    [<TestCase("use n = 1")>]
-    [<TestCase("use uri = Bcl.UriBuilder()")>]
-    [<TestCase("use stream = Some (IO.MemoryStream())")>]
-    member _.``Use requires a synchronous disposable object`` (source: string) =
-        let error = Assert.Throws<TypeException>(Action(fun () -> run (io + source) |> ignore)) |> nonNull
-        Assert.That(error.Message, Does.Contain("IDisposable"))
 
     [<Test>]
     member _.``A System import alone enables primitive properties and methods with canonical widths`` () =

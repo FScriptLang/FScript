@@ -15,10 +15,12 @@ let processArgs: string list = Bcl.Environment.GetCommandLineArgs()
 let names = ["reports"; "2026"; "sales.csv"]
 let relativePath = IO.Path.Combine names
 // Parse supplies the CLR default for options. Use (options: ...) to override it.
-// Read the number before use disposes the document at the end of the block.
+// Extract the number while the document is open, then release it.
 let readNumber (text: string) =
-    use document = Json.JsonDocument.Parse (json: text)
-    document.RootElement.GetInt32()
+    let document = Json.JsonDocument.Parse (json: text)
+    let number = document.RootElement.GetInt32()
+    document.Dispose()
+    number
 let magnitude = Bcl.Math.Abs (readNumber "-42")
 let scale = Bcl.Math.Abs (0.0 - 0.5)
 // Importing System enables instance members on strings, integers, floats and booleans.
@@ -93,11 +95,13 @@ let matched = Rx.Regex.IsMatch "Hello" "^hello$" options
 let enums = (date.DayOfWeek, weekend, matched, options.has Rx.RegexOptions.IgnoreCase)
 
 // Construct a request locally. No network request is sent.
-use request = Http.HttpRequestMessage Http.HttpMethod.Get "https://example.com"
+let request = Http.HttpRequestMessage Http.HttpMethod.Get "https://example.com"
 // MatchCollection becomes a list. ToDictionary returns an immutable FScript map.
 let matches = Rx.Regex.Matches "red blue" "[a-z]+"
 let words = List.map (fun m -> m.Value) matches
 let byLength = Linq.Enumerable.ToDictionary words String.length
 let word = Generic.CollectionExtensions.GetValueOrDefault byLength 4 "missing"
 
-(basics, conversions, objects, outputs, enums, request.Method.Method, word)
+let verb = request.Method.Method
+request.Dispose()
+(basics, conversions, objects, outputs, enums, verb, word)

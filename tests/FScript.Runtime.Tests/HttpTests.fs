@@ -21,9 +21,12 @@ type HttpTests() =
         use server = new HttpTestServer(HttpTestServer.Reply("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"))
         let source = $"""import dotnet::System.Net.Http as Net
 let handler = {{ Net.HttpClientHandler() with UseProxy = false }}
-use client = Net.HttpClient handler
-use response = client.GetAsync "{server.Url}" |> Task.await
-response.Content.ReadAsStringAsync() |> Task.await"""
+let client = Net.HttpClient handler
+let response = client.GetAsync "{server.Url}" |> Task.await
+let text = response.Content.ReadAsStringAsync() |> Task.await
+response.Dispose()
+client.Dispose()
+text"""
         let host = HostInterop.ofExternsWithPermissions (HostPermissions.Native ||| HostPermissions.Threading) TaskFunctions.all
         let actual = ScriptHost.loadSourceWithDotNetImports host source
         Assert.That(Pretty.valueToString actual.LastValue, Is.EqualTo("\"ok\""))
@@ -36,11 +39,16 @@ response.Content.ReadAsStringAsync() |> Task.await"""
         use server = new HttpTestServer(HttpTestServer.Reply("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"))
         let source = $"""import dotnet::System.Net.Http as Net
 let handler = {{ Net.HttpClientHandler() with UseProxy = false; AllowAutoRedirect = false }}
-use client = Net.HttpClient handler
-use request = Net.HttpRequestMessage Net.HttpMethod.Get "{server.Url}"
-use response = client.Send request
-use body = response.Content.ReadAsStream()
-(response.IsSuccessStatusCode, body.ReadByte(), body.ReadByte())"""
+let client = Net.HttpClient handler
+let request = Net.HttpRequestMessage Net.HttpMethod.Get "{server.Url}"
+let response = client.Send request
+let body = response.Content.ReadAsStream()
+let result = (response.IsSuccessStatusCode, body.ReadByte(), body.ReadByte())
+body.Dispose()
+response.Dispose()
+request.Dispose()
+client.Dispose()
+result"""
         let trusted = HostInterop.withPermissions HostPermissions.Native HostInterop.empty
         let actual = ScriptHost.loadSourceWithDotNetImports trusted source
         Assert.That(Pretty.valueToString actual.LastValue, Is.EqualTo("(true, 111, 107)"))

@@ -1580,19 +1580,23 @@ import dotnet::System.Text.RegularExpressions as Rx
 import dotnet::System.IO as IO
 import dotnet::System.Net.Http as Http
 import dotnet::System.Collections.Generic as Generic
-use request = Http.HttpRequestMessage Http.HttpMethod.Get "https://example.com"
-use content = Http.StringContent "hello"
+let request = Http.HttpRequestMessage Http.HttpMethod.Get "https://example.com"
+let content = Http.StringContent "hello"
 let matches = Rx.Regex.Matches "a1b2" "[0-9]"
 let bySize = Linq.Enumerable.ToDictionary ["bb";"a"] String.length
 let collections = (request.Method.Method, List.length matches, Generic.CollectionExtensions.GetValueOrDefault bySize 2 "missing")
+content.Dispose()
+request.Dispose()
 let scoped (stream: IO.MemoryStream) =
-    use copy = stream
-    use doc = Json.JsonDocument.Parse "42"
-    (copy.CanRead, doc.RootElement.GetInt32())
+    let doc = Json.JsonDocument.Parse "42"
+    let result = (stream.CanRead, doc.RootElement.GetInt32())
+    doc.Dispose()
+    stream.Dispose()
+    result
 let owned = IO.MemoryStream()
 let during = scoped owned
 let manual = IO.MemoryStream()
-manual.Dispose()
+Bcl.IDisposable.Dispose manual
 let resources = (during, owned.CanRead, manual.CanRead)
 let factor = 2
 let doubled = Linq.Enumerable.Select [1;2] (fun n -> n * factor)
@@ -1688,13 +1692,19 @@ parse "17"
         let dir = fixture.Directory
         let script = Path.Combine(dir,"main.fss")
         let source = """import nuget::FScript.Cli.Tests.Fixtures.Valid as Api
+let resource = Api.ExplicitResource 40
+let changed = { resource with Value = 41 }
+let number = changed.Read 1
+let indexed = resource[2]
+let shared = Api.IAlternate.Shared resource
+resource.Dispose()
 let slot: Api.Slot<int> = Api.Slot<int> 10
 let view: Api.IReadSlot<int> = Api.Slots.View slot
 let before = slot[0]
 let updated = { slot with Value = 42 }
 let text = Api.Slots.StringSlot "abc"
-(before, slot["first"], view[0], Api.Slots.Read slot, updated.Echo "ok", text.Value)
+(before, slot["first"], view[0], Api.Slots.Read slot, updated.Echo "ok", text.Value, number, indexed, shared, resource.Closed)
 """
         File.WriteAllText(script,source)
         let stdout = compiledOutput dir script target (Path.Combine(dir,"output"))
-        Assert.That(stdout.Trim(), Is.EqualTo("""(10, 42, 42, 42, "ok", "abc")"""))
+        Assert.That(stdout.Trim(), Is.EqualTo("""(10, 42, 42, 42, "ok", "abc", 42, 43, -41, true)"""))

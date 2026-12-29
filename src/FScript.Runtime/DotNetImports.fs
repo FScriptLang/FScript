@@ -28,6 +28,7 @@ module DotNetImports =
           Signature: FScript.Language.Type
           Return: FScript.Language.Type
           Outputs: (int * FScript.Language.Type) list
+          InterfaceFallback: bool
           Rank: int * int * int
           Arity: int
           Plan: (Candidate * Input list) option
@@ -393,6 +394,8 @@ module DotNetImports =
                 a.AttributeType.FullName = "System.Diagnostics.CodeAnalysis.RequiresUnreferencedCodeAttribute") then
             reject "Generic method requires dynamic code or unreferenced metadata"
         elif method.CallingConvention.HasFlag CallingConventions.VarArgs then reject "Variable argument list"
+        elif setter && declaring.IsValueType && (nonNull method.DeclaringType).IsInterface then
+            reject "Interface setters on structs would update a boxed copy"
         elif instance && declaring.IsValueType && not (getter || setter ||
                 readonlyMember declaring.CustomAttributes || readonlyMember method.CustomAttributes) then
             reject "Potentially mutating struct method"
@@ -457,7 +460,8 @@ module DotNetImports =
                     let resultType = combinedResult returnType projectedOutputs
                     let types = if args.IsEmpty && not (getter && instance) then [TUnit] else List.map _.Script args
                     let types = if instance then receiverType register declaring :: types else types
-                    yield { Method = method; Shapes = shapes; Plan = None; Arity = types.Length; Return = returnType; Outputs = projectedOutputs
+                    yield { Method = method; InterfaceFallback = instance && not declaring.IsInterface && (nonNull method.DeclaringType).IsInterface
+                            Shapes = shapes; Plan = None; Arity = types.Length; Return = returnType; Outputs = projectedOutputs
                             Rank = (List.sumBy _.CollectionCost args, List.sumBy _.Numeric args, List.sumBy _.Lift args)
                             Signature = List.foldBack (fun arg rest -> TFun(arg, rest)) types resultType } ]
             | _ ->
@@ -482,7 +486,7 @@ module DotNetImports =
                 match c.Plan with
                 | None -> 0
                 | Some(_,inputs) -> inputs |> List.sumBy (function Supplied _ -> 0 | _ -> 1)
-            c.Rank,defaults,not c.Outputs.IsEmpty,c.Method.IsGenericMethod
+            c.InterfaceFallback,c.Rank,defaults,not c.Outputs.IsEmpty,c.Method.IsGenericMethod
         let best = choices |> List.map rank |> List.min
         choices |> List.filter (fun c -> rank c = best)
 
@@ -504,6 +508,23 @@ module DotNetImports =
         elif memberName = indexer then label + "[]"
         else label + "." + memberName
 
+    // Keep the interface MethodInfo for invocation and code generation. The
+    // concrete receiver remains the first parameter of the FScript signature.
+    let private interfaces available (declaring: System.Type) instance =
+        if instance && objectType available declaring then
+            declaring.GetInterfaces() |> Array.filter (objectType available)
+        else Array.empty
+
+    let private explicitImplementation (declaring: System.Type) (method: MethodBase) =
+        let owner = nonNull method.DeclaringType
+        if not owner.IsInterface || declaring.IsInterface then true
+        else
+            let mapping = declaring.GetInterfaceMap owner
+            mapping.InterfaceMethods |> Array.tryFindIndex (fun m -> (m :> MethodBase) = method)
+            |> Option.exists (fun index ->
+                let target = mapping.TargetMethods[index]
+                isNull target || not target.IsPublic || target.Name <> method.Name || (nonNull target.DeclaringType).IsInterface)
+
     let private discover available register span (declaring: System.Type) instance memberName updating =
         let name = memberDisplay declaring memberName
         let flags =
@@ -511,17 +532,9 @@ module DotNetImports =
             elif primitiveReceivers |> List.exists (fun (_,native) -> native = declaring) then
                 BindingFlags.Public ||| BindingFlags.Instance ||| BindingFlags.DeclaredOnly
             else BindingFlags.Public ||| BindingFlags.Instance
-        // CLR reflection on an interface omits inherited instance members.
-        // Query each supported base interface once, retaining its declaring type.
-        let owners =
-            if instance && declaring.IsInterface then
-                Array.append [|declaring|] (declaring.GetInterfaces() |> Array.filter (objectType available))
-            else [|declaring|]
+        let owners = Array.append [|declaring|] (interfaces available declaring instance)
         let methods =
-            if instance && memberName = Ast.disposeMember then
-                // Bind the contract even for explicit interface implementations.
-                [| (typeof<IDisposable>.GetMethod("Dispose") |> nonNull) :> MethodBase |]
-            elif memberName = indexer then
+            if memberName = indexer then
                 // Only the default indexed property can use C# bracket access.
                 // Inspect metadata without executing any attributes or getters.
                 owners |> Array.collect (fun owner ->
@@ -543,7 +556,7 @@ module DotNetImports =
                 else constructors
             else
                 let properties =
-                    owners |> Array.collect (fun t -> t.GetProperties(flags))
+                    owners |> Array.collect (fun t -> t.GetMember(memberName, MemberTypes.Property, flags) |> Array.map (fun p -> p :?> PropertyInfo))
                     |> Array.filter (fun p -> p.Name = memberName && p.GetIndexParameters().Length = 0)
                     |> Array.choose (fun p ->
                         let accessor = if updating then p.GetSetMethod() else p.GetGetMethod()
@@ -551,16 +564,18 @@ module DotNetImports =
                             not updating || not (m.ReturnParameter.GetRequiredCustomModifiers()
                                 |> Array.exists (fun t -> t.FullName = "System.Runtime.CompilerServices.IsExternalInit"))))
                 if updating && properties.Length = 0 then report span name (MissingMember "writable public property") [] []
-                if properties.Length > 0 then properties |> Array.map (fun m -> m :> MethodBase)
-                else
-                    owners |> Array.collect (fun t -> t.GetMethods(flags))
-                    |> Array.filter (fun m -> m.Name = memberName && not m.IsSpecialName)
-                    |> Array.map (fun m -> m :> MethodBase)
+                let ordinary =
+                    if updating then Array.empty else
+                    owners |> Array.collect (fun t -> t.GetMember(memberName, MemberTypes.Method, flags))
+                    |> Array.choose (function :? MethodInfo as m when not m.IsSpecialName -> Some m | _ -> None)
+                Array.append properties ordinary |> Array.map (fun m -> m :> MethodBase)
         let methods =
             if owners.Length = 1 then methods
             else
+                let methods = methods |> Array.filter (explicitImplementation declaring)
                 methods |> Array.filter (fun m ->
                     methods |> Array.exists (fun other ->
+                        (nonNull m.DeclaringType).IsInterface && (nonNull other.DeclaringType).IsInterface &&
                         m.DeclaringType <> other.DeclaringType &&
                         (nonNull m.DeclaringType).IsAssignableFrom(other.DeclaringType) &&
                         Array.map (fun (p: ParameterInfo) -> p.ParameterType) (m.GetParameters()) = Array.map (fun (p: ParameterInfo) -> p.ParameterType) (other.GetParameters())) |> not)
@@ -1155,7 +1170,9 @@ module DotNetImports =
         let candidates =
             choices |> List.map (fun (c: Candidate) ->
                 let signature = match c.Signature with TFun(_,t) when site.Offset = 1 -> t | t -> t
-                { ClrSignature = string c.Method; ScriptType = signature })
+                let owner = nonNull c.Method.DeclaringType
+                let label = if owner.IsInterface then $"{displayType owner} — {c.Method}" else string c.Method
+                { ClrSignature = label; ScriptType = signature })
             |> List.sortBy (fun c -> c.ClrSignature, Types.typeToString c.ScriptType)
         let rejected =
             match issue with
@@ -1226,7 +1243,7 @@ module DotNetImports =
                 fail span $"Conflicting CLR type identities for '{native.FullName}'."
             | _ -> types[name] <- native
             name
-        let add declaring instance memberName updating args span =
+        let addMember qualified declaring instance memberName updating args span =
             let key = declaring, instance, memberName, updating
             let choices,rejected =
                 match cache.TryGetValue key with
@@ -1238,7 +1255,14 @@ module DotNetImports =
             let name = $"#dotnet{uses.Count}.{displayType declaring}.{memberName}"
             let offset = if instance then 1 else 0
             let supplied = List.length args
-            let attempts = choices |> List.map (adapt span offset args)
+            let attempts = choices |> List.map (fun c ->
+                match c.Signature with
+                | TFun(receiver,TFun(TUnit,result)) when qualified && args.IsEmpty ->
+                    // The explicit receiver is already an argument. Keep the
+                    // unit slot on the actual CLR binding, as for value.M().
+                    Ok { c with Signature = TFun(receiver,result); Arity = 1
+                                Plan = Some(c,[Supplied 0; Constant(EUnit span)]) }
+                | _ -> adapt span offset args c)
             let choices = attempts |> List.choose (function Ok c -> Some c | _ -> None) |> rankCandidates
             if choices.IsEmpty then
                 let at,reason = attempts |> List.pick (function Error e -> Some e | _ -> None)
@@ -1261,10 +1285,11 @@ module DotNetImports =
                             arguments c.Signature |> List.tryItem (i+offset)
                             |> Option.exists (fun t -> (arguments t).Length = count))
                         if matching.IsEmpty then remaining else matching) selected
-            sites[name] <- { Display = memberDisplay declaring memberName; Location = span; Offset = offset; Choices = selected
+            sites[name] <- { Display = memberDisplay declaring memberName; Location = span; Offset = (if qualified then 0 else offset); Choices = selected
                              Rejections = rejected; Arguments = Collections.Generic.Dictionary() }
             uses.Add(name, span)
             EVar(name,span), selected
+        let add = addMember false
         // Namespace imports are file-local, including when a file is inlined
         // into another module. Source-only scripts use None as their file key.
         let systemImports = Collections.Generic.HashSet<string option>()
@@ -1279,9 +1304,20 @@ module DotNetImports =
                     typeCache.Add(name,t)
                     t
             let closeType = closeType types lookup
-            let memberExpression declaring memberName supplied span =
-                let fn, choices = add declaring false memberName false supplied span
-                if accessor choices.Head.Method "get_" then EApply(fn,EUnit span,span) else fn
+            let memberExpression (declaring: System.Type) memberName supplied span =
+                if declaring.IsInterface && objectType available declaring && memberName <> ".ctor" &&
+                   declaring.GetMember(memberName, BindingFlags.Public ||| BindingFlags.Static).Length = 0 then
+                    // Interface-qualified calls take the receiver explicitly.
+                    // Ordinary imported argument widening checks its type.
+                    match supplied with
+                    | receiver::_ when CallArguments.label receiver |> Option.isSome ->
+                        fail span "Supply the interface receiver positionally."
+                    | _ ->
+                        let args = match supplied with [] -> [] | _::rest -> rest
+                        addMember true declaring true memberName false args span |> fst
+                else
+                    let fn, choices = add declaring false memberName false supplied span
+                    if accessor choices.Head.Method "get_" then EApply(fn,EUnit span,span) else fn
             { Import = fun ns span ->
                 if registration.Permissions &&& HostPermissions.Native <> HostPermissions.Native then
                     fail span "Direct .NET imports require Native permission."
@@ -1340,8 +1376,6 @@ module DotNetImports =
             match owner with
             | Some declaring ->
                 match expr with
-                | EFieldGet(_,field,span) when field = Ast.disposeMember && not (disposable declaring) ->
-                    fail span $"A 'use' binding requires System.IDisposable, but {declaring.FullName} does not implement it."
                 | EFieldGet(target,field,span) when declaring.IsEnum ->
                     let name = nativeName declaring
                     match FlagOperation.TryParse field with
@@ -1352,11 +1386,7 @@ module DotNetImports =
                     | _ -> fail span $"Unknown enum member '{field}'. Only [Flags] enums support combine, remove, toggle and has."
                 | ERecordUpdate(_,_,span) when declaring.IsEnum -> fail span "Enums have no writable properties."
                 | EFieldGet(target,field,span) ->
-                    let memberName =
-                        match field,supplied with
-                        | "Dispose", ([] | [EUnit _]) when disposable declaring -> Ast.disposeMember
-                        | _ -> field
-                    let fn, choices = add declaring true memberName false supplied span
+                    let fn, choices = add declaring true field false supplied span
                     let (Forall(vars,signature)) = (provisional (flexible types 1) "" choices).Scheme
                     match signature with
                     | TFun(_,result) -> Some(TypeInfer.MemberExpression(EApply(fn,target,span)),Forall(vars,result))
@@ -1470,7 +1500,7 @@ module DotNetImports =
                             Some(candidate,arguments bound.Signature))
                     let remaining = compatible |> List.choose (fun (c,inputs) ->
                         let dominated = compatible |> List.exists (fun (other,otherInputs) ->
-                            inputs = otherInputs && moreSpecific types (arguments other.Signature) (arguments c.Signature))
+                            (not other.InterfaceFallback || c.InterfaceFallback) && inputs = otherInputs && moreSpecific types (arguments other.Signature) (arguments c.Signature))
                         if dominated then None else Some c)
                     if remaining.IsEmpty then
                         match rejection with
@@ -1485,6 +1515,8 @@ module DotNetImports =
                     // overload once all available evidence has propagated.
                     let closed = choices |> List.filter (fun c -> not c.Method.IsGenericMethodDefinition)
                     let choices = if closed.IsEmpty then choices else closed
+                    let concrete = choices |> List.filter (fun c -> not c.InterfaceFallback)
+                    let choices = if concrete.IsEmpty then choices else concrete
                     let ranked = choices |> List.groupBy (fun c -> arguments c.Signature) |> List.collect (snd >> bestRanks)
                     let preferred = ranked |> List.groupBy _.Method |> List.collect (fun (_,group) ->
                         let lift c = let _,_,n = c.Rank in n
@@ -1645,7 +1677,7 @@ module DotNetImports =
                         { Name = name; Property = true; Parameters = []; Method = None; Signature = typ } ]
             else
                 let flags = BindingFlags.Public ||| (if instance then BindingFlags.Instance else BindingFlags.Static ||| BindingFlags.DeclaredOnly)
-                let owners = if instance && t.IsInterface then t :: List.ofArray(t.GetInterfaces()) else [t]
+                let owners = t :: List.ofArray(interfaces available t instance)
                 [ if not instance && not t.IsAbstract && (objectType available t || dictionaryShape true t) then yield ".ctor"
                   for owner in owners do
                       for p in owner.GetProperties flags do
@@ -1653,11 +1685,11 @@ module DotNetImports =
                               if p.GetIndexParameters().Length = 0 then yield p.Name
                               elif instance then yield indexer
                       for m in owner.GetMethods flags do
-                          if not m.IsSpecialName then yield m.Name
-                  if instance && disposable t then yield Ast.disposeMember ]
+                          if not m.IsSpecialName then yield m.Name ]
                 |> List.distinct |> List.collect projectMember
-                |> List.map (fun m -> if m.Name = Ast.disposeMember then { m with Name = "Dispose" } else m)
-                |> List.distinctBy (fun m -> m.Name,m.Parameters,m.Signature)
+                |> List.distinctBy (fun m ->
+                    let contract = m.Method |> Option.bind (fun methodInfo -> Option.ofObj methodInfo.DeclaringType) |> Option.filter _.IsInterface
+                    m.Name,m.Parameters,m.Signature,contract)
         let members instance t =
             cache.GetOrAdd((t,instance),fun _ ->
                 // A missing optional dependency can leave an otherwise usable
@@ -1675,13 +1707,24 @@ module DotNetImports =
         member _.Namespaces library = index library |> Map.toList |> List.map fst
         member _.Types library ns =
             visibleTypes.GetOrAdd((library,ns),fun _ -> listTypes library ns)
-        member _.Static library ns name =
+        member private _.QualifiedMembers (t: System.Type) =
+            let statics = members false t
+            if not (t.IsInterface && objectType available t) then statics else
+            let names = statics |> List.map _.Name |> Set.ofList
+            let qualified =
+                members true t |> List.choose (fun m ->
+                    if m.Name = indexer || names.Contains m.Name then None else
+                    let result = match m.Signature with TFun(TUnit,r) when not m.Property -> r | s -> s
+                    Some { m with Property = false; Parameters = ("receiver",false)::m.Parameters
+                                  Signature = TFun(TNamed(nativeName t),result) })
+            statics @ qualified
+        member this.Static library ns name =
             match (types library ns).TryFind (ns + "." + name) with
-            | Some [t] when not t.IsNested && not t.ContainsGenericParameters -> members false t
+            | Some [t] when not t.IsNested && not t.ContainsGenericParameters -> this.QualifiedMembers t
             | _ -> []
         /// Parse a type expression in the file's alias scope. No constructors
         /// or members run while completing a partial call in the editor.
-        member _.ClosedStatic (aliases: (string * bool * string) list) source =
+        member this.ClosedStatic (aliases: (string * bool * string) list) source =
             let known = Collections.Generic.Dictionary<string,System.Type>()
             let resolve span name =
                 match (name:string).Split('.') with
@@ -1712,7 +1755,7 @@ module DotNetImports =
                 | [SExpr(ETypeApply(EFieldGet(EVar(alias,_),name,_),args,span))] ->
                     let ns,typ,lookup = resolve span (alias+"."+name)
                     let t = closeType known lookup ns typ (List.map (argument span) args) span
-                    if objectType available t || dictionaryShape true t then members false t else []
+                    if objectType available t || dictionaryShape true t then this.QualifiedMembers t else []
                 | _ -> []
             with ParseException _ | TypeException _ | :? TypeLoadException | :? System.IO.FileNotFoundException -> []
         member private _.Receiver systemImported (nativeTypes: (string * System.Type) list) receiver =

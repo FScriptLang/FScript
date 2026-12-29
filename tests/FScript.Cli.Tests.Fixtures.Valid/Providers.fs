@@ -143,3 +143,29 @@ type Slots =
 
 type ReferenceOnly<'T when 'T : not struct>(value: 'T) =
     member _.Value = value
+
+type IReading =
+    abstract Value: int64 with get,set
+    abstract Item: int64 -> int64 with get
+    abstract Read: offset:int64 -> int64
+    abstract Label: unit -> string
+    abstract Shared: unit -> int64
+
+type IAlternate =
+    abstract Shared: unit -> int64
+
+type ExplicitResource(initial: int64) =
+    let mutable value = initial
+    member _.Label() = "public"
+    member _.Read(text: string) = text
+    member _.Closed = value < 0L
+    interface IReading with
+        member _.Value with get() = value and set v = value <- v
+        member _.Item with get i = value + i
+        member _.Read(offset) = value + offset
+        member _.Label() = "interface"
+        member _.Shared() = value
+    interface IAlternate with
+        member _.Shared() = -value
+    interface System.IDisposable with
+        member _.Dispose() = value <- -1L

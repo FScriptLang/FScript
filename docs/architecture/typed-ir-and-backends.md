@@ -174,15 +174,15 @@ When callback inference reveals a primitive receiver late, a typed local
 binding preserves single evaluation and lets extension lookup run again
 before CLR lookup.
 
-The parser lowers each `use` to a binding and a saved result followed by
-a compiler-only member call. The resource reference lies outside the body
-so shadowing cannot redirect cleanup. Top-level bindings capture a hidden
-alias and wrap the file result in reverse acquisition order. The import
-resolver checks the static receiver and binds the call to
-`System.IDisposable.Dispose`, including explicit interface implementations.
-The regular effectful import path preserves the ordering through optimization,
-serialization and code generation. This is normal-return sequencing with
-no exception unwinding or runtime resource registry.
+The runtime projects instance members from supported public interfaces
+using the CLR interface map. Implicit implementations already exposed by a
+public method are skipped. A fallback candidate retains the concrete receiver
+in its script signature and the interface method in its CLR link. Attribute
+checks, projection and overload resolution still apply. Interface-qualified
+calls expose the receiver as the first argument and use the normal reference
+conversion checks. Nullary methods reuse the argument wrapper to supply unit.
+Explicit disposal uses this same effectful call path. The parser and backends
+never schedule cleanup.
 
 During direct import preparation the optional call observer in
 `TypeInfer.prepareMemberCallsWithReceiverHints` records argument spans, inferred input types,
