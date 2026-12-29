@@ -1,0 +1,33 @@
+// rlgl applies the current rotation to both attributes as it batches vertices.
+[<export>] let vertex =
+    String.concat "\n"
+        [ "#version 330 core"
+          "in vec3 vertexPosition;"
+          "in vec3 vertexNormal;"
+          "uniform mat4 mvp;"
+          "out vec3 position;"
+          "out vec3 normal;"
+          "void main() {"
+          "    position = vertexPosition;"
+          "    normal = vertexNormal;"
+          "    gl_Position = mvp * vec4(position, 1.0);"
+          "}" ]
+
+[<export>] let fragment =
+    String.concat "\n"
+        [ "#version 330 core"
+          "in vec3 position;"
+          "in vec3 normal;"
+          "out vec4 color;"
+          "void main() {"
+          "    vec3 n = normalize(normal);"
+          "    if (!gl_FrontFacing) n = -n;"
+          "    vec3 light = normalize(vec3(4, 6, 5) - position);"
+          "    vec3 view = normalize(vec3(6, 3, 7) - position);"
+          "    vec3 warm = vec3(1.0, 0.94, 0.85);"
+          "    vec3 copper = vec3(0.78, 0.30, 0.12);"
+          "    float diffuse = max(dot(n, light), 0.0);"
+          "    float highlight = max(dot(n, normalize(light + view)), 0.0);"
+          "    float specular = diffuse > 0.0 ? pow(highlight, 56.0) : 0.0;"
+          "    color = vec4(copper * (0.22 + diffuse * warm) + 0.35 * specular * warm, 1.0);"
+          "}" ]

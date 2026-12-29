@@ -1,0 +1,115 @@
+import "lighting.fss" as Lighting
+import "teapot.fss" as Teapot
+import nuget::Raylib_cs as R
+import dotnet::System.Numerics as N
+import dotnet::System as Bcl
+
+// Raylib-cs returns a CBool struct. Its managed ToString returns "True" or "False".
+let asBool (value: R.CBool) = Bcl.Boolean.Parse (value.ToString())
+
+let degrees radians = radians * 180.0 / 3.141592653589793
+let camera =
+    let eye = N.Vector3 6.0 3.0 7.0
+    let target = N.Vector3 0.0 0.0 0.0
+    let up = N.Vector3 0.0 1.0 0.0
+    R.Camera3D eye target up (degrees 0.65) R.CameraProjection.Perspective
+
+let background = R.Color 0.055 0.075 0.11 1.0
+let rotation (seconds: float) = (0.12 * Bcl.Math.Sin seconds, seconds * 0.45)
+
+let emit (v: Teapot.Vertex) =
+    R.Rlgl.Normal3f v.Normal.X v.Normal.Y v.Normal.Z
+    R.Rlgl.Vertex3f v.Position.X v.Position.Y v.Position.Z
+
+// The body covers the center of the image at every rotation.
+// ColorToInt packs RGBA. Compare red with blue to reject the dark blue background.
+let copperAtCenter () =
+    let image = R.Raylib.LoadImageFromScreen()
+    let x = R.Raylib.GetRenderWidth() / 2
+    let y = R.Raylib.GetRenderHeight() / 2
+    let rgba = R.Raylib.ColorToInt (R.Raylib.GetImageColor image x y)
+    R.Raylib.UnloadImage image
+    let red = (rgba &&& 4278190080) / 16777216
+    let blue = (rgba &&& 65280) / 256
+    red > blue + 20
+
+let draw (shader: R.Shader) points verify =
+    let (pitch, yaw) = rotation (R.Raylib.GetTime())
+    R.Raylib.BeginDrawing()
+    R.Raylib.ClearBackground background
+    R.Raylib.BeginMode3D camera
+    R.Raylib.BeginShaderMode shader
+    R.Rlgl.PushMatrix()
+    R.Rlgl.Rotatef (degrees yaw) 0.0 1.0 0.0
+    R.Rlgl.Rotatef (degrees pitch) 1.0 0.0 0.0
+    R.Rlgl.Begin R.DrawMode.Triangles
+    List.iter emit points
+    R.Rlgl.End()
+    R.Rlgl.PopMatrix()
+    R.Raylib.EndShaderMode()
+    R.Raylib.EndMode3D()
+    // Read the back buffer before swapping it to the display.
+    let ok = if verify then copperAtCenter() else true
+    R.Raylib.EndDrawing()
+    ok
+
+let run title points frames =
+    R.Raylib.SetConfigFlags (R.ConfigFlags.ResizableWindow ||| R.ConfigFlags.Msaa4xHint)
+    R.Raylib.InitWindow 960 640 title
+    R.Raylib.SetTargetFPS 60
+    R.Rlgl.DisableBackfaceCulling()
+    let shader = R.Raylib.LoadShaderFromMemory Lighting.vertex Lighting.fragment
+    let rec loop n =
+        if asBool (R.Raylib.WindowShouldClose()) then frames = 0
+        else
+            let last = n + 1 = frames
+            let ok = draw shader points last
+            if last then ok else loop (n + 1)
+    let ok = loop 0
+    R.Raylib.UnloadShader shader
+    R.Raylib.CloseWindow()
+    ok
+
+// Exercise the mesh and managed imports without creating a graphics context.
+let checkFrame points (frame: int) =
+    let (pitch, yaw) = rotation (Bcl.Convert.ToDouble frame / 60.0)
+    let orientation = N.Quaternion.CreateFromYawPitchRoll yaw pitch 0.0
+    points |> List.forall (fun (v: Teapot.Vertex) ->
+        let normal = N.Vector3 v.Normal.X v.Normal.Y v.Normal.Z
+        let rotated = N.Vector3.Transform normal orientation
+        Bcl.Math.Abs (N.Vector3.Dot rotated rotated - 1.0) < 0.0001)
+
+let start headless frames =
+    let mesh = Teapot.generate 8
+    // Resolve the index buffer once, before entering the frame loop.
+    let vertices = mesh.Vertices |> List.indexed |> Map.ofList
+    let points = mesh.Indices |> List.choose (fun i -> vertices[i])
+    // 32 patches, each with a 9 by 9 grid and two triangles per cell.
+    let valid = List.length mesh.Vertices = 32 * 9 * 9 && List.length points = 32 * 8 * 8 * 6
+    let rec check n =
+        if n = frames then true
+        else if checkFrame mesh.Vertices n then check (n + 1)
+        else false
+    let ok =
+        if headless then valid && asBool (R.CBool true) && check 0
+        else valid && run mesh.Name points frames
+    if ok then ()
+    else
+        Bcl.Console.WriteLine "Teapot check failed."
+        Env.setExitCode 1
+
+let usage () =
+    Bcl.Console.WriteLine "Expected --frames N or --headless [N] with a positive frame count."
+    Env.setExitCode 2
+
+let bounded headless text =
+    match Int.tryParse text with
+    | Some count -> if count > 0 then start headless count else usage()
+    | None -> usage()
+
+match Env.Arguments with
+| [] -> start false 0
+| ["--headless"] -> start true 3
+| ["--headless"; count] -> bounded true count
+| ["--frames"; count] -> bounded false count
+| _ -> usage()

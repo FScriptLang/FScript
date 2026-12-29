@@ -50,6 +50,8 @@ dependencies before granting `Native`. To compile the same script, use
 `fscript compile samples/nuget/main.fss --target dotnet --output out/dates`.
 Run the result with `dotnet out/dates/main.dll`.
 
+The [teapot sample](../../samples/dotnet/teapot/README.md) imports Raylib-cs directly. It shows how to run a package with native dependencies in the interpreter and how to stage the native library for compiled output.
+
 The package ID and namespace can differ. For example, with `Humanizer.Core`
 version `2.14.1` declared in library mode, the following script returns
 `"people"`.

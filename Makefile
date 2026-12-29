@@ -49,6 +49,8 @@ smoke-tests:
 	dotnet run --project src/FScript -- samples/process/main.fss > /dev/null; \
 	echo "Running samples/dotnet/main.fss"; \
 	dotnet run --project src/FScript -- --permissions Native samples/dotnet/main.fss > /dev/null; \
+	echo "Running samples/dotnet/teapot (headless)"; \
+	dotnet run --project src/FScript -- --permissions Native samples/dotnet/teapot/main.fss -- --headless; \
 	echo "Running samples/debugging/main.fss"; \
 	dotnet run --project src/FScript -- samples/debugging/main.fss > /dev/null; \
 	echo "Running samples/ffi (headless)"; \

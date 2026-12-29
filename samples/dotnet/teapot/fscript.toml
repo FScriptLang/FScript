@@ -1,0 +1,4 @@
+[[runtime.packages]]
+name = "Raylib-cs"
+version = "7.0.2"
+mode = "library"
