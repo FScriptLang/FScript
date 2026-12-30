@@ -249,3 +249,13 @@ fi
     rmSync(fixture, {recursive: true, force: true});
   }
 });
+
+test('both macOS gates use a disposable runner and check its tools', () => {
+  for (const name of ['verify-macos-artifact', 'sign-and-notarize']) {
+    const job = tagged.jobs[name];
+    assert.equal(job['runs-on'], 'virtualrunner-macos');
+    assert.ok(job.steps.some(step => step.run?.includes('xcrun --find notarytool')));
+  }
+  assert.equal(tagged.jobs['sign-and-notarize'].environment, 'release');
+  assert.equal(stepUsing(tagged.jobs['sign-and-notarize'], 'actions/checkout').with.ref, '${{ github.sha }}');
+});

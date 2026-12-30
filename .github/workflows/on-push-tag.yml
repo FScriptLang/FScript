@@ -127,7 +127,7 @@ jobs:
 
   verify-macos-artifact:
     needs: [validate-release, package-release]
-    runs-on: macos-15
+    runs-on: virtualrunner-macos
     env:
       BUILD_VERSION: ${{ needs.validate-release.outputs.version }}
     timeout-minutes: 15
@@ -137,14 +137,16 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Read workspace tool versions
-        id: tool-versions
-        uses: ./.github/actions/workspace-versions
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: ${{ steps.tool-versions.outputs.dotnet_sdk }}
+      - name: Verify the disposable Mac toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          versions="$(node .build/read-tool-versions.mjs)"
+          grep -Fx "dotnet_sdk=$(dotnet --version)" <<< "$versions"
+          grep -Fx "node=$(node -p 'process.versions.node.split(".")[0]')" <<< "$versions"
+          xcrun --find clang
+          xcrun --find notarytool
 
       - name: Download cross-built macOS CLI
         uses: actions/download-artifact@v4
@@ -166,7 +168,7 @@ jobs:
   sign-and-notarize:
     environment: release
     needs: [validate-release, release-ci, verify-macos-artifact]
-    runs-on: macos-latest
+    runs-on: virtualrunner-macos
     env:
       BUILD_VERSION: ${{ needs.validate-release.outputs.version }}
     steps:
@@ -174,16 +176,18 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: ${{ github.ref_name }}
+          ref: ${{ github.sha }}
 
-      - name: Read workspace tool versions
-        id: tool-versions
-        uses: ./.github/actions/workspace-versions
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ steps.tool-versions.outputs.node }}
+      - name: Verify the disposable Mac toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          versions="$(node .build/read-tool-versions.mjs)"
+          grep -Fx "dotnet_sdk=$(dotnet --version)" <<< "$versions"
+          grep -Fx "node=$(node -p 'process.versions.node.split(".")[0]')" <<< "$versions"
+          xcrun --find clang
+          xcrun --find notarytool
 
       - name: Download verified macOS build artifact
         uses: actions/download-artifact@v4
