@@ -7,6 +7,7 @@ module BuiltinTypes =
         { Name = "Environment"
           TypeParameters = []
           IsRecursive = false
+          RecursiveGroup = None
           IsPrivate = false
           PrivateFields = Set.empty
           Bounds = None

@@ -330,6 +330,23 @@ let ops =
 - Recursive union:
   - `type rec Tree = | Empty | Node of (int * Tree list)`
 
+A top-level recursive type group begins with `type rec` or `type rec private`.
+Start each subsequent declaration with `and` on a new line aligned with
+`type`. Write `rec` and the optional group-wide `private` only once. The
+ordinary layout rules apply to each record or union body.
+
+```fsharp
+type rec Expr =
+    | Number of int
+    | Call of Invocation
+and Invocation =
+    { Name: string
+      Arguments: Expr list }
+```
+
+See [mutually recursive types](supported-types.md#mutually-recursive-types)
+for visibility and generic argument rules.
+
 ## Inline type annotations in parameters
 - Parameter annotations accept inline record types:
   - structural: `let format_address (address: {| City: string; Zip: int |}) = ...`

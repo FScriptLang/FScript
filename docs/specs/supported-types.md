@@ -185,6 +185,30 @@ function that shadows a constructor follows its own allocation behavior.
 Built-in containers use postfix syntax in source and type displays, including
 `int list`, `int option`, `int task`, `int map`, and `string map[int]`.
 
+## Mutually recursive types
+
+A group can contain any number of record and union declarations. All names
+in the group are in scope in all its bodies. Each declaration keeps its own
+name, type parameters, fields or cases. A type name in a group must be unique.
+The optional `private` on the first declaration applies to every member.
+Integer ranges and backend imports cannot participate in a group.
+
+```fsharp
+type rec Tree<'a> = | Leaf of 'a | Branch of BranchData<'a>
+and BranchData<'item> = { Label: string; Children: Tree<'item> list }
+```
+
+Every edge in a reference cycle must stay within one explicit group, except
+for a standalone self-reference declared with `type rec`. On each cyclic
+edge, supply the referring declaration's own parameters unchanged and in order.
+The names may differ between declarations. Here `BranchData<'a list>` would be
+invalid because the recursive argument grows. Acyclic references follow the
+ordinary arity rules. Independent `type rec` statements do not form a group.
+
+Grouping types does not create cyclic values. Use ordinary constructors,
+records, lists and options to build finite values. See the [expression
+evaluator](../../samples/mutual-types.fss).
+
 ## Union constructors and matching
 - Union cases are constructors in expression position:
   - `let x = Circle 3`

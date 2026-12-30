@@ -66,13 +66,13 @@ let x =
 
 ### Recursive types
 - Recursive record declarations must be explicit: `type rec Name = { ... }`.
-- Mutual recursive type groups are not supported (`and` declarations are not available).
+- Start a mutually recursive group with `type rec`. Align each `and` with `type`. A group can mix records and discriminated unions.
 
 ### User-declared ADTs / discriminated unions
 - FScript supports top-level union declarations and union-case matching.
 - `type rec` is required for recursive union declarations, consistent with recursive records.
 - Constructor payloads are a single type; multiple payload values can be modeled with tuple payloads.
-- Mutual recursive type groups (`type ... and ...`) are not supported.
+- Recursive generic references must preserve the declared type parameters in order.
 
 ## Pattern matching differences
 - FScript supports wildcard, literal, tuple, list-cons, option, record, and union-case patterns in `match`.

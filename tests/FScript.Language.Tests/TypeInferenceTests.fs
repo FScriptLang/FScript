@@ -1131,3 +1131,23 @@ type IntegerRangeTests() =
     [<TestCase("let flip (x: bitwise) = ~x\nList.map flip [true]")>]
     member _.``Bitwise constraints reject unsupported types`` (source: string) =
         (fun () -> Helpers.infer source |> ignore) |> should throw typeof<TypeException>
+
+    [<TestCase("type rec A = | End | Next of B\ntype rec B = | Back of A")>]
+    [<TestCase("type rec A = { Next: B }\nand B = { Next: C }\ntype rec C = { Next: A option }")>]
+    [<TestCase("type rec A<'a> = | Next of B<'a list>\nand B<'b> = { Back: A<'b> option }")>]
+    [<TestCase("type rec A<'a,'b> = | Next of B<'b,'a>\nand B<'x,'y> = { Back: A<'x,'y> option }")>]
+    [<TestCase("type rec A = | End\nand A = | More")>]
+    [<TestCase("type rec A = | End\nand B = | Value of A\ntype B = { X: int }")>]
+    member _.``Rejects implicit cycles duplicate group names and irregular recursive arguments`` (source: string) =
+        (fun () -> Helpers.infer source |> ignore) |> should throw typeof<TypeException>
+
+    [<Test>]
+    member _.``Only cycle edges require regular generic arguments`` () =
+        let source = """type rec A<'a> = | Done of 'a | Continue of Step<'a>
+and Step<'b> = { Next: A<'b>; Metadata: Box<int> }
+and Box<'v> = { Value: 'v }
+let value = Continue { Next = Done "ok"; Metadata = { Value = 42 } }
+match value with
+| Continue { Metadata.Value = n } -> n
+| _ -> 0"""
+        Helpers.evalToString source |> should equal "42"

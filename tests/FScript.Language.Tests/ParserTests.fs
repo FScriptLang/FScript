@@ -969,3 +969,29 @@ nuget :: [2]""" with
     member _.``Constant patterns reject invalid or dynamic expressions even in dead branches`` text =
         let source = "match 0 with | 0 -> true | " + text + " -> false | _ -> false"
         (fun () -> Helpers.parse source |> ignore) |> should throw typeof<ParseException>
+
+    [<Test>]
+    member _.``A private recursive type group retains separate declaration spans`` () =
+        let source = """type rec private Expr =
+    | Number of int
+    | Call of Invocation
+and Invocation =
+    { Arguments: Expr list }
+and Root = { Body: Expr }"""
+        match Helpers.parse source with
+        | [SType a; SType b; SType c] ->
+            [a;b;c] |> List.map _.Name |> should equal ["Expr";"Invocation";"Root"]
+            [a;b;c] |> List.map _.Span.Start.Line |> should equal [1;4;6]
+            for d in [a;b;c] do
+                d.RecursiveGroup |> should equal (Some "Expr")
+                d.IsPrivate |> should equal true
+                d.IsRecursive |> should equal true
+        | _ -> Assert.Fail("Expected three type declarations")
+
+    [<TestCase("type A = { X: int }\nand B = { A: A }")>]
+    [<TestCase("type rec A = | End\nand B = 0..5")>]
+    [<TestCase("type rec A = | End\nand private B = { X: A }")>]
+    [<TestCase("type rec A = | End\nand")>]
+    [<TestCase("type rec A = | End and B = { X: A }")>]
+    member _.``Rejects malformed recursive type groups`` (source: string) =
+        (fun () -> Helpers.parse source |> ignore) |> should throw typeof<ParseException>

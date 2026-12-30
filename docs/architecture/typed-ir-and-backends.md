@@ -295,6 +295,15 @@ source -> parser/includes -> inference + resolved typed tree -> HIR -> LIR
 
 `FScript.Language` owns parsing, inference, and the reference evaluator and remains Fable-compatible. Its compiler inference path emits a recursive resolved typed tree in the same inference pass as the compatibility `TypedProgram`. Expressions carry final instantiated types, source spans, lexical reference kinds, primitive operations, and structural/named-record coercion evidence. Ordinary inference and evaluation APIs retain their direct path without constructing compiler telemetry.
 
+The parser preserves a separate `SType` and source span for every member
+of a recursive type group. `TypeDef.RecursiveGroup` holds the head name,
+qualified alongside the declaration during file imports. Before structural
+record expansion, inference finds strongly connected components of the
+declaration graph. Edges inside a component must preserve the group's
+identity and generic parameter order. Named references and applications
+keep the resulting types finite. Existing HIR and LIR declarations, generic
+specialization and runtime representations carry them without a new node.
+
 The parser lowers each `(Case name)` parameter to a parameter named by its parenthesized source spelling and a single-arm union match around the body. The spelling cannot collide with a source identifier. Keeping the parameter list intact preserves arity across recursive groups and curried functions. Inference checks coverage and binds the payload through the same path as an explicit match. Backends use their existing match lowering.
 
 Resolved inference assigns deterministic artifact-local IDs to builtins, externs, types, union cases, declarations, parameters, pattern bindings, and locals in source order. Type variables normalize independently of global inference counters. Non-recursive initializers see preceding bindings; recursive groups see every peer atomically. Repeated included source locations and shadowed names retain distinct lexical identities.

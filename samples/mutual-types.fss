@@ -1,0 +1,22 @@
+// A call contains arguments, each of which can itself be another call.
+type rec Expr =
+    | Number of int
+    | Call of Invocation
+and Invocation =
+    { Name: string
+      Arguments: Expr list }
+
+let rec evaluate (expr: Expr) =
+    match expr with
+    | Number n -> n
+    | Call invocation -> applyCall invocation
+and applyCall (invocation: Invocation) =
+    let values = List.map evaluate invocation.Arguments
+    match invocation.Name with
+    | "sum" -> List.fold (fun total n -> total + n) 0 values
+    | "product" -> List.fold (fun total n -> total * n) 1 values
+    | _ -> raise "Unknown function"
+
+let product = Call { Name = "product"; Arguments = [Number 6; Number 7] }
+let expression = Call { Name = "sum"; Arguments = [product; Number 1] }
+evaluate expression

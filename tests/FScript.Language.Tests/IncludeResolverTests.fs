@@ -386,3 +386,18 @@ let private count: Small = 1
         for name in ["count"; "node"] do
             let leak = declarations + "let leak = " + name
             (fun () -> Helpers.infer leak |> ignore) |> should throw typeof<TypeException>
+
+    [<Test>]
+    member _.``Recursive type groups keep their identity and privacy across file imports`` () =
+        withTempDir (fun dir ->
+            let declarations = """type rec private Expr = | Number of int | Call of Args
+and Args = { Items: Expr list }
+let private build n = Call { Items = [Number n] }
+let answer n = match build n with | Call { Items = Number x :: _ } -> x | _ -> 0
+"""
+            File.WriteAllText(Path.Combine(dir,"group.fss"), declarations)
+            let parse body =
+                IncludeResolver.parseProgramFromSourceWithIncludes dir (Path.Combine(dir,"main.fss")) ("import \"group.fss\" as Api\n" + body)
+                |> TypeInfer.inferProgram
+            parse "Api.answer 42" |> Eval.evalProgram |> Pretty.valueToString |> should equal "42"
+            (fun () -> parse "let leak (x: Api.Args) = x" |> ignore) |> should throw typeof<TypeException>)

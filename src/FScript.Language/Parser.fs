@@ -609,10 +609,13 @@ module Parser =
                     argsDone <- true
             args
 
-        and parseTypeDecl (backendImport: Attribute option) : Stmt =
-            let typeTok = stream.Expect(Type, "Expected 'type'")
-            let isRec = stream.Match(Rec)
-            let isPrivate = stream.Match(Private)
+        and parseTypeDecl (backendImport: Attribute option) (head: TypeDef option) : Stmt =
+            let typeTok = stream.Next()
+            let isRec = head.IsSome || stream.Match(Rec)
+            let isPrivate =
+                match head with
+                | Some first -> first.IsPrivate
+                | None -> stream.Match(Private)
             let privateFields = ResizeArray<string>()
             let nameTok = stream.ExpectIdent("Expected identifier after 'type'")
             let name =
@@ -749,7 +752,16 @@ module Parser =
                     | _ -> raise (ParseException { Message = "Import requires module path and member name: [<Import(\"module/path\", \"Member\")>]"; Span = attribute.Span }))
             let span = mkSpanFrom typeTok.Span endSpan
             recordFieldLabels span labels
-            SType { Name = name; TypeParameters = typeParameters; IsRecursive = isRec; IsPrivate = isPrivate; PrivateFields = Set.ofSeq privateFields; Bounds = bounds; Fields = fields; Cases = cases; Import = import; Span = span }
+            stream.SkipNewlines()
+            let group =
+                match head with
+                | Some first -> Some first.Name
+                | None when stream.Peek().Kind = And ->
+                    if not isRec || import.IsSome then
+                        raise (ParseException { Message = "Mutually recursive types require 'type rec' and cannot be backend imports"; Span = stream.Peek().Span })
+                    Some name
+                | None -> None
+            SType { Name = name; TypeParameters = typeParameters; IsRecursive = isRec; RecursiveGroup = group; IsPrivate = isPrivate; PrivateFields = Set.ofSeq privateFields; Bounds = bounds; Fields = fields; Cases = cases; Import = import; Span = span }
 
         and parsePattern () : Pattern =
             stream.SkipNewlines()
@@ -2100,7 +2112,7 @@ module Parser =
                 | Type ->
                     if exported then
                         raise (ParseException { Message = "Export attributes require a let declaration"; Span = stream.Peek().Span })
-                    parseTypeDecl backendImport
+                    parseTypeDecl backendImport None
                 | Let ->
                     match backendImport with
                     | Some attribute when exported -> raise (ParseException { Message = "Export cannot be combined with Import"; Span = attribute.Span })
@@ -2123,6 +2135,14 @@ module Parser =
             | _ ->
                 let stmt = parseStmt()
                 program.Add(stmt)
+                match stmt with
+                | SType first | SAttributed(_,SType first,_) when first.RecursiveGroup.IsSome ->
+                    while stream.Peek().Kind = And do
+                        let token = stream.Peek()
+                        if token.Span.Start.Column <> first.Span.Start.Column then
+                            raise (ParseException { Message = "'and' must align with 'type rec'"; Span = token.Span })
+                        program.Add(parseTypeDecl None (Some first))
+                | _ -> ()
                 stream.SkipNewlines()
         program |> Seq.toList
 

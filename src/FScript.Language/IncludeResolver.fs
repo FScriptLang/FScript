@@ -607,6 +607,7 @@ module IncludeResolver =
         let rewriteTypeDef (def: TypeDef) =
             { def with
                 Name = qualifySelfName def.Name
+                RecursiveGroup = Option.map qualifySelfName def.RecursiveGroup
                 Fields =
                     def.Fields
                     |> List.map (fun (name, t) -> name, rewriteTypeRef (typeRef def.Span) t)

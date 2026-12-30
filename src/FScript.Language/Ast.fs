@@ -9,6 +9,8 @@ type TypeDef =
     { Name: string
       TypeParameters: string list
       IsRecursive: bool
+      /// Qualified name of the first declaration in an explicit type rec ... and ... group.
+      RecursiveGroup: string option
       IsPrivate: bool
       PrivateFields: Set<string>
       Bounds: IntegerRange option

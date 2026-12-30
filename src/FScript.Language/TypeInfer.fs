@@ -873,91 +873,130 @@ module TypeInfer =
         | TFun (_, result) when arity > 0 -> functionReturnType (arity - 1) result
         | _ -> typ
 
-    let rec private typeFromRef (hostTypes: Map<string, Type>) (variables: Map<string, Type>) (decls: Map<string, TypeDef>) (stack: string list) (tref: TypeRef) : Type =
+    let rec private typeFromRef (hostTypes: Map<string, Type>) (variables: Map<string, Type>) (decls: Map<string, TypeDef>) (current: TypeDef) (tref: TypeRef) : Type =
         match tref with
         | TRRange range -> TBounded range
         | TRVariable name ->
             match variables.TryFind name with
             | Some typ -> typ
-            | None -> raise (TypeException { Message = $"Unbound type parameter '{name}"; Span = decls.[List.head stack].Span })
+            | None -> raise (TypeException { Message = $"Unbound type parameter '{name}"; Span = current.Span })
         | TRApplied (name, arguments) ->
-            let span = decls.[List.head stack].Span
+            let span = current.Span
             let resolved = resolveReferencedTypeName decls.Keys name span
             match decls.TryFind resolved with
             | Some def when not def.TypeParameters.IsEmpty && def.TypeParameters.Length = arguments.Length ->
-                if List.contains resolved stack then
-                    if resolved <> List.head stack || not def.IsRecursive then
-                        raise (TypeException { Message = $"Recursive reference to '{name}' requires its own 'type rec' declaration"; Span = span })
-                    if arguments <> List.map TRVariable def.TypeParameters then
-                        raise (TypeException { Message = $"Recursive type '{name}' must use its declared type parameters in order"; Span = span })
-                TApplied (resolved, List.map (typeFromRef hostTypes variables decls stack) arguments)
+                TApplied (resolved, List.map (typeFromRef hostTypes variables decls current) arguments)
             | Some def -> raise (TypeException { Message = $"Type '{name}' expects {def.TypeParameters.Length} type arguments"; Span = span })
             | None ->
                 match hostTypes.TryFind resolved with
                 | Some (TGenericDefinition (parameters, _)) when parameters.Length = arguments.Length ->
-                    TApplied (resolved, List.map (typeFromRef hostTypes variables decls stack) arguments)
+                    TApplied (resolved, List.map (typeFromRef hostTypes variables decls current) arguments)
                 | Some (TGenericDefinition (parameters, _)) ->
                     raise (TypeException { Message = $"Type '{name}' expects {parameters.Length} type arguments"; Span = span })
                 | _ -> raise (TypeException { Message = $"Unknown generic type '{name}'"; Span = span })
-        | TRForall _ -> raise (TypeException { Message = "Unexpected function type parameters"; Span = unknownSpan })
+        | TRForall _ -> raise (TypeException { Message = "Unexpected function type parameters"; Span = current.Span })
         | TRName name ->
             match builtinType name with
             | Some t -> t
             | None ->
-                let resolvedName = resolveReferencedTypeName decls.Keys name unknownSpan
+                let resolvedName = resolveReferencedTypeName decls.Keys name current.Span
                 match decls.TryFind resolvedName with
                 | Some def when not def.TypeParameters.IsEmpty ->
-                    raise (TypeException { Message = $"Type '{name}' expects {def.TypeParameters.Length} type arguments"; Span = decls.[List.head stack].Span })
+                    raise (TypeException { Message = $"Type '{name}' expects {def.TypeParameters.Length} type arguments"; Span = current.Span })
                 | Some { Bounds = Some range } -> TBounded { range with Name = Some resolvedName }
+                | Some def when def.Name = current.Name || def.RecursiveGroup.IsSome ||
+                                def.IsPrivate || not def.PrivateFields.IsEmpty || not def.Cases.IsEmpty ->
+                    TNamed resolvedName
                 | Some def ->
-                    match stack |> List.tryFindIndex ((=) resolvedName) with
-                    | Some 0 ->
-                        if def.IsRecursive then
-                            TNamed resolvedName
-                        else
-                            raise (TypeException { Message = $"Recursive type '{resolvedName}' requires 'type rec'"; Span = unknownSpan })
-                    | Some _ ->
-                        raise (TypeException { Message = "Mutual recursive types are not supported"; Span = unknownSpan })
-                    | None ->
-                        if def.IsPrivate || not def.PrivateFields.IsEmpty || not def.Cases.IsEmpty then
-                            TNamed resolvedName
-                        else
-                            def.Fields
-                            |> List.map (fun (field, t) -> field, typeFromRef hostTypes Map.empty decls (resolvedName :: stack) t)
-                            |> Map.ofList
-                            |> TRecord
+                    def.Fields
+                    |> List.map (fun (field, t) -> field, typeFromRef hostTypes Map.empty decls def t)
+                    |> Map.ofList
+                    |> TRecord
                 | None -> TNamed resolvedName
         | TRTuple ts ->
-            ts |> List.map (typeFromRef hostTypes variables decls stack) |> TTuple
+            ts |> List.map (typeFromRef hostTypes variables decls current) |> TTuple
         | TRFun (a, b) ->
-            TFun(typeFromRef hostTypes variables decls stack a, typeFromRef hostTypes variables decls stack b)
+            TFun(typeFromRef hostTypes variables decls current a, typeFromRef hostTypes variables decls current b)
         | TRPostfix (inner, suffix) ->
-            let resolved = typeFromRef hostTypes variables decls stack inner
+            let resolved = typeFromRef hostTypes variables decls current inner
             match suffix with
             | "list" -> TList resolved
             | "task" -> TTask resolved
             | "option" -> TOption resolved
             | "map" -> TMap (TString, resolved)
-            | _ -> raise (TypeException { Message = $"Unknown type suffix '{suffix}'"; Span = unknownSpan })
+            | _ -> raise (TypeException { Message = $"Unknown type suffix '{suffix}'"; Span = current.Span })
         | TRMap (keyType, valueType) ->
-            let key = typeFromRef hostTypes variables decls stack keyType
+            let key = typeFromRef hostTypes variables decls current keyType
             let resolvedKey = match key with | TBitwise _ | TNumeric _ -> TInt | _ -> key
-            TMap(resolvedKey, typeFromRef hostTypes variables decls stack valueType)
+            TMap(resolvedKey, typeFromRef hostTypes variables decls current valueType)
         | TRRecord fields ->
             fields
-            |> List.map (fun (name, t) -> name, typeFromRef hostTypes variables decls stack t)
+            |> List.map (fun (name, t) -> name, typeFromRef hostTypes variables decls current t)
             |> Map.ofList
             |> TRecord
         | TRStructuralRecord fields ->
             fields
-            |> List.map (fun (name, t) -> name, typeFromRef hostTypes variables decls stack t)
+            |> List.map (fun (name, t) -> name, typeFromRef hostTypes variables decls current t)
             |> Map.ofList
             |> TRecord
 
     let private fieldKey (definition: TypeDef) name =
         if definition.PrivateFields.Contains name then RecordField.privateKey definition.Name name else name
 
+    // Check declaration edges before expanding structural records. A cycle
+    // can go through a union payload, a private field or a generic argument.
+    let private validateTypeCycles (declarations: Map<string, TypeDef>) =
+        let references (d: TypeDef) =
+            let rec visit = function
+                | TRName ("int" | "float" | "bool" | "string" | "unit" | "numeric" | "bitwise") -> []
+                | TRName name -> [name, []]
+                | TRApplied(name,args) -> (name,args) :: List.collect visit args
+                | TRTuple items -> List.collect visit items
+                | TRRecord fields | TRStructuralRecord fields -> List.collect (snd >> visit) fields
+                | TRFun(a,b) | TRMap(a,b) -> visit a @ visit b
+                | TRPostfix(t,_) -> visit t
+                | TRRange _ | TRVariable _ | TRForall _ -> []
+            let fields = List.map snd d.Fields
+            let cases = List.choose snd d.Cases
+            fields @ cases |> List.collect visit |> List.choose (fun (name,args) ->
+                let target =
+                    if name.Contains(".") && not (declarations.ContainsKey name) then
+                        resolveReferencedTypeName declarations.Keys name d.Span
+                    else name
+                if declarations.ContainsKey target then Some(target,args) else None)
+        let edges = declarations |> Map.map (fun _ d -> references d)
+        // A reference is recursive exactly when both ends are in the same
+        // strongly connected component. Walk each direction once, so ordinary
+        // chains of non-recursive declarations do not need repeated searches.
+        let order = ResizeArray<string>()
+        let incoming = System.Collections.Generic.Dictionary<string,ResizeArray<string>>()
+        for name in declarations.Keys do incoming[name] <- ResizeArray()
+        let seen = System.Collections.Generic.HashSet<string>()
+        let rec visit name =
+            if seen.Add name then
+                for target,_ in edges[name] do
+                    incoming[target].Add name
+                    visit target
+                order.Add name
+        for name in declarations.Keys do visit name
+        let roots = System.Collections.Generic.Dictionary<string,string>()
+        let rec assign root name =
+            if not (roots.ContainsKey name) then
+                roots[name] <- root
+                for parent in incoming[name] do assign root parent
+        for i = order.Count - 1 downto 0 do assign order[i] order[i]
+        for KeyValue(name,d) in declarations do
+            for target,args in edges[name] do
+                if roots[target] = roots[name] then
+                    if target = name && not d.IsRecursive then
+                        raise (TypeException { Message = $"Recursive type '{name}' requires 'type rec'"; Span = d.Span })
+                    if target <> name && (d.RecursiveGroup.IsNone || d.RecursiveGroup <> declarations[target].RecursiveGroup) then
+                        raise (TypeException { Message = $"Declare mutually recursive types '{name}' and '{target}' together with 'type rec ... and ...'"; Span = d.Span })
+                    if args <> List.map TRVariable d.TypeParameters then
+                        raise (TypeException { Message = $"Recursive type '{name}' must use its declared type parameters in order"; Span = d.Span })
+
     let internal scriptTypeDefinitions hostTypes (declarations: Map<string, TypeDef>) =
+        validateTypeCycles declarations
         let definitions =
             declarations
             |> Map.map (fun name definition ->
@@ -965,7 +1004,7 @@ module TypeInfer =
                     definition.TypeParameters
                     |> List.mapi (fun index parameter -> parameter, TVar index)
                 let variables = Map.ofList parameters
-                let resolve = typeFromRef hostTypes variables declarations [name]
+                let resolve = typeFromRef hostTypes variables declarations definition
                 let body =
                     if definition.Bounds.IsSome then TBounded { definition.Bounds.Value with Name = Some name }
                     elif definition.Cases.IsEmpty then
@@ -979,33 +1018,6 @@ module TypeInfer =
                     let ids = parameters |> List.map (function _, TVar id -> id | _ -> failwith "Expected type parameter")
                     TGenericDefinition (ids, body))
 
-        if declarations |> Map.exists (fun _ definition -> not definition.TypeParameters.IsEmpty) then
-            let rec referenced typ =
-                seq {
-                    match typ with
-                    | TNamed name -> yield name
-                    | TApplied (name, arguments) ->
-                        yield name
-                        yield! Seq.collect referenced arguments
-                    | TTuple items -> yield! Seq.collect referenced items
-                    | TRecord fields -> yield! fields |> Map.values |> Seq.collect referenced
-                    | TUnion (_, cases) -> yield! cases |> Map.values |> Seq.choose id |> Seq.collect referenced
-                    | TList item | TOption item | TTask item -> yield! referenced item
-                    | TFun (left, right) | TMap (left, right) ->
-                        yield! referenced left
-                        yield! referenced right
-                    | _ -> ()
-                }
-            let edges = definitions |> Map.map (fun name typ ->
-                Types.definitionBody typ |> referenced |> Set.ofSeq |> Set.remove name)
-            for KeyValue(name, declaration) in declarations do
-                if not declaration.TypeParameters.IsEmpty then
-                    let visited = System.Collections.Generic.HashSet<string>()
-                    let rec reachesSelf reference =
-                        reference = name ||
-                        (visited.Add reference && (edges.TryFind reference |> Option.exists (Set.exists reachesSelf)))
-                    if edges.[name] |> Set.exists reachesSelf then
-                        raise (TypeException { Message = "Mutual recursive types are not supported"; Span = declaration.Span })
         definitions
 
     let private ensureSupportedMapKeyType (typeDefs: Map<string, Type>) (span: Span) (t: Type) =
@@ -2337,13 +2349,13 @@ module TypeInfer =
             (BuiltinTypes.typeDefs |> List.map (fun d -> d.Name, d))
             @ (program |> List.choose (function | SType d -> Some (d.Name, d) | _ -> None))
             |> Map.ofList
-        let rangeNames =
-            program |> List.choose (function SType d when d.Bounds.IsSome -> Some d.Name | _ -> None) |> Set.ofList
-        if not rangeNames.IsEmpty then
+        let uniqueNames =
+            program |> List.choose (function SType d when d.Bounds.IsSome || d.RecursiveGroup.IsSome -> Some d.Name | _ -> None) |> Set.ofList
+        if not uniqueNames.IsEmpty then
             let mutable seen = Set.empty
             for statement in program do
                 match statement with
-                | SType d when rangeNames.Contains d.Name ->
+                | SType d when uniqueNames.Contains d.Name ->
                     if Set.contains d.Name seen then
                         raise (TypeException { Message = $"Duplicate type declaration '{d.Name}'"; Span = d.Span })
                     seen <- Set.add d.Name seen

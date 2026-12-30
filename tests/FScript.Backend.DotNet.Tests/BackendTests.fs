@@ -579,6 +579,17 @@ let q = { p with Name = "Bob" }
     member _.``Generated formatting JSON XML and interpolation conform to the legacy evaluator`` (source: string) =
         Assert.That(Harness.execute (Harness.compile source), Is.EqualTo(Harness.legacy source))
 
+    [<TestCase("type rec Tree<'a> = | Leaf of 'a | Branch of BranchData<'a>\nand BranchData<'b> = { Label: string; Child: Tree<'b> }\nlet rec first (tree: Tree<'a>) : 'a =\n    match tree with\n    | Leaf x -> x\n    | Branch b -> first b.Child\nlet make x = Branch { Label = \"demo\"; Child = Leaf x }\n(first (make 42), first (make \"ok\"))")>]
+    [<TestCase("type rec Parent = { Name: string; Child: Child option }\nand Child = { Age: int; Parent: Parent }\nlet root: Parent = { Name = \"root\"; Child = None }\nlet kid: Child = { Age = 8; Parent = root }\nlet branch: Parent = { root with Child = Some kid }\nlet text = Json.serialize branch |> Option.defaultValue \"\"\nJson.deserialize<Parent> text = Some branch")>]
+    [<TestCase("type rec Top = | End | More of Step\nand Step = { Next: Next }\nand Next = { Value: int; Rest: Top }\nlet step: Step = { Next = { Value = 41; Rest = End } }\nlet next = { step with Next.Value = 42 }\nlet get (s: { Next.Value: int; Next.Rest: Top }) = s.Next.Value\nmatch More next with\n| More { Next.Rest = End } -> get next\n| _ -> 0")>]
+    member _.``Mutual type groups preserve behavior across compiled targets`` (source: string) =
+        let program = Harness.compile source
+        let expected = Harness.legacy source
+        Assert.That(Harness.execute program,Is.EqualTo(expected))
+        let target = (Harness.csharpAssembly [] program).GetType("Generated.Program") |> nonNull
+        let value = (target.GetMethod("Run") |> nonNull).Invoke(null,[||])
+        Assert.That((target.GetMethod("FormatResult") |> nonNull).Invoke(null,[|value|]),Is.EqualTo(expected))
+
     [<TestCase(true)>]
     [<TestCase(false)>]
     member _.``Generic JSON wrappers decode the specialized target`` (assemblyTarget: bool) =

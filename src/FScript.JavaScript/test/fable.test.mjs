@@ -315,3 +315,14 @@ test("match folds constant patterns and rejects runtime operands", () => {
   assert.equal(result.value, true);
   assert.throws(() => run("match 2 with | 1 + x -> true | _ -> false"));
 });
+
+test("mutually recursive records and unions retain generic arguments", () => {
+  const source = `type rec Tree<'a> = | Leaf of 'a | Branch of BranchData<'a>
+and BranchData<'a> = { Children: Tree<'a> list }
+let tree: Tree<int> = Branch { Children = [Leaf 42] }
+match tree with
+| Branch { Children = Leaf n :: _ } -> n
+| _ -> 0`;
+  assert.equal(run(source).value, 42n);
+  assert.throws(() => run(source.replace("and BranchData", "type rec BranchData")), error => error.phase === "type");
+});
