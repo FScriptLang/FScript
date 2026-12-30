@@ -4,6 +4,10 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+## [0.99]
+
+### [v0.99.0]
+
 - Verify and sign macOS releases in disposable Apple silicon virtual machines.
 - Declare mutually recursive records and unions, including generic types, with `type rec` and `and`.
 - Direct .NET and NuGet calls now select matching `ReadOnlySpan<T>` overloads for array and string inputs across interpreters and compiled targets.
@@ -62,6 +66,8 @@ All notable changes to FScript are documented in this file.
 - Compile unions whose case has the same name as the type in both the C# and .NET backends.
 - Write hexadecimal integers with `$` and group decimal or hexadecimal digits with underscores, as in `1_000_000` and `$FF_FF`.
 - Get both quotient and remainder with `Int.mod`, or keep using `%` for the remainder alone.
+
+**Full Changelog**: https://github.com/FScriptLang/FScript/compare/v0.98.1...v0.99.0
 
 ## [0.98]
 
