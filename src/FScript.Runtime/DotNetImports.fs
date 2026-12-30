@@ -822,9 +822,32 @@ module DotNetImports =
                         result <- context.Apply result (decode inputs[i] values[i])
                 if invoke.ReturnType = typeof<Void> then null else argument invoke.ReturnType result)
 
+    // Compare nullable annotations recursively, including element types. A
+    // nullable string/array must retain the distinction between null and empty.
+    let private spanTarget method =
+        let reader = lazy (Nullability.reader())
+        let rec equivalent input (t: System.Type) a b =
+            Nullability.nullable input a = Nullability.nullable input b &&
+            if t.HasElementType then
+                equivalent input (nonNull (t.GetElementType())) (Nullability.element true a) (Nullability.element true b)
+            else
+                t.GenericTypeArguments |> Array.mapi (fun i arg ->
+                    equivalent input arg (Nullability.generic i a) (Nullability.generic i b)) |> Array.forall id
+        let compatible (a: ParameterInfo) (b: ParameterInfo) upgrade =
+            let x,y = reader.Value a,reader.Value b
+            let input = a.Position >= 0 && not a.IsOut
+            if not upgrade then equivalent input a.ParameterType x y
+            else
+                not (Nullability.nullable true x) &&
+                (a.ParameterType = typeof<string> ||
+                 equivalent true (nonNull (a.ParameterType.GetElementType())) (Nullability.element true x) (Nullability.generic 0 y))
+        SpanOverloads.select compatible method
+
     let private bind name span (choice: Candidate) =
-        let method = choice.Method
-        let parameters = method.GetParameters() |> Array.map _.ParameterType
+        let original = choice.Method
+        let method = spanTarget original
+        let adapter = if method = original then None else Some(SpanOverloads.adapter original method)
+        let parameters = original.GetParameters() |> Array.map _.ParameterType
         let display = (method.DeclaringType |> nonNull).FullName + "." + method.Name
         let inputSlots = parameters |> Array.indexed |> Array.filter (fun (_,t) -> not t.IsByRef)
         let callbacks =
@@ -886,8 +909,9 @@ module DotNetImports =
                                 | Some factory -> factory.Value active context arg
                                 | None -> converters[i] arg)
                 let value =
-                    match method with
-                    | :? ConstructorInfo as ctor -> ctor.Invoke(inputs)
+                    match adapter,method with
+                    | Some call,_ -> call.Value.Invoke(target,inputs)
+                    | None,(:? ConstructorInfo as ctor) -> ctor.Invoke(inputs)
                     | _ ->
                         let value = method.Invoke(target, inputs)
                         if setter then target else value
@@ -1663,7 +1687,7 @@ module DotNetImports =
                           Signature = signature
                           Parameters = inputParameters c |> List.mapi (fun i p ->
                               defaultArg (Option.ofObj p.Name) $"arg{i+1}", p.IsOptional)
-                          Method = Some c.Method })
+                          Method = Some (spanTarget c.Method) })
                 with TypeException _ | :? System.IO.FileNotFoundException | :? TypeLoadException -> []
             if enumType available t then
                 let typ = TNamed(nativeName t)

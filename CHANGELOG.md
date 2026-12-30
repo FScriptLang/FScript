@@ -4,6 +4,7 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Direct .NET and NuGet calls now select matching `ReadOnlySpan<T>` overloads for array and string inputs across interpreters and compiled targets.
 - Render the Utah teapot with direct .NET and NuGet imports in the new Raylib-cs sample.
 - Pipe a value into the next positional parameter of a call with named arguments.
 - Match constant expressions such as `21 + 21` and exact combinations of imported flag enum members.

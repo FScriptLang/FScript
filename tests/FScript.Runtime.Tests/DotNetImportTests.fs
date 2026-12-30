@@ -669,11 +669,15 @@ let text = Bcl.String.Join None [Some "a"; None; Some "b"]
         Assert.That(run (prelude + $"Bcl.Environment.GetEnvironmentVariable \"{key}\""), Is.EqualTo("None"))
 
     [<Test>]
-    member _.``Exact integer width and arrays win while signed and unsigned ties are errors`` () =
+    member _.``Exact widths and paired span overloads win while signed and unsigned ties are errors`` () =
         let methodFor body = (DotNetImports.prepareSource trusted [] (prelude + body)).Bindings.Head.Method
         let parameters body = (methodFor body).GetParameters() |> Array.map _.ParameterType
         Assert.That(parameters "Bcl.Math.Abs 1", Is.EqualTo([|typeof<int64> |]))
-        Assert.That(parameters "Bcl.String.Join None [Some \"a\"]", Is.EqualTo([|typeof<string>; typeof<string[]> |]))
+        // The array wins over IEnumerable before pairing. The nullable
+        // separator stays a string and the nullable elements remain supported.
+        let span = typeof<obj>.Assembly.GetType("System.ReadOnlySpan`1") |> nonNull
+        Assert.That(parameters "Bcl.String.Join None [Some \"a\"]", Is.EqualTo([|typeof<string>; span.MakeGenericType(typeof<string>)|]))
+        Assert.That(run (prelude + "Bcl.String.Join None [Some \"a\"; None; Some \"b\"]"), Is.EqualTo("\"ab\""))
         try
             methodFor "let n: int = Bcl.Math.BigMul 1 2\nn" |> ignore
             Assert.Fail("Expected an ambiguous call")

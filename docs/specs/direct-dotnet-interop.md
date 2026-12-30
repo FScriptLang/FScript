@@ -729,6 +729,33 @@ enumerables outside the supported shapes, byref-like types and additional numeri
 types are excluded. Fields other than enum constants and task
 arguments remain unsupported.
 
+### Paired read-only span overloads
+
+Direct framework and NuGet imports first resolve an ordinary public method
+or constructor, including named arguments, defaults, generic inference and
+conversion ranking. An ambiguous call remains ambiguous. The resolver then
+prefers a **unique** matching overload on the same declaring type with one
+or more of these input substitutions:
+
+| Ordinary parameter | Paired parameter |
+| --- | --- |
+| `T[]` | `ReadOnlySpan<T>` |
+| `string` | `ReadOnlySpan<char>` |
+
+The member name, calling convention, generic arity and constraints, return
+type, parameter names, order, directions, defaults and remaining types must
+match. Compare generic signatures before substitution. Element types and
+nullability must agree. A nullable or optional input cannot itself become a
+span. If zero or multiple counterparts qualify, retain the original binding.
+Properties and indexers keep their existing accessors.
+
+All targets call the selected member. Matching signatures do not guarantee
+equivalent behavior. When an API implements the two overloads differently,
+the span implementation is observable. A failed conversion or call never
+retries the array or string overload. Checked numeric conversions apply
+before forming the span. No span value enters FScript. A span-only API,
+mutable `Span<T>`, span results and pointers remain unsupported.
+
 ### Closed generic classes and interfaces
 
 Write the type arguments after the imported name, including in annotations

@@ -85,6 +85,21 @@ through serialization. For `Func` callbacks the resolver reads the delegate's
 type argument metadata at the call site so collection results such as
 `SelectMany` selectors keep their declared nullability.
 
+For [paired read-only span overloads](../specs/direct-dotnet-interop.md#paired-read-only-span-overloads),
+`SpanOverloads` matches the selected member after inference. The registration
+retains the original FScript signature and input conversions. Its CLR method
+identity, also used by serialized LIR, is the selected span member. The editor
+uses the same pairing rule.
+
+The AST and LIR interpreters cannot pass byref-like values through reflection's
+object array. A lazily compiled expression calls the typed member directly,
+forming spans from converted arrays or strings and writing out parameters
+back into their original slots. A weak cache avoids rooting package contexts.
+Generated C# and assembly output form spans at the call site. For matching
+primitive representations the emitter uses the existing list storage and
+honors the view offset and length. Other elements go through the ordinary
+checked array conversion. Native AOT uses the compiled call directly.
+
 The interpreter selects scalar argument conversions when binding an overload.
 For common primitive list elements it fills a typed array or a pre-sized
 `List<T>` directly. Reading a typed sequence builds FScript values in one

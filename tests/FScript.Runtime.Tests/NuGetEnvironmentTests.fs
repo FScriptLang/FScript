@@ -351,3 +351,25 @@ item.Dispose()
         Assert.That(run "let Read (this r: Api.ExplicitResource) n = 7\nitem.Read 1",Is.EqualTo("7"))
         let error = Assert.Throws<TypeException>(Action(fun () -> run "item.Shared()" |> ignore)) |> nonNull
         Assert.That(error.Message,Does.Contain("IReading").And.Contain("IAlternate"))
+
+    [<Test>]
+    member _.``Only unique matching read-only span pairs replace ordinary imports`` () =
+        use fixture = new NuGetFixture()
+        fixture.AddProvider "1.0.0"
+        File.WriteAllText(fixture.ConfigPath,libraryManifest fixture.Name)
+        let env = EnvironmentLoader.loadWithInfoAndPermissions HostPermissions.Native (settings fixture) |> get
+        let run body =
+            let source = "import nuget::FScript.Cli.Tests.Fixtures.Valid as Api\n" + body
+            (ScriptHost.loadSourceWithEnvironment env source).LastValue |> Pretty.valueToString
+        let result = run """let probe = Api.SpanProbe()
+let values = List.tail [99; 40; 2]
+let sum = Api.SpanProbe.Sum
+let selected = (sum values, sum [], Api.SpanProbe.Text "", Api.SpanProbe.First values, probe.Combine (values: [40]) (text: "ok"), Api.SpanProbe.Output values)
+let unchanged = (Api.SpanProbe.Renamed values, Api.SpanProbe.Nullable None, Api.SpanProbe.Nullable "x", Api.SpanProbe.Ambiguous "x" "y", Api.SpanProbe.Mutable values)
+(selected, unchanged)"""
+        Assert.That(result,Is.EqualTo("((42, 0, 0, 40, 42, 2), (1, 3, 4, 6, 9))"))
+        Assert.Throws<TypeException>(Action(fun () -> run "Api.SpanProbe.SpanOnly [1]" |> ignore)) |> ignore
+        Assert.Throws<EvalException>(Action(fun () -> run "(Api.SpanProbe()).Combine \"x\" [256]" |> ignore)) |> ignore
+        let different = run """let xs = [1;2]
+(Api.SpanProbe.Width xs, Api.SpanProbe.Result xs, Api.SpanProbe.Constrained xs, Api.SpanProbe.Default xs)"""
+        Assert.That(different,Is.EqualTo("(11, 13, 15, 18)"))

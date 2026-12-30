@@ -732,3 +732,20 @@ let has = flags.has
         let artifact = System.Text.Encoding.UTF8.GetString(IrArtifact.serialize program)
         Assert.That(artifact, Does.Not.Contain("Bitwise ").And.Not.Contain("Complement"))
         Assert.That(Harness.execute program, Is.EqualTo("(-6, 2, 7, 7, -1)"))
+
+    [<Test>]
+    member _.``Paired span bindings survive serialized LIR and both compiled targets``() =
+        let prepared,program = prepare """import dotnet::System.IO as IO
+import dotnet::System.Security.Cryptography as Crypto
+let relative = IO.Path.IsPathFullyQualified "notes.txt"
+let hash = Crypto.SHA256.HashData [65;66]
+(relative, List.length hash)"""
+        for name in ["IsPathFullyQualified"; "HashData"] do
+            let binding = prepared.Bindings |> List.find (fun b -> b.Method.Name = name)
+            Assert.That(binding.Method.GetParameters().[0].ParameterType.IsByRefLike, Is.True, name)
+        let result = executeLir HostPermissions.Native prepared program |> unwrap
+        Assert.That(result.Value, Is.EqualTo(VTuple [VBool false; VInt 32L]))
+        Assert.That(Harness.execute program,Is.EqualTo("(false, 32)"))
+        let target = (Harness.csharpAssembly [] program).GetType("Generated.Program") |> nonNull
+        let value = (target.GetMethod("Run") |> nonNull).Invoke(null,[||])
+        Assert.That((target.GetMethod("FormatResult") |> nonNull).Invoke(null,[|value|]),Is.EqualTo("(false, 32)"))

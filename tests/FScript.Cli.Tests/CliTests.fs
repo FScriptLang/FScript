@@ -1606,6 +1606,7 @@ let primitives = (partsFromText, (42).ToString "X", (1.5).CompareTo 1.0, true.To
 let callbacks = (doubled, replaced)
 let dateFromText = Bcl.DateTime.ParseExact "20261225" (provider: Culture.CultureInfo.InvariantCulture) (format: "yyyyMMdd")
 let bytes = Text.Encoding.UTF8.GetBytes "A"
+let pathIsAbsolute = IO.Path.IsPathFullyQualified "notes.txt"
 let empty: string list = Linq.Enumerable.Empty()
 let generic = Linq.Enumerable.Concat empty (Linq.Enumerable.Distinct ["a";"a";"b"])
 let scale (x: int) (factor: int = 2) = x * factor
@@ -1614,7 +1615,7 @@ let computed = answer.GetInt32() |> scale (factor: 2)
 let (parsed, number) = Bcl.Int32.TryParse (s: "42")
 let (valid, address) = Net.IPAddress.TryParse "bad"
 let parts = (Bcl.DateOnly 2026 12 25).Deconstruct()
-let outputs = (parsed, number, valid, address, parts, computed, scale 2 (factor: 3), dateFromText.Year, bytes, List.length generic, callbacks, primitives, resources, collections)
+let outputs = (parsed, number, valid, address, parts, (if pathIsAbsolute then 0 else computed), scale 2 (factor: 3), dateFromText.Year, bytes, List.length generic, callbacks, primitives, resources, collections)
 let (accepted, url) = Bcl.Uri.TryCreate "https://example.com" Bcl.UriKind.Absolute
 let options = Bcl.StringSplitOptions.TrimEntries ||| Bcl.StringSplitOptions.RemoveEmptyEntries
 let enums = (accepted, (options &&& ~Bcl.StringSplitOptions.RemoveEmptyEntries).has Bcl.StringSplitOptions.TrimEntries, (Bcl.DateTime 2026 12 25).DayOfWeek)
@@ -1708,3 +1709,22 @@ let text = Api.Slots.StringSlot "abc"
         File.WriteAllText(script,source)
         let stdout = compiledOutput dir script target (Path.Combine(dir,"output"))
         Assert.That(stdout.Trim(), Is.EqualTo("""(10, 42, 42, 42, "ok", "abc", 42, 43, -41, true)"""))
+
+    [<TestCase("dotnet")>]
+    [<TestCase("csharp")>]
+    member _.``Compiled read-only span pairs use exact inputs and list slices`` (target:string) =
+        use fixture = new NuGetFixture()
+        fixture.AddProvider "1.0.0"
+        fixture.WriteManifest "1.0.0"
+        File.AppendAllText(fixture.ConfigPath,"mode = 'library'\n")
+        let dir = fixture.Directory
+        let script = Path.Combine(dir,"main.fss")
+        let source = """import nuget::FScript.Cli.Tests.Fixtures.Valid as Api
+let probe = Api.SpanProbe()
+let values = List.tail [99; 40; 2]
+let sum = Api.SpanProbe.Sum
+(sum values, sum [], Api.SpanProbe.Text "", Api.SpanProbe.First values, probe.Combine (values: [40]) (text: "ok"), Api.SpanProbe.Output values, Api.SpanProbe.Renamed values, Api.SpanProbe.Nullable None, Api.SpanProbe.Ambiguous "x" "y", Api.SpanProbe.Mutable values)
+"""
+        File.WriteAllText(script,source)
+        let stdout = compiledOutput dir script target (Path.Combine(dir,"output"))
+        Assert.That(stdout.Trim(), Is.EqualTo("(42, 0, 0, 40, 42, 2, 1, 3, 6, 9)"))

@@ -97,6 +97,9 @@ module ClrBindings =
     let private typeName (value: System.Type) =
         match value.AssemblyQualifiedName with null -> invalidArg "value" "CLR types must have assembly-qualified names." | name -> name
 
+    let isReadOnlySpan (t: System.Type) =
+        t.IsGenericType && t.GetGenericTypeDefinition() = nonNull (typeof<obj>.Assembly.GetType("System.ReadOnlySpan`1"))
+
     let private describeMethod direct schedulesWorker (method: MethodBase) =
         let declaring = method.DeclaringType |> nonNull
         let generic = method.IsGenericMethodDefinition
@@ -111,7 +114,7 @@ module ClrBindings =
             if t.IsByRef then
                 if not direct || method.IsConstructor || not p.IsOut || p.IsIn || unsupported (t.GetElementType() |> nonNull) then
                     invalidArg "method" "Only direct .NET methods support pure out parameters."
-            elif t.IsPointer || (direct && unsupported t) then
+            elif t.IsPointer || (direct && unsupported t && not (isReadOnlySpan t)) then
                 invalidArg "method" "Unsupported CLR pointer or byref-like parameter."
         match method with
         | :? MethodInfo as m when direct && (m.ReturnType.IsByRef || unsupported m.ReturnType) ->

@@ -169,3 +169,40 @@ type ExplicitResource(initial: int64) =
         member _.Shared() = -value
     interface System.IDisposable with
         member _.Dispose() = value <- -1L
+
+// Different results make the selected overload observable on every engine.
+type SpanProbe() =
+    static member Sum(values: int64[]) = -1L
+    static member Sum(values: System.ReadOnlySpan<int64>) =
+        let mutable total = 0L
+        for i = 0 to values.Length - 1 do total <- total + values[i]
+        total
+    static member Text(text: string) = -1
+    static member Text(text: System.ReadOnlySpan<char>) = text.Length
+    static member First<'T>(values: 'T[]) = values[1]
+    static member First<'T>(values: System.ReadOnlySpan<'T>) = values[0]
+    member _.Combine(text: string, values: byte[]) = -1
+    member _.Combine(text: System.ReadOnlySpan<char>, values: System.ReadOnlySpan<byte>) =
+        text.Length + int values[0]
+    static member Output(values: int64[], [<System.Runtime.InteropServices.Out>] size: byref<int>) =
+        size <- -1
+    static member Output(values: System.ReadOnlySpan<int64>, [<System.Runtime.InteropServices.Out>] size: byref<int>) =
+        size <- values.Length
+    static member Renamed(values: int64[]) = 1
+    static member Renamed(items: System.ReadOnlySpan<int64>) = 2
+    static member Nullable(text: string | null) = if isNull text then 3 else 4
+    static member Nullable(text: System.ReadOnlySpan<char>) = 5
+    static member Ambiguous(x: string, y: string) = 6
+    static member Ambiguous(x: System.ReadOnlySpan<char>, y: string) = 7
+    static member Ambiguous(x: string, y: System.ReadOnlySpan<char>) = 8
+    static member Mutable(values: int64[]) = 9
+    static member Mutable(values: System.Span<int64>) = 10
+    static member SpanOnly(values: System.ReadOnlySpan<int64>) = values.Length
+    static member Width(values: int64[]) = 11
+    static member Width(values: System.ReadOnlySpan<int>) = 12
+    static member Result(values: int64[]) = 13
+    static member Result(values: System.ReadOnlySpan<int64>) = 14L
+    static member Constrained<'T>(values: 'T[]) = 15
+    static member Constrained<'T when 'T : struct>(values: System.ReadOnlySpan<'T>) = 16
+    static member Default(values: int64[], [<System.Runtime.InteropServices.Optional; System.Runtime.InteropServices.DefaultParameterValue(1)>] extra: int) = 17 + extra
+    static member Default(values: System.ReadOnlySpan<int64>, [<System.Runtime.InteropServices.Optional; System.Runtime.InteropServices.DefaultParameterValue(2)>] extra: int) = 19 + extra

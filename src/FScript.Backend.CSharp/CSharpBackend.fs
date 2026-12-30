@@ -899,6 +899,16 @@ module CSharpBackend =
                         | _ -> None
                     let convert t (native: System.Type) value =
                         if isCallback native then directCallback thread t native value
+                        elif link.DirectImport && ClrBindings.isReadOnlySpan native then
+                            let element = native.GenericTypeArguments[0]
+                            match t with
+                            | TString when element = typeof<char> -> $"global::System.MemoryExtensions.AsSpan({value})"
+                            | TList item when scalarIdentity item element || (item = TString && element = typeof<string>) ->
+                                $"FsRuntime.Items<{csType item}>({value})"
+                            | TList _ ->
+                                let array = directArgument t (element.MakeArrayType()) value
+                                $"new {typeName native}({array})"
+                            | _ -> fail "FSC6006" "Invalid read-only span binding." (Some span)
                         elif link.DirectImport then directArgument t native value
                         elif native.ContainsGenericParameters then value else toClr t native value
                     let converted =
