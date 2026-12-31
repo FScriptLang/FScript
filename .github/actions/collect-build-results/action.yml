@@ -29,6 +29,7 @@ runs:
         include-hidden-files: true
         if-no-files-found: warn
 
+    # The home cache is shared across repositories. Only upload job-local diagnostics.
     - name: Upload Terrabuild logs
       if: always()
       uses: actions/upload-artifact@v4
@@ -37,10 +38,8 @@ runs:
         path: |
           .terrabuild/result.json
           .terrabuild/shards/
-          terrabuild-debug.*
-          ~/.terrabuild/cache/**/status
-          ~/.terrabuild/cache/**/summary.json
-          ~/.terrabuild/cache/**/*.log
+          terrabuild-debug.json
+          terrabuild-debug.log
         include-hidden-files: true
         if-no-files-found: warn
 

@@ -259,3 +259,33 @@ test('both macOS gates use a disposable runner and check its tools', () => {
   assert.equal(tagged.jobs['sign-and-notarize'].environment, 'release');
   assert.equal(stepUsing(tagged.jobs['sign-and-notarize'], 'actions/checkout').with.ref, '${{ github.sha }}');
 });
+
+test('CI uploads only workspace diagnostics, never the shared Terrabuild cache', () => {
+  const action = load(readFileSync(new URL('../actions/collect-build-results/action.yml', import.meta.url), 'utf8'));
+  const uploads = action.runs.steps.filter(step => step.uses?.startsWith('actions/upload-artifact@'));
+  assert.deepEqual(uploads.flatMap(step => step.with.path.trim().split('\n')), [
+    '.out/test-results/**/*.trx', '.out/test-results/**/*.xml',
+    '.terrabuild/result.json', '.terrabuild/shards/', 'terrabuild-debug.json', 'terrabuild-debug.log',
+  ]);
+});
+
+test('Linux setup skips apt on provisioned guests and installs missing tools on older guests', () => {
+  const bin = mkdtempSync(join(tmpdir(), 'ci-setup-'));
+  try {
+    writeFileSync(join(bin, 'mktemp'), '#!/bin/sh\necho "$CI_SETUP_TMP/test.list"\n', {mode: 0o755});
+    writeFileSync(join(bin, 'dpkg-query'), '#!/bin/sh\necho "$PACKAGE_STATE"\n', {mode: 0o755});
+    writeFileSync(join(bin, 'sudo'), '#!/bin/sh\necho "$@"\n', {mode: 0o755});
+    for (const state of ['installed', 'not-installed']) {
+      const result = spawnSync('bash', ['.github/scripts/setup-linux.sh', 'build'], {
+        encoding: 'utf8',
+        env: {...process.env, RUNNER_OS: 'Linux', RUNNER_ARCH: 'X64', HTTPS_PROXY: 'http://127.0.0.1:3128',
+          PATH: bin + ':' + process.env.PATH, PACKAGE_STATE: state, CI_SETUP_TMP: bin},
+      });
+      assert.equal(result.status, 0, result.stderr);
+      if (state === 'installed') assert.equal(result.stdout, '');
+      else assert.match(result.stdout, /apt-get .* install -y --no-install-recommends make zip/);
+    }
+  } finally {
+    rmSync(bin, {recursive: true, force: true});
+  }
+});

@@ -8,16 +8,19 @@ case "$1" in
   tap) packages=(gettext-base gh) ;;
   *) exit 2 ;;
 esac
-# Use Debian's signed indexes through the guest HTTPS proxy.
-list=$(mktemp --suffix=.list)
-trap 'rm -f "$list"' EXIT
-echo 'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian trixie main' > "$list"
-chmod 644 "$list"
-apt=(sudo apt-get -o Acquire::https::Proxy="$HTTPS_PROXY" -o Acquire::Retries=3
-     -o Dir::Etc::sourcelist="$list" -o Dir::Etc::sourceparts=-)
-"${apt[@]}" update
-"${apt[@]}" install -y --no-install-recommends "${packages[@]}"
-sudo rm -rf /var/lib/apt/lists/*
+# Current images include these tools. Keep the signed install path for older workers.
+if ! dpkg-query -W -f='${db:Status-Status}\n' "${packages[@]}" 2>/dev/null | awk '$0 != "installed" {exit 1}'; then
+  # Use Debian's signed indexes through the guest HTTPS proxy.
+  list=$(mktemp --suffix=.list)
+  trap 'rm -f "$list"' EXIT
+  echo 'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian trixie main' > "$list"
+  chmod 644 "$list"
+  apt=(sudo apt-get -o Acquire::https::Proxy="$HTTPS_PROXY" -o Acquire::Retries=3
+       -o Dir::Etc::sourcelist="$list" -o Dir::Etc::sourceparts=-)
+  "${apt[@]}" update
+  "${apt[@]}" install -y --no-install-recommends "${packages[@]}"
+  sudo rm -rf /var/lib/apt/lists/*
+fi
 
 if [[ $1 == docker ]]; then
   # The guest has no external NIC. Nested containers reach the same
