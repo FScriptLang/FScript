@@ -4,6 +4,7 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Verify the Terrabuild download before using it in CI.
 - Run Linux builds in disposable VirtualRunner VMs.
 
 ## [0.99]

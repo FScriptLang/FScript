@@ -36,11 +36,12 @@ runs:
       uses: ./.github/actions/workspace-versions
 
     - name: Install Terrabuild
-      uses: magnusopera/action-install-gh-release@main
-      with:
-        repo: magnusopera/terrabuild
-        tag: ${{ inputs.terrabuild_version || steps.tool-versions.outputs.terrabuild }}
-        prerelease: ${{ inputs.terrabuild_next }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        VERSION: ${{ inputs.terrabuild_version || steps.tool-versions.outputs.terrabuild }}
+        PRERELEASE: ${{ inputs.terrabuild_next }}
+      run: bash .github/scripts/install-terrabuild.sh
 
     - name: Login to GitHub Container Registry
       if: inputs.GITHUB_TOKEN != ''
