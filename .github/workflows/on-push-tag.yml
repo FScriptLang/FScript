@@ -18,7 +18,7 @@ env:
 
 jobs:
   validate-release:
-    runs-on: ubuntu-latest
+    runs-on: virtualrunner-linux
     outputs:
       version: ${{ steps.release.outputs.version }}
     steps:
@@ -26,6 +26,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Prepare disposable Linux VM
+        run: bash .github/scripts/setup-linux.sh build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Read workspace tool versions
         id: tool-versions
         uses: ./.github/actions/workspace-versions
@@ -53,7 +58,7 @@ jobs:
 
   package-release:
     needs: validate-release
-    runs-on: ubuntu-latest
+    runs-on: virtualrunner-linux
     env:
       BUILD_VERSION: ${{ needs.validate-release.outputs.version }}
 
@@ -63,14 +68,19 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Prepare disposable Linux VM
+        run: bash .github/scripts/setup-linux.sh build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Read workspace tool versions
         id: tool-versions
         uses: ./.github/actions/workspace-versions
 
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: ${{ steps.tool-versions.outputs.dotnet_sdk }}
+      - name: Install verified .NET SDK
+        env:
+          SDK_VERSIONS: ${{ steps.tool-versions.outputs.dotnet_sdk }}
+        run: bash .github/scripts/install-dotnet-linux.sh
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -295,7 +305,7 @@ jobs:
 
   create-release:
     needs: [release-ci, sign-and-notarize]
-    runs-on: ubuntu-latest
+    runs-on: virtualrunner-linux
     permissions:
       contents: write
     steps:
@@ -304,6 +314,8 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Prepare disposable Linux VM
+        run: bash .github/scripts/setup-linux.sh build
       - name: Extract release notes from changelog
         shell: bash
         run: ./.github/scripts/extract-release-notes.sh "$GITHUB_REF_NAME" > "${RUNNER_TEMP}/release-notes.md"

@@ -4,6 +4,8 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Run Linux builds in disposable VirtualRunner VMs.
+
 ## [0.99]
 
 ### [v0.99.0]

@@ -26,7 +26,7 @@ jobs:
     permissions:
       contents: read
       packages: read
-    runs-on: ubuntu-latest
+    runs-on: virtualrunner-linux
     timeout-minutes: 25
     outputs:
       matrix: ${{ steps.shards.outputs.matrix }}
@@ -35,6 +35,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Prepare disposable Linux VM
+        run: bash .github/scripts/setup-linux.sh docker
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Enforce changelog updates
         if: ${{ !startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/heads/release/v') }}
         env:
@@ -74,7 +79,7 @@ jobs:
   tests:
     needs: build
     name: Tests (${{ matrix.name }})
-    runs-on: ubuntu-latest
+    runs-on: virtualrunner-linux
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -84,6 +89,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Prepare disposable Linux VM
+        run: bash .github/scripts/setup-linux.sh docker
       - name: Setup Tools
         id: setup-tools
         uses: ./.github/actions/setup-tools
@@ -108,11 +115,13 @@ jobs:
     name: Build and test
     needs: [build, tests]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: virtualrunner-linux
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Prepare disposable Linux VM
+        run: bash .github/scripts/setup-linux.sh build
       - name: Gather shard test results
         if: needs.tests.result != 'skipped'
         uses: actions/download-artifact@v4

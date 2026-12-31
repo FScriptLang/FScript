@@ -38,7 +38,7 @@ jobs:
   update-homebrew-tap:
     environment: release
     name: Update Homebrew Tap
-    runs-on: ubuntu-latest
+    runs-on: virtualrunner-linux
     steps:
       - name: Require a prefixed stable release tag
         shell: bash
@@ -54,6 +54,11 @@ jobs:
           ref: ${{ format('refs/tags/{0}', inputs.release_tag) }}
           path: fscript
 
+      - name: Prepare disposable Linux VM
+        run: bash fscript/.github/scripts/setup-linux.sh tap
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Checkout tap repo
         uses: actions/checkout@v4
         with:

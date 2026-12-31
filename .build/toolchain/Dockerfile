@@ -9,7 +9,9 @@ LABEL org.opencontainers.image.source="https://github.com/FScriptLang/FScript"
 
 # AOT integration tests invoke the native compiler. Node is also needed by the
 # debugger tests, Fable package, VS Code extension, and documentation build.
-RUN apt-get update \
+# The disposable runner only forwards HTTPS to public package mirrors.
+RUN sed -i 's|URIs: http://|URIs: https://|g' /etc/apt/sources.list.d/ubuntu.sources \
+    && apt-get update \
     && apt-get install -y --no-install-recommends clang zlib1g-dev git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=node /usr/local/bin/node /usr/local/bin/node

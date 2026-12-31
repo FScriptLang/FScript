@@ -81,14 +81,13 @@ to repositories, or delete them after verifying the environment copies. Do not
 allow pull-request refs in the environment deployment rules. Changes merged or
 pushed to an allowed branch are trusted code and can use its credentials.
 
-## Mac release jobs
+## Disposable runners
 
-The tag workflow uses the repository-scoped `virtualrunner-macos` label
-for ARM64 CLI verification and signing. The release operator checks the
-annotated tag against the release line and pins the run, attempt, workflow,
-actor, job name and reviewed commit in VirtualRunner before accepting each
-assignment. The verification job has no signing credentials. Signing retains
-the release environment and waits for verification and trusted CI.
+CI, packaging and publication use `virtualrunner-linux`. ARM64 CLI
+verification and signing use `virtualrunner-macos`. VirtualRunner checks
+the owner, annotated tag, release branch tip and successful prerequisites
+on the same run attempt before dispatch. The verification job has no
+signing credentials. Signing retains the release environment.
 
 Provision a disposable guest with Xcode, Git, the SDK and Node versions in
 WORKSPACE, and access to GitHub Actions artifacts, NuGet and Apple's
