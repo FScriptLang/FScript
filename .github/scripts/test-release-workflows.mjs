@@ -260,12 +260,15 @@ test('both macOS gates use a disposable runner and check its tools', () => {
   assert.equal(stepUsing(tagged.jobs['sign-and-notarize'], 'actions/checkout').with.ref, '${{ github.sha }}');
 });
 
-test('CI uploads only workspace diagnostics, never the shared Terrabuild cache', () => {
+test('CI uploads Terrabuild diagnostics only from a private cache', () => {
   const action = load(readFileSync(new URL('../actions/collect-build-results/action.yml', import.meta.url), 'utf8'));
   const uploads = action.runs.steps.filter(step => step.uses?.startsWith('actions/upload-artifact@'));
+  assert.equal(uploads.at(-1).if, "always() && steps.diagnostics.outputs.private == 'true'");
+  assert.match(action.runs.steps.find(step => step.id === 'diagnostics').run, /findmnt/);
   assert.deepEqual(uploads.flatMap(step => step.with.path.trim().split('\n')), [
     '.out/test-results/**/*.trx', '.out/test-results/**/*.xml',
-    '.terrabuild/result.json', '.terrabuild/shards/', 'terrabuild-debug.json', 'terrabuild-debug.log',
+    '.terrabuild/result.json', '.terrabuild/shards/', 'terrabuild-debug.*',
+    '~/.terrabuild/cache/**/status', '~/.terrabuild/cache/**/summary.json', '~/.terrabuild/cache/**/*.log',
   ]);
 });
 

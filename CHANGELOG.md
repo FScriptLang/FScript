@@ -4,6 +4,7 @@ All notable changes to FScript are documented in this file.
 
 ## [Unreleased]
 
+- Include Terrabuild logs and summaries from private CI caches in diagnostic artifacts.
 - Speed up Linux CI and limit diagnostic uploads to the current job.
 - Verify the Terrabuild download before using it in CI.
 - Run Linux builds in disposable VirtualRunner VMs.
